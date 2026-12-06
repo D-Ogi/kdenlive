@@ -1,0 +1,42 @@
+{
+  "matchName": "ADBE Linear Wipe",
+  "effectId": "ae.linear_wipe",
+  "displayName": "AE Linear Wipe",
+  "description": "GPU linear wipe transition. Reveals transparency along a directional edge with optional feathering.",
+  "author": "D-Ogi",
+  "category": "Transition",
+  "status": "implemented",
+  "shader": "//!PARAM completion\n//!DESC Transition Completion\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 100.0\n0.0\n\n//!PARAM wipe_angle\n//!DESC Wipe Angle\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 360.0\n0.0\n\n//!PARAM feather\n//!DESC Feather\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 500.0\n0.0\n\n//!HOOK MAIN\n//!BIND HOOKED\n//!DESC AE Linear Wipe\n\nvec4 hook() {\n    vec4 color = HOOKED_texOff(vec2(0.0));\n    float comp = completion / 100.0;\n    if (comp <= 0.0) return color;\n    if (comp >= 1.0) return vec4(0.0);\n\n    /* Convert angle to radians. AE: 0° = top-to-bottom wipe.\n     * We need a direction vector perpendicular to the wipe edge.\n     * AE convention: 0° wipes from top, 90° wipes from right,\n     * 180° wipes from bottom, 270° wipes from left. */\n    float rad = radians(wipe_angle + 180.0);\n    vec2 dir = vec2(sin(rad), -cos(rad));\n\n    /* Project pixel position onto wipe direction.\n     * Use aspect-corrected coordinates so angle looks correct. */\n    vec2 pos = HOOKED_pos;\n    vec2 aspect = vec2(HOOKED_size.x / HOOKED_size.y, 1.0);\n    vec2 apos = pos * aspect;\n\n    /* Wipe line progress: project position onto direction.\n     * We need the range of projections to normalize. */\n    vec2 adir = dir * aspect;\n    float proj = dot(apos, normalize(adir));\n\n    /* Compute the projection range across the frame corners */\n    vec2 nd = normalize(adir);\n    float p00 = dot(vec2(0.0, 0.0) * aspect, nd);\n    float p10 = dot(vec2(1.0, 0.0) * aspect, nd);\n    float p01 = dot(vec2(0.0, 1.0) * aspect, nd);\n    float p11 = dot(vec2(1.0, 1.0) * aspect, nd);\n    float pmin = min(min(p00, p10), min(p01, p11));\n    float pmax = max(max(p00, p10), max(p01, p11));\n\n    /* Normalize projection to [0, 1] range */\n    float t = (proj - pmin) / (pmax - pmin + 0.00001);\n\n    /* Feather in pixels, convert to normalized units */\n    float feat = feather / max(HOOKED_size.x, HOOKED_size.y);\n    float half_feat = feat * 0.5;\n\n    /* Wipe threshold */\n    float edge = comp;\n    float alpha;\n    if (half_feat < 0.0001) {\n        alpha = (t < edge) ? 0.0 : 1.0;\n    } else {\n        alpha = smoothstep(edge - half_feat, edge + half_feat, t);\n    }\n    color.a *= alpha;\n    return color;\n}\n",
+  "params": [
+    {
+      "name": "completion",
+      "displayName": "Transition Completion",
+      "type": "animated",
+      "min": 0,
+      "max": 100,
+      "default": 0,
+      "decimals": 1,
+      "suffix": "%"
+    },
+    {
+      "name": "wipe_angle",
+      "displayName": "Wipe Angle",
+      "type": "animated",
+      "min": 0,
+      "max": 360,
+      "default": 0,
+      "decimals": 1,
+      "suffix": "°"
+    },
+    {
+      "name": "feather",
+      "displayName": "Feather",
+      "type": "animated",
+      "min": 0,
+      "max": 500,
+      "default": 0,
+      "decimals": 1,
+      "suffix": ""
+    }
+  ]
+}

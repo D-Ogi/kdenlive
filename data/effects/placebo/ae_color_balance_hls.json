@@ -1,0 +1,42 @@
+{
+  "matchName": "ADBE Color Balance (HLS)",
+  "effectId": "ae.color_balance_hls",
+  "displayName": "AE Color Balance (HLS)",
+  "description": "GPU HLS color balance. Adjusts hue rotation, lightness and saturation.",
+  "author": "D-Ogi",
+  "category": "Color Correction",
+  "status": "implemented",
+  "shader": "//!PARAM hue\n//!DESC Hue\n//!TYPE DYNAMIC float\n//!MINIMUM -180.0\n//!MAXIMUM 180.0\n0.0\n\n//!PARAM lightness\n//!DESC Lightness\n//!TYPE DYNAMIC float\n//!MINIMUM -100.0\n//!MAXIMUM 100.0\n0.0\n\n//!PARAM saturation\n//!DESC Saturation\n//!TYPE DYNAMIC float\n//!MINIMUM -100.0\n//!MAXIMUM 100.0\n0.0\n\n//!HOOK MAIN\n//!BIND HOOKED\n//!DESC AE Color Balance (HLS)\n\nvec3 rgb2hsl(vec3 c) {\n    float mx = max(max(c.r, c.g), c.b);\n    float mn = min(min(c.r, c.g), c.b);\n    float l = (mx + mn) * 0.5;\n    if (mx == mn) return vec3(0.0, 0.0, l);\n    float d = mx - mn;\n    float s = (l > 0.5) ? d / (2.0 - mx - mn) : d / (mx + mn);\n    float h;\n    if (mx == c.r) h = (c.g - c.b) / d + ((c.g < c.b) ? 6.0 : 0.0);\n    else if (mx == c.g) h = (c.b - c.r) / d + 2.0;\n    else h = (c.r - c.g) / d + 4.0;\n    h /= 6.0;\n    return vec3(h, s, l);\n}\n\nfloat hue2rgb(float p, float q, float t) {\n    if (t < 0.0) t += 1.0;\n    if (t > 1.0) t -= 1.0;\n    if (t < 1.0/6.0) return p + (q - p) * 6.0 * t;\n    if (t < 0.5) return q;\n    if (t < 2.0/3.0) return p + (q - p) * (2.0/3.0 - t) * 6.0;\n    return p;\n}\n\nvec3 hsl2rgb(vec3 hsl) {\n    if (hsl.y == 0.0) return vec3(hsl.z);\n    float q = (hsl.z < 0.5) ? hsl.z * (1.0 + hsl.y) : hsl.z + hsl.y - hsl.z * hsl.y;\n    float p = 2.0 * hsl.z - q;\n    return vec3(hue2rgb(p, q, hsl.x + 1.0/3.0),\n               hue2rgb(p, q, hsl.x),\n               hue2rgb(p, q, hsl.x - 1.0/3.0));\n}\n\nvec4 hook() {\n    vec4 color = HOOKED_texOff(vec2(0.0));\n    vec3 hsl = rgb2hsl(color.rgb);\n    hsl.x = fract(hsl.x + hue / 360.0);\n    hsl.z = clamp(hsl.z + lightness / 100.0, 0.0, 1.0);\n    hsl.y = clamp(hsl.y + saturation / 100.0, 0.0, 1.0);\n    color.rgb = hsl2rgb(hsl);\n    return color;\n}\n",
+  "params": [
+    {
+      "name": "hue",
+      "displayName": "Hue",
+      "type": "animated",
+      "min": -180,
+      "max": 180,
+      "default": 0,
+      "decimals": 0,
+      "suffix": "\u00b0"
+    },
+    {
+      "name": "lightness",
+      "displayName": "Lightness",
+      "type": "animated",
+      "min": -100,
+      "max": 100,
+      "default": 0,
+      "decimals": 0,
+      "suffix": ""
+    },
+    {
+      "name": "saturation",
+      "displayName": "Saturation",
+      "type": "animated",
+      "min": -100,
+      "max": 100,
+      "default": 0,
+      "decimals": 0,
+      "suffix": ""
+    }
+  ]
+}

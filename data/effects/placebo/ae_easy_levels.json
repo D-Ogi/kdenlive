@@ -1,0 +1,70 @@
+{
+  "matchName": "ADBE Easy Levels2",
+  "effectId": "ae.easy_levels",
+  "displayName": "AE Levels",
+  "description": "GPU levels adjustment. Remaps input black/white points and gamma to output range.",
+  "author": "D-Ogi",
+  "category": "Color Correction",
+  "status": "implemented",
+  "shader": "//!PARAM channel\n//!DESC Channel\n//!TYPE DYNAMIC float\n//!MINIMUM 1.0\n//!MAXIMUM 5.0\n1.0\n\n//!PARAM input_black\n//!DESC Input Black\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n0.0\n\n//!PARAM input_white\n//!DESC Input White\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n255.0\n\n//!PARAM gamma\n//!DESC Gamma\n//!TYPE DYNAMIC float\n//!MINIMUM 0.1\n//!MAXIMUM 10.0\n1.0\n\n//!PARAM output_black\n//!DESC Output Black\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n0.0\n\n//!PARAM output_white\n//!DESC Output White\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n255.0\n\n//!HOOK MAIN\n//!BIND HOOKED\n//!DESC AE Levels\n\nfloat apply_levels(float v, float in_b, float in_w, float g, float out_b, float out_w) {\n    /* Normalize input range */\n    float range = in_w - in_b;\n    float t = (range > 0.001) ? clamp((v - in_b) / range, 0.0, 1.0) : 0.0;\n    /* Apply gamma */\n    t = pow(t, 1.0 / g);\n    /* Map to output range */\n    return mix(out_b, out_w, t);\n}\n\nvec4 hook() {\n    vec4 color = HOOKED_texOff(vec2(0.0));\n    \n    float in_b = input_black / 255.0;\n    float in_w = input_white / 255.0;\n    float out_b = output_black / 255.0;\n    float out_w = output_white / 255.0;\n    float g = gamma;\n    \n    if (channel < 1.5) {\n        /* RGB */\n        color.r = apply_levels(color.r, in_b, in_w, g, out_b, out_w);\n        color.g = apply_levels(color.g, in_b, in_w, g, out_b, out_w);\n        color.b = apply_levels(color.b, in_b, in_w, g, out_b, out_w);\n    } else if (channel < 2.5) {\n        /* Red only */\n        color.r = apply_levels(color.r, in_b, in_w, g, out_b, out_w);\n    } else if (channel < 3.5) {\n        /* Green only */\n        color.g = apply_levels(color.g, in_b, in_w, g, out_b, out_w);\n    } else if (channel < 4.5) {\n        /* Blue only */\n        color.b = apply_levels(color.b, in_b, in_w, g, out_b, out_w);\n    } else {\n        /* Alpha only */\n        color.a = apply_levels(color.a, in_b, in_w, g, out_b, out_w);\n    }\n    \n    return color;\n}\n",
+  "params": [
+    {
+      "name": "channel",
+      "displayName": "Channel",
+      "type": "list",
+      "default": "1",
+      "paramlist": "1;2;3;4;5",
+      "paramlistdisplay": "RGB,Red,Green,Blue,Alpha"
+    },
+    {
+      "name": "input_black",
+      "displayName": "Input Black",
+      "type": "animated",
+      "min": 0,
+      "max": 255,
+      "default": 0,
+      "decimals": 0,
+      "suffix": ""
+    },
+    {
+      "name": "input_white",
+      "displayName": "Input White",
+      "type": "animated",
+      "min": 0,
+      "max": 255,
+      "default": 255,
+      "decimals": 0,
+      "suffix": ""
+    },
+    {
+      "name": "gamma",
+      "displayName": "Gamma",
+      "type": "animated",
+      "min": 0.1,
+      "max": 10,
+      "default": 1,
+      "decimals": 2,
+      "suffix": ""
+    },
+    {
+      "name": "output_black",
+      "displayName": "Output Black",
+      "type": "animated",
+      "min": 0,
+      "max": 255,
+      "default": 0,
+      "decimals": 0,
+      "suffix": ""
+    },
+    {
+      "name": "output_white",
+      "displayName": "Output White",
+      "type": "animated",
+      "min": 0,
+      "max": 255,
+      "default": 255,
+      "decimals": 0,
+      "suffix": ""
+    }
+  ]
+}

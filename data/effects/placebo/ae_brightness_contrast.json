@@ -1,0 +1,38 @@
+{
+  "matchName": "ADBE Brightness & Contrast 2",
+  "effectId": "ae.brightness_contrast",
+  "displayName": "AE Brightness & Contrast",
+  "description": "GPU brightness and contrast adjustment. Modern formula with optional legacy mode.",
+  "author": "D-Ogi",
+  "category": "Color Correction",
+  "status": "implemented",
+  "shader": "//!PARAM brightness\n//!DESC Brightness\n//!TYPE DYNAMIC float\n//!MINIMUM -150.0\n//!MAXIMUM 150.0\n0.0\n\n//!PARAM contrast\n//!DESC Contrast\n//!TYPE DYNAMIC float\n//!MINIMUM -100.0\n//!MAXIMUM 100.0\n0.0\n\n//!PARAM use_legacy\n//!DESC Use Legacy\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 1.0\n0.0\n\n//!HOOK MAIN\n//!BIND HOOKED\n//!DESC AE Brightness & Contrast\n\nvec4 hook() {\n    vec4 color = HOOKED_texOff(vec2(0.0));\n    \n    float b = brightness / 150.0;\n    float c = contrast / 100.0;\n    \n    vec3 result;\n    \n    if (use_legacy > 0.5) {\n        // Legacy mode: simple linear adjustment\n        // Brightness: add offset\n        // Contrast: scale around 0.5\n        result = color.rgb + b;\n        result = (result - 0.5) * (1.0 + c) + 0.5;\n    } else {\n        // Modern mode (AE CS3+): perceptually uniform\n        // Uses sigmoid-like curve for smoother highlights/shadows\n        \n        // Brightness: lift shadows more than highlights\n        if (b >= 0.0) {\n            result = color.rgb + (1.0 - color.rgb) * b;\n        } else {\n            result = color.rgb + color.rgb * b;\n        }\n        \n        // Contrast: S-curve around midtones\n        if (c >= 0.0) {\n            // Increase contrast: push away from 0.5\n            float factor = 1.0 / max(1.0 - c, 0.001);\n            result = (result - 0.5) * factor + 0.5;\n        } else {\n            // Decrease contrast: pull toward 0.5\n            float factor = 1.0 + c;\n            result = (result - 0.5) * factor + 0.5;\n        }\n    }\n    \n    result = clamp(result, 0.0, 1.0);\n    return vec4(result, color.a);\n}\n",
+  "params": [
+    {
+      "name": "brightness",
+      "displayName": "Brightness",
+      "type": "animated",
+      "min": -150,
+      "max": 150,
+      "default": 0,
+      "decimals": 1,
+      "suffix": ""
+    },
+    {
+      "name": "contrast",
+      "displayName": "Contrast",
+      "type": "animated",
+      "min": -100,
+      "max": 100,
+      "default": 0,
+      "decimals": 1,
+      "suffix": ""
+    },
+    {
+      "name": "use_legacy",
+      "displayName": "Use Legacy",
+      "type": "bool",
+      "default": false
+    }
+  ]
+}

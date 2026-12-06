@@ -1,0 +1,28 @@
+{
+  "matchName": "ADBE Fill",
+  "effectId": "ae.fill",
+  "displayName": "AE Fill",
+  "description": "GPU solid color fill with opacity",
+  "author": "D-Ogi",
+  "category": "Generate",
+  "status": "implemented",
+  "shader": "//!PARAM color_r\n//!DESC Red\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n200.0\n\n//!PARAM color_g\n//!DESC Green\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n148.0\n\n//!PARAM color_b\n//!DESC Blue\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n64.0\n\n//!PARAM opacity\n//!DESC Opacity\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 100.0\n100.0\n\n//!HOOK MAIN\n//!BIND HOOKED\n//!DESC AE Fill\n\nvec4 hook() {\n    vec4 color = HOOKED_texOff(vec2(0.0));\n    vec3 fill = vec3(color_r, color_g, color_b) / 255.0;\n    float a = opacity / 100.0;\n    color.rgb = mix(color.rgb, fill, a);\n    return color;\n}\n",
+  "params": [
+    {
+      "name": "color",
+      "displayName": "Color",
+      "type": "color",
+      "default": [200, 148, 64]
+    },
+    {
+      "name": "opacity",
+      "displayName": "Opacity",
+      "type": "animated",
+      "min": 0,
+      "max": 100,
+      "default": 100,
+      "decimals": 1,
+      "suffix": "%"
+    }
+  ]
+}

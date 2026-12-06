@@ -1,0 +1,98 @@
+{
+  "matchName": "ADBE Turbulent Displace",
+  "effectId": "ae.turbulent_displace",
+  "displayName": "AE Turbulent Displace",
+  "description": "GPU turbulent displacement. Distorts image using procedural simplex noise with multiple displacement modes, fBm octaves, and evolution animation.",
+  "author": "D-Ogi",
+  "category": "Distort",
+  "status": "implemented",
+  "shader": "//!PARAM displacement\n//!DESC Displacement Type\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 8.0\n0.0\n\n//!PARAM amount\n//!DESC Amount\n//!TYPE DYNAMIC float\n//!MINIMUM -1000.0\n//!MAXIMUM 1000.0\n50.0\n\n//!PARAM size\n//!DESC Size\n//!TYPE DYNAMIC float\n//!MINIMUM 1.0\n//!MAXIMUM 1000.0\n100.0\n\n//!PARAM offset_x\n//!DESC Offset X\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 1.0\n0.5\n\n//!PARAM offset_y\n//!DESC Offset Y\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 1.0\n0.5\n\n//!PARAM complexity\n//!DESC Complexity\n//!TYPE DYNAMIC float\n//!MINIMUM 1.0\n//!MAXIMUM 10.0\n1.0\n\n//!PARAM evolution\n//!DESC Evolution\n//!TYPE DYNAMIC float\n//!MINIMUM -3600.0\n//!MAXIMUM 3600.0\n0.0\n\n//!PARAM random_seed\n//!DESC Random Seed\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 9999.0\n0.0\n\n//!PARAM pinning\n//!DESC Pinning\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 3.0\n0.0\n\n//!HOOK MAIN\n//!BIND HOOKED\n//!DESC AE Turbulent Displace\n\nvec3 mod289_v3(vec3 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }\nvec4 mod289_v4(vec4 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }\nvec4 perm(vec4 x) { return mod289_v4(((x * 34.0) + 1.0) * x); }\nvec4 taylorInvSqrt(vec4 r) { return 1.79284291400159 - 0.85373472095314 * r; }\n\nfloat snoise(vec3 v) {\n    const vec2 C = vec2(1.0/6.0, 1.0/3.0);\n    const vec4 D = vec4(0.0, 0.5, 1.0, 2.0);\n    vec3 i = floor(v + dot(v, C.yyy));\n    vec3 x0 = v - i + dot(i, C.xxx);\n    vec3 g = step(x0.yzx, x0.xyz);\n    vec3 l = 1.0 - g;\n    vec3 i1 = min(g.xyz, l.zxy);\n    vec3 i2 = max(g.xyz, l.zxy);\n    vec3 x1 = x0 - i1 + C.xxx;\n    vec3 x2 = x0 - i2 + C.yyy;\n    vec3 x3 = x0 - D.yyy;\n    i = mod289_v3(i);\n    vec4 p = perm(perm(perm(\n        i.z + vec4(0.0, i1.z, i2.z, 1.0))\n        + i.y + vec4(0.0, i1.y, i2.y, 1.0))\n        + i.x + vec4(0.0, i1.x, i2.x, 1.0));\n    float n_ = 0.142857142857;\n    vec3 ns = n_ * D.wyz - D.xzx;\n    vec4 j = p - 49.0 * floor(p * ns.z * ns.z);\n    vec4 x_ = floor(j * ns.z);\n    vec4 y_ = floor(j - 7.0 * x_);\n    vec4 x = x_ * ns.x + ns.yyyy;\n    vec4 y = y_ * ns.x + ns.yyyy;\n    vec4 h = 1.0 - abs(x) - abs(y);\n    vec4 b0 = vec4(x.xy, y.xy);\n    vec4 b1 = vec4(x.zw, y.zw);\n    vec4 s0 = floor(b0) * 2.0 + 1.0;\n    vec4 s1 = floor(b1) * 2.0 + 1.0;\n    vec4 sh = -step(h, vec4(0.0));\n    vec4 a0 = b0.xzyw + s0.xzyw * sh.xxyy;\n    vec4 a1 = b1.xzyw + s1.xzyw * sh.zzww;\n    vec3 p0 = vec3(a0.xy, h.x);\n    vec3 p1 = vec3(a0.zw, h.y);\n    vec3 p2 = vec3(a1.xy, h.z);\n    vec3 p3 = vec3(a1.zw, h.w);\n    vec4 norm = taylorInvSqrt(vec4(dot(p0,p0), dot(p1,p1), dot(p2,p2), dot(p3,p3)));\n    p0 *= norm.x; p1 *= norm.y; p2 *= norm.z; p3 *= norm.w;\n    vec4 m = max(0.6 - vec4(dot(x0,x0), dot(x1,x1), dot(x2,x2), dot(x3,x3)), 0.0);\n    m = m * m;\n    return 42.0 * dot(m*m, vec4(dot(p0,x0), dot(p1,x1), dot(p2,x2), dot(p3,x3)));\n}\n\nfloat fbm(vec3 p, float comp) {\n    float val = 0.0;\n    float amp = 1.0;\n    float tot = 0.0;\n    for (int i = 0; i < 10; i++) {\n        if (float(i) >= comp) break;\n        float w = clamp(comp - float(i), 0.0, 1.0);\n        val += amp * w * snoise(p);\n        tot += amp * w;\n        p *= 2.0;\n        amp *= 0.5;\n    }\n    return (tot > 0.0) ? val / tot : 0.0;\n}\n\nvec4 hook() {\n    vec2 uv = HOOKED_pos;\n    vec2 px = uv * HOOKED_size;\n    float seed_off = random_seed * 7.31;\n    float evo = evolution / 360.0;\n    vec2 off = vec2(offset_x, offset_y) * HOOKED_size;\n    vec3 np = vec3((px - off) / max(size, 1.0), evo + seed_off);\n    float n1 = fbm(np, complexity);\n    float n2 = fbm(np + vec3(437.3, 291.7, 73.1), complexity);\n    vec2 disp = vec2(0.0);\n    if (displacement < 1.5) {\n        disp = vec2(n1, n2) * amount;\n    } else if (displacement < 3.5) {\n        float mag = n1 * amount;\n        float ang = atan(n2, n1);\n        disp = vec2(cos(ang), sin(ang)) * mag;\n    } else if (displacement < 5.5) {\n        float rot = n1 * amount * 0.01745329;\n        disp = vec2(sin(rot), 1.0 - cos(rot)) * amount * 0.5;\n    } else if (displacement < 6.5) {\n        disp = vec2(0.0, n1 * amount);\n    } else if (displacement < 7.5) {\n        disp = vec2(n1 * amount, 0.0);\n    } else {\n        disp = vec2(n2 * amount, n1 * amount);\n    }\n    if (pinning > 0.5) {\n        float e = 0.05;\n        vec2 pin = vec2(1.0);\n        if (pinning < 1.5) {\n            pin.x *= smoothstep(0.0, e, uv.x) * smoothstep(0.0, e, 1.0 - uv.x);\n            pin.y *= smoothstep(0.0, e, uv.y) * smoothstep(0.0, e, 1.0 - uv.y);\n        } else if (pinning < 2.5) {\n            pin.y *= smoothstep(0.0, e, uv.y) * smoothstep(0.0, e, 1.0 - uv.y);\n        } else {\n            pin.x *= smoothstep(0.0, e, uv.x) * smoothstep(0.0, e, 1.0 - uv.x);\n        }\n        disp *= pin;\n    }\n    vec2 displaced = clamp(uv + disp * HOOKED_pt, vec2(0.0), vec2(1.0));\n    return HOOKED_tex(displaced);\n}\n",
+  "params": [
+    {
+      "name": "displacement",
+      "displayName": "Displacement",
+      "type": "list",
+      "default": "0",
+      "paramlist": "0;1;2;3;4;5;6;7;8",
+      "paramlistdisplay": "Turbulent,Turbulent Smoother,Bulge,Bulge Smoother,Twist,Twist Smoother,Vertical Displacement,Horizontal Displacement,Cross Displacement"
+    },
+    {
+      "name": "amount",
+      "displayName": "Amount",
+      "type": "animated",
+      "min": -1000,
+      "max": 1000,
+      "default": 50,
+      "decimals": 0,
+      "suffix": ""
+    },
+    {
+      "name": "size",
+      "displayName": "Size",
+      "type": "animated",
+      "min": 1,
+      "max": 1000,
+      "default": 100,
+      "decimals": 0,
+      "suffix": ""
+    },
+    {
+      "name": "offset_x",
+      "displayName": "Offset X",
+      "type": "animated",
+      "min": 0,
+      "max": 1,
+      "default": 0.5,
+      "decimals": 3,
+      "suffix": ""
+    },
+    {
+      "name": "offset_y",
+      "displayName": "Offset Y",
+      "type": "animated",
+      "min": 0,
+      "max": 1,
+      "default": 0.5,
+      "decimals": 3,
+      "suffix": ""
+    },
+    {
+      "name": "complexity",
+      "displayName": "Complexity",
+      "type": "animated",
+      "min": 1,
+      "max": 10,
+      "default": 1,
+      "decimals": 1,
+      "suffix": ""
+    },
+    {
+      "name": "evolution",
+      "displayName": "Evolution",
+      "type": "animated",
+      "min": -3600,
+      "max": 3600,
+      "default": 0,
+      "decimals": 0,
+      "suffix": "°"
+    },
+    {
+      "name": "random_seed",
+      "displayName": "Random Seed",
+      "type": "animated",
+      "min": 0,
+      "max": 9999,
+      "default": 0,
+      "decimals": 0,
+      "suffix": ""
+    },
+    {
+      "name": "pinning",
+      "displayName": "Pinning",
+      "type": "list",
+      "default": "0",
+      "paramlist": "0;1;2;3",
+      "paramlistdisplay": "Off,Pin All,Pin Horizontal,Pin Vertical"
+    }
+  ]
+}

@@ -1,0 +1,148 @@
+{
+  "matchName": "ADBE Exposure2",
+  "effectId": "ae.exposure",
+  "displayName": "AE Exposure",
+  "description": "GPU exposure control. Simulates camera f-stop adjustments with linearization, per-channel exposure/offset/gamma, and bypass option.",
+  "author": "D-Ogi",
+  "category": "Color Correction",
+  "status": "implemented",
+  "shader": "//!PARAM channels\n//!DESC Channels\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 2.0\n0.0\n\n//!PARAM master_exposure\n//!DESC Master Exposure\n//!TYPE DYNAMIC float\n//!MINIMUM -20.0\n//!MAXIMUM 20.0\n0.0\n\n//!PARAM master_offset\n//!DESC Master Offset\n//!TYPE DYNAMIC float\n//!MINIMUM -0.5\n//!MAXIMUM 0.5\n0.0\n\n//!PARAM master_gamma\n//!DESC Master Gamma Correction\n//!TYPE DYNAMIC float\n//!MINIMUM 0.01\n//!MAXIMUM 9.99\n1.0\n\n//!PARAM r_exposure\n//!DESC Red Exposure\n//!TYPE DYNAMIC float\n//!MINIMUM -20.0\n//!MAXIMUM 20.0\n0.0\n\n//!PARAM r_offset\n//!DESC Red Offset\n//!TYPE DYNAMIC float\n//!MINIMUM -0.5\n//!MAXIMUM 0.5\n0.0\n\n//!PARAM r_gamma\n//!DESC Red Gamma\n//!TYPE DYNAMIC float\n//!MINIMUM 0.01\n//!MAXIMUM 9.99\n1.0\n\n//!PARAM g_exposure\n//!DESC Green Exposure\n//!TYPE DYNAMIC float\n//!MINIMUM -20.0\n//!MAXIMUM 20.0\n0.0\n\n//!PARAM g_offset\n//!DESC Green Offset\n//!TYPE DYNAMIC float\n//!MINIMUM -0.5\n//!MAXIMUM 0.5\n0.0\n\n//!PARAM g_gamma\n//!DESC Green Gamma\n//!TYPE DYNAMIC float\n//!MINIMUM 0.01\n//!MAXIMUM 9.99\n1.0\n\n//!PARAM b_exposure\n//!DESC Blue Exposure\n//!TYPE DYNAMIC float\n//!MINIMUM -20.0\n//!MAXIMUM 20.0\n0.0\n\n//!PARAM b_offset\n//!DESC Blue Offset\n//!TYPE DYNAMIC float\n//!MINIMUM -0.5\n//!MAXIMUM 0.5\n0.0\n\n//!PARAM b_gamma\n//!DESC Blue Gamma\n//!TYPE DYNAMIC float\n//!MINIMUM 0.01\n//!MAXIMUM 9.99\n1.0\n\n//!PARAM bypass_linear\n//!DESC Bypass Linear Light Conversion\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 1.0\n0.0\n\n//!HOOK MAIN\n//!BIND HOOKED\n//!DESC AE Exposure\n\nvec4 hook() {\n    vec4 c = HOOKED_texOff(vec2(0.0));\n    vec3 rgb = max(c.rgb, vec3(0.0));\n    // Combine master + per-channel\n    float re = master_exposure + r_exposure;\n    float ge = master_exposure + g_exposure;\n    float be = master_exposure + b_exposure;\n    float ro = master_offset + r_offset;\n    float go = master_offset + g_offset;\n    float bo = master_offset + b_offset;\n    float rg = master_gamma * r_gamma;\n    float gg = master_gamma * g_gamma;\n    float bg = master_gamma * b_gamma;\n    // Step 1: Linearize (gamma 2.2) unless bypass\n    if (bypass_linear < 0.5) {\n        rgb.r = pow(rgb.r, 2.2);\n        rgb.g = pow(rgb.g, 2.2);\n        rgb.b = pow(rgb.b, 2.2);\n    }\n    // Step 2: Exposure (multiply by 2^E per channel)\n    rgb.r *= exp2(re);\n    rgb.g *= exp2(ge);\n    rgb.b *= exp2(be);\n    // Step 3: Offset (additive in linear space)\n    rgb.r += ro;\n    rgb.g += go;\n    rgb.b += bo;\n    // Step 4: Clamp\n    rgb = clamp(rgb, 0.0, 1.0);\n    // Step 5: De-linearize unless bypass\n    if (bypass_linear < 0.5) {\n        rgb.r = pow(rgb.r, 1.0 / 2.2);\n        rgb.g = pow(rgb.g, 1.0 / 2.2);\n        rgb.b = pow(rgb.b, 1.0 / 2.2);\n    }\n    // Step 6: Gamma correction (power = 1/G)\n    rgb.r = pow(max(rgb.r, 0.0), 1.0 / max(rg, 0.01));\n    rgb.g = pow(max(rgb.g, 0.0), 1.0 / max(gg, 0.01));\n    rgb.b = pow(max(rgb.b, 0.0), 1.0 / max(bg, 0.01));\n    c.rgb = rgb;\n    return c;\n}\n",
+  "params": [
+    {
+      "name": "channels",
+      "displayName": "Channels",
+      "type": "list",
+      "default": "0",
+      "paramlist": "0;1;2",
+      "paramlistdisplay": "Master,Alpha,Individual Channels"
+    },
+    {
+      "name": "master_exposure",
+      "displayName": "Master Exposure",
+      "type": "animated",
+      "min": -20,
+      "max": 20,
+      "default": 0,
+      "decimals": 2,
+      "suffix": ""
+    },
+    {
+      "name": "master_offset",
+      "displayName": "Master Offset",
+      "type": "animated",
+      "min": -0.5,
+      "max": 0.5,
+      "default": 0,
+      "decimals": 4,
+      "suffix": ""
+    },
+    {
+      "name": "master_gamma",
+      "displayName": "Master Gamma Correction",
+      "type": "animated",
+      "min": 0.01,
+      "max": 9.99,
+      "default": 1,
+      "decimals": 2,
+      "suffix": ""
+    },
+    {
+      "name": "r_exposure",
+      "displayName": "Red Exposure",
+      "type": "animated",
+      "min": -20,
+      "max": 20,
+      "default": 0,
+      "decimals": 2,
+      "suffix": ""
+    },
+    {
+      "name": "r_offset",
+      "displayName": "Red Offset",
+      "type": "animated",
+      "min": -0.5,
+      "max": 0.5,
+      "default": 0,
+      "decimals": 4,
+      "suffix": ""
+    },
+    {
+      "name": "r_gamma",
+      "displayName": "Red Gamma",
+      "type": "animated",
+      "min": 0.01,
+      "max": 9.99,
+      "default": 1,
+      "decimals": 2,
+      "suffix": ""
+    },
+    {
+      "name": "g_exposure",
+      "displayName": "Green Exposure",
+      "type": "animated",
+      "min": -20,
+      "max": 20,
+      "default": 0,
+      "decimals": 2,
+      "suffix": ""
+    },
+    {
+      "name": "g_offset",
+      "displayName": "Green Offset",
+      "type": "animated",
+      "min": -0.5,
+      "max": 0.5,
+      "default": 0,
+      "decimals": 4,
+      "suffix": ""
+    },
+    {
+      "name": "g_gamma",
+      "displayName": "Green Gamma",
+      "type": "animated",
+      "min": 0.01,
+      "max": 9.99,
+      "default": 1,
+      "decimals": 2,
+      "suffix": ""
+    },
+    {
+      "name": "b_exposure",
+      "displayName": "Blue Exposure",
+      "type": "animated",
+      "min": -20,
+      "max": 20,
+      "default": 0,
+      "decimals": 2,
+      "suffix": ""
+    },
+    {
+      "name": "b_offset",
+      "displayName": "Blue Offset",
+      "type": "animated",
+      "min": -0.5,
+      "max": 0.5,
+      "default": 0,
+      "decimals": 4,
+      "suffix": ""
+    },
+    {
+      "name": "b_gamma",
+      "displayName": "Blue Gamma",
+      "type": "animated",
+      "min": 0.01,
+      "max": 9.99,
+      "default": 1,
+      "decimals": 2,
+      "suffix": ""
+    },
+    {
+      "name": "bypass_linear",
+      "displayName": "Bypass Linear Light Conversion",
+      "type": "list",
+      "default": "0",
+      "paramlist": "0;1",
+      "paramlistdisplay": "Off,On"
+    }
+  ]
+}

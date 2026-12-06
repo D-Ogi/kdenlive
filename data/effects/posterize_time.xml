@@ -1,0 +1,10 @@
+<?xml version="1.0"?>
+<!DOCTYPE kpartgui>
+<effect xmlns="https://www.kdenlive.org" tag="posterize_time" id="posterize_time">
+    <name>Posterize Time</name>
+    <description>Simulate lower frame rate by holding frames</description>
+    <author>D-Ogi</author>
+    <parameter type="animated" name="frame_rate" default="12" min="1" max="120" suffix=" fps">
+        <name>Frame Rate</name>
+    </parameter>
+</effect>

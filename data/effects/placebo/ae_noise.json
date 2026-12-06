@@ -1,0 +1,38 @@
+{
+  "matchName": "ADBE Noise",
+  "effectId": "ae.noise",
+  "displayName": "AE Noise",
+  "description": "GPU noise generator. Adds random grain with uniform or per-channel color noise.",
+  "author": "D-Ogi",
+  "category": "Noise & Grain",
+  "status": "implemented",
+  "shader": "//!PARAM noise_amount\n//!DESC Amount of Noise\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 100.0\n50.0\n\n//!PARAM noise_type\n//!DESC Noise Type\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 1.0\n1.0\n\n//!PARAM clipping\n//!DESC Clipping\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 1.0\n1.0\n\n//!HOOK MAIN\n//!BIND HOOKED\n//!DESC AE Noise\n\nfloat hash(vec2 p) {\n    return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);\n}\n\nvec4 hook() {\n    vec4 color = HOOKED_texOff(vec2(0.0));\n    vec2 seed = HOOKED_pos * HOOKED_size;\n    float amt = noise_amount / 100.0;\n\n    if (noise_type > 0.5) {\n        // Color noise: independent random per channel\n        float nr = (hash(seed) - 0.5) * amt;\n        float ng = (hash(seed + vec2(1.0, 0.0)) - 0.5) * amt;\n        float nb = (hash(seed + vec2(0.0, 1.0)) - 0.5) * amt;\n        color.rgb += vec3(nr, ng, nb);\n    } else {\n        // Uniform (monochrome) noise: same value for all channels\n        float n = (hash(seed) - 0.5) * amt;\n        color.rgb += vec3(n);\n    }\n\n    if (clipping > 0.5) {\n        color.rgb = clamp(color.rgb, 0.0, 1.0);\n    }\n\n    return color;\n}\n",
+  "params": [
+    {
+      "name": "noise_amount",
+      "displayName": "Amount of Noise",
+      "type": "animated",
+      "min": 0,
+      "max": 100,
+      "default": 50,
+      "decimals": 1,
+      "suffix": "%"
+    },
+    {
+      "name": "noise_type",
+      "displayName": "Noise Type",
+      "type": "list",
+      "default": "1",
+      "paramlist": "0;1",
+      "paramlistdisplay": "Uniform (Monochrome),Color"
+    },
+    {
+      "name": "clipping",
+      "displayName": "Clipping",
+      "type": "list",
+      "default": "1",
+      "paramlist": "0;1",
+      "paramlistdisplay": "Off,On"
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+<?xml version="1.0"?>
+<!DOCTYPE kpartgui>
+<transition tag="cc_glass" id="cc_glass">
+    <name>CC Glass</name>
+    <description>Glass distortion using bump map from another track</description>
+    <author>D-Ogi</author>
+    <parameter type="animated" name="displacement" default="20" min="0" max="500">
+        <name>Displacement</name>
+    </parameter>
+    <parameter type="animated" name="softness" default="0" min="0" max="100">
+        <name>Softness</name>
+    </parameter>
+    <parameter type="animated" name="light_direction" default="0" min="0" max="360">
+        <name>Light Direction</name>
+    </parameter>
+    <parameter type="animated" name="light_intensity" default="100" min="0" max="200">
+        <name>Light Intensity</name>
+    </parameter>
+    <parameter type="list" name="using" default="3" paramlist="1;2;3;4">
+        <paramlistdisplay>Red,Green,Lightness,Alpha</paramlistdisplay>
+        <name>Using</name>
+    </parameter>
+</transition>

@@ -1,0 +1,42 @@
+{
+  "matchName": "ADBE Venetian Blinds",
+  "effectId": "ae.venetian_blinds",
+  "displayName": "AE Venetian Blinds",
+  "description": "GPU venetian blinds transition. Reveals transparency through parallel bands that grow as transition completes.",
+  "author": "D-Ogi",
+  "category": "Transition",
+  "status": "implemented",
+  "shader": "//!PARAM completion\n//!DESC Transition Completion\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 100.0\n0.0\n\n//!PARAM direction\n//!DESC Direction\n//!TYPE DYNAMIC float\n//!MINIMUM -3600.0\n//!MAXIMUM 3600.0\n0.0\n\n//!PARAM width\n//!DESC Width\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 500.0\n6.0\n\n//!HOOK MAIN\n//!BIND HOOKED\n//!DESC AE Venetian Blinds\n\nvec4 hook() {\n    vec2 px = HOOKED_pos * HOOKED_size;\n    float comp = completion / 100.0;\n    float w = max(width, 0.001);\n    /* Direction: 0 = horizontal bands, 90 = vertical bands */\n    float rad = direction * 0.01745329;\n    float dx = sin(rad);\n    float dy = cos(rad);\n    /* Project pixel position onto direction vector */\n    float proj = px.x * dx + px.y * dy;\n    /* Position within one band (0..width) */\n    float pos = mod(proj, w);\n    /* Threshold: portion of band that becomes transparent */\n    float thr = comp * w;\n    /* Anti-alias at the edge (1 pixel feather) */\n    float edge = 1.0 - smoothstep(thr - 0.5, thr + 0.5, pos);\n    vec4 color = HOOKED_texOff(vec2(0.0));\n    color.a *= (1.0 - edge);\n    return color;\n}\n",
+  "params": [
+    {
+      "name": "completion",
+      "displayName": "Transition Completion",
+      "type": "animated",
+      "min": 0,
+      "max": 100,
+      "default": 0,
+      "decimals": 1,
+      "suffix": "%"
+    },
+    {
+      "name": "direction",
+      "displayName": "Direction",
+      "type": "animated",
+      "min": -3600,
+      "max": 3600,
+      "default": 0,
+      "decimals": 1,
+      "suffix": "\u00b0"
+    },
+    {
+      "name": "width",
+      "displayName": "Width",
+      "type": "animated",
+      "min": 0,
+      "max": 500,
+      "default": 6,
+      "decimals": 0,
+      "suffix": ""
+    }
+  ]
+}

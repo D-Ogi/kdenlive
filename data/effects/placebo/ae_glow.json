@@ -1,0 +1,50 @@
+{
+  "matchName": "ADBE Glo2",
+  "effectId": "ae.glow",
+  "displayName": "AE Glow (Bloom)",
+  "description": "GPU bloom/glow effect (After Effects Glo2 compatible)",
+  "author": "D-Ogi",
+  "category": "Stylize",
+  "status": "implemented",
+  "shader": "//!PARAM blend_mode\n//!DESC Blend Mode\n//!TYPE DYNAMIC float\n//!MINIMUM 1.0\n//!MAXIMUM 2.0\n1.0\n\n//!PARAM radius\n//!DESC Glow Radius\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 800.0\n50.0\n\n//!PARAM intensity\n//!DESC Glow Intensity\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 10.0\n1.0\n\n//!PARAM threshold\n//!DESC Glow Threshold\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n128.0\n\n//!HOOK MAIN\n//!BIND HOOKED\n//!DESC AE Glow (Bloom)\n\nvec4 hook() {\n    float sigma = radius * 0.3;\n    if (sigma < 0.001) return HOOKED_texOff(vec2(0.0));\n    int rad = int(ceil(sigma * 2.5));\n    rad = min(rad, 32);\n    float thresh = threshold / 255.0;\n    float inten = intensity;\n    float wsum = 0.0;\n    vec4 bloom = vec4(0.0);\n    for (int x = -rad; x <= rad; x++) {\n        for (int y = -rad; y <= rad; y++) {\n            float d = float(x*x + y*y);\n            float w = exp(-d / (2.0 * sigma * sigma));\n            vec4 s = HOOKED_texOff(vec2(float(x), float(y)));\n            float luma = dot(s.rgb, vec3(0.2126, 0.7152, 0.0722));\n            float m = smoothstep(thresh, thresh + 0.1, luma);\n            bloom += w * s * m;\n            wsum += w;\n        }\n    }\n    bloom /= wsum;\n    vec4 base = HOOKED_texOff(vec2(0.0));\n    if (blend_mode > 1.5) {\n        return vec4(base.rgb + bloom.rgb * inten, base.a);\n    }\n    return vec4(base.rgb + bloom.rgb * inten - base.rgb * bloom.rgb * inten, base.a);\n}\n",
+  "params": [
+    {
+      "name": "blend_mode",
+      "displayName": "Blend Mode",
+      "type": "list",
+      "default": "1",
+      "paramlist": "1;2",
+      "paramlistdisplay": "Screen,Add"
+    },
+    {
+      "name": "radius",
+      "displayName": "Glow Radius",
+      "type": "animated",
+      "min": 0,
+      "max": 800,
+      "default": 50,
+      "decimals": 1,
+      "suffix": ""
+    },
+    {
+      "name": "intensity",
+      "displayName": "Glow Intensity",
+      "type": "animated",
+      "min": 0,
+      "max": 10,
+      "default": 1,
+      "decimals": 2,
+      "suffix": ""
+    },
+    {
+      "name": "threshold",
+      "displayName": "Glow Threshold",
+      "type": "animated",
+      "min": 0,
+      "max": 255,
+      "default": 128,
+      "decimals": 0,
+      "suffix": ""
+    }
+  ]
+}

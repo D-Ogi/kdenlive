@@ -47,6 +47,7 @@ loudness.xml
 luma.xml
 lumakey.xml
 lumaliftgaingamma.xml
+mapclip.xml
 mask_start.xml
 mask_start_frei0r_alphaspot.xml
 mask_start_frei0r_select0r.xml
@@ -61,6 +62,7 @@ obscure.xml
 oldfilm.xml
 pan_zoom.xml
 pillar_echo.xml
+posterize_time.xml
 qtblend.xml
 qtcrop.xml
 rboctaveshift.xml
@@ -94,5 +96,6 @@ add_subdirectory(avfilter)
 add_subdirectory(frei0r)
 add_subdirectory(ladspa)
 add_subdirectory(movit)
+add_subdirectory(placebo)
 add_subdirectory(sox)
 add_subdirectory(templates)

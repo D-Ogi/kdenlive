@@ -1,0 +1,240 @@
+{
+  "matchName": "ADBE Fractal Noise",
+  "effectId": "ae.fractal_noise",
+  "displayName": "AE Fractal Noise",
+  "description": "GPU procedural fractal noise generator. 17 fractal types, 4 noise types, multi-octave fBm with full transform and sub-settings.",
+  "author": "D-Ogi",
+  "category": "Noise & Grain",
+  "status": "implemented",
+  "shader": "//!PARAM fractal_type\n//!DESC Fractal Type\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 16.0\n0.0\n\n//!PARAM noise_type\n//!DESC Noise Type\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 3.0\n2.0\n\n//!PARAM invert\n//!DESC Invert\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 1.0\n0.0\n\n//!PARAM contrast\n//!DESC Contrast\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 10000.0\n100.0\n\n//!PARAM brightness\n//!DESC Brightness\n//!TYPE DYNAMIC float\n//!MINIMUM -1000.0\n//!MAXIMUM 1000.0\n0.0\n\n//!PARAM overflow\n//!DESC Overflow\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 3.0\n0.0\n\n//!PARAM opacity\n//!DESC Opacity\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 100.0\n100.0\n\n//!PARAM complexity\n//!DESC Complexity\n//!TYPE DYNAMIC float\n//!MINIMUM 1.0\n//!MAXIMUM 20.0\n6.0\n\n//!PARAM evolution\n//!DESC Evolution\n//!TYPE DYNAMIC float\n//!MINIMUM -36000.0\n//!MAXIMUM 36000.0\n0.0\n\n//!PARAM cycle_evolution\n//!DESC Cycle Evolution\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 1.0\n0.0\n\n//!PARAM cycle_rev\n//!DESC Cycle (Revolutions)\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 100.0\n1.0\n\n//!PARAM random_seed\n//!DESC Random Seed\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 99999.0\n0.0\n\n//!PARAM rotation\n//!DESC Rotation\n//!TYPE DYNAMIC float\n//!MINIMUM -3600.0\n//!MAXIMUM 3600.0\n0.0\n\n//!PARAM uniform_scaling\n//!DESC Uniform Scaling\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 1.0\n1.0\n\n//!PARAM scale\n//!DESC Scale\n//!TYPE DYNAMIC float\n//!MINIMUM 2.0\n//!MAXIMUM 10000.0\n100.0\n\n//!PARAM scale_w\n//!DESC Scale Width\n//!TYPE DYNAMIC float\n//!MINIMUM 2.0\n//!MAXIMUM 10000.0\n100.0\n\n//!PARAM scale_h\n//!DESC Scale Height\n//!TYPE DYNAMIC float\n//!MINIMUM 2.0\n//!MAXIMUM 10000.0\n100.0\n\n//!PARAM offset_x\n//!DESC Offset Turbulence X\n//!TYPE DYNAMIC float\n//!MINIMUM -5.0\n//!MAXIMUM 5.0\n0.5\n\n//!PARAM offset_y\n//!DESC Offset Turbulence Y\n//!TYPE DYNAMIC float\n//!MINIMUM -5.0\n//!MAXIMUM 5.0\n0.5\n\n//!PARAM sub_influence\n//!DESC Sub Influence\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 400.0\n70.0\n\n//!PARAM sub_scaling\n//!DESC Sub Scaling\n//!TYPE DYNAMIC float\n//!MINIMUM 2.0\n//!MAXIMUM 200.0\n56.0\n\n//!PARAM sub_rotation\n//!DESC Sub Rotation\n//!TYPE DYNAMIC float\n//!MINIMUM -3600.0\n//!MAXIMUM 3600.0\n0.0\n\n//!PARAM sub_offset_x\n//!DESC Sub Offset X\n//!TYPE DYNAMIC float\n//!MINIMUM -1.0\n//!MAXIMUM 1.0\n0.0\n\n//!PARAM sub_offset_y\n//!DESC Sub Offset Y\n//!TYPE DYNAMIC float\n//!MINIMUM -1.0\n//!MAXIMUM 1.0\n0.0\n\n//!HOOK MAIN\n//!BIND HOOKED\n//!DESC AE Fractal Noise\n\n/* 3D value noise hash seeded by random_seed */\nfloat h3(vec3 p) {\n    p += fract(random_seed * vec3(0.31831, 0.71419, 0.43279));\n    p = fract(p * vec3(443.8975, 441.4233, 437.1950));\n    p += dot(p, p.yxz + 19.19);\n    return fract((p.x + p.y) * p.z);\n}\n\n/* 3D value noise — interpolation selected by noise_type */\nfloat vn(vec3 p) {\n    vec3 i = floor(p);\n    vec3 f = fract(p);\n    float a = h3(i);\n    float b = h3(i + vec3(1,0,0));\n    float c = h3(i + vec3(0,1,0));\n    float d = h3(i + vec3(1,1,0));\n    float e = h3(i + vec3(0,0,1));\n    float g = h3(i + vec3(1,0,1));\n    float k = h3(i + vec3(0,1,1));\n    float l = h3(i + vec3(1,1,1));\n    if (noise_type < 0.5) return a;\n    vec3 u;\n    if (noise_type < 1.5) u = f;\n    else if (noise_type < 2.5) u = f * f * (3.0 - 2.0 * f);\n    else u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);\n    return mix(\n        mix(mix(a, b, u.x), mix(c, d, u.x), u.y),\n        mix(mix(e, g, u.x), mix(k, l, u.x), u.y),\n        u.z);\n}\n\nvec4 hook() {\n    vec2 px = HOOKED_pos * HOOKED_size;\n    vec2 off = vec2(offset_x, offset_y) * HOOKED_size;\n    vec2 p = px - off;\n    /* Transform: rotation */\n    float rd = rotation * 0.01745329;\n    float cr = cos(rd); float sr = sin(rd);\n    p = vec2(p.x * cr - p.y * sr, p.x * sr + p.y * cr);\n    /* Transform: scale (percentage) */\n    float sw = (uniform_scaling > 0.5) ? scale : scale_w;\n    float sh = (uniform_scaling > 0.5) ? scale : scale_h;\n    p /= vec2(max(sw, 1.0), max(sh, 1.0));\n    /* Evolution as Z coordinate */\n    float evo = evolution / 360.0;\n    if (cycle_evolution > 0.5) {\n        float cl = max(cycle_rev, 0.001);\n        evo = evo - cl * floor(evo / cl);\n    }\n    float z = evo;\n    /* Sub-octave precompute */\n    float srd = sub_rotation * 0.01745329;\n    float scr = cos(srd); float ssr = sin(srd);\n    float lac = 100.0 / max(sub_scaling, 1.0);\n    float pers = sub_influence / 100.0;\n    vec2 so = vec2(sub_offset_x, sub_offset_y) * HOOKED_size * 0.01;\n    /* Fractal accumulation */\n    float val = 0.0;\n    float amp = 1.0;\n    float tot = 0.0;\n    float prev = 1.0;\n    int ft = int(fractal_type + 0.5);\n    for (int i = 0; i < 20; i++) {\n        if (float(i) >= complexity) break;\n        float w = min(complexity - float(i), 1.0);\n        float zi = z + float(i) * 17.31;\n        vec2 cp = p;\n        /* Per-octave coord transforms for special types */\n        if (ft == 5) {\n            float ta = float(i) * 0.35;\n            float tc = cos(ta); float ts = sin(ta);\n            cp = vec2(p.x * tc - p.y * ts, p.x * ts + p.y * tc);\n        }\n        if (ft == 9) cp = p * vec2(1.0, 0.25);\n        if (ft == 10) {\n            float wx = vn(vec3(p + vec2(5.2, 1.3), zi));\n            float wy = vn(vec3(p + vec2(8.7, 3.1), zi + 100.0));\n            cp = p + vec2(wx * 2.0 - 1.0, wy * 2.0 - 1.0) * 0.5;\n        }\n        float n = vn(vec3(cp, zi));\n        float contrib;\n        if (ft == 0) {\n            /* Basic (fBm) */\n            contrib = n * 2.0 - 1.0;\n        } else if (ft == 1) {\n            /* Turbulent Smooth: squared deviation — smooth at zero */\n            float s = n * 2.0 - 1.0;\n            contrib = s * s;\n        } else if (ft == 2) {\n            /* Turbulent Basic: abs fold — sharp crease at zero */\n            contrib = abs(n * 2.0 - 1.0);\n        } else if (ft == 3) {\n            /* Turbulent Sharp: ridged — bright ridges at zero crossings */\n            float r = 1.0 - abs(n * 2.0 - 1.0);\n            contrib = r * r;\n        } else if (ft == 4 || ft == 5 || ft == 6) {\n            /* Dynamic / Dynamic Twist / Dynamic Progressive */\n            float ph = vn(vec3(cp * 0.5, zi + 50.0));\n            n = vn(vec3(cp, z + ph * 3.0 + float(i) * 17.31));\n            contrib = n * 2.0 - 1.0;\n            if (ft == 6) amp *= (1.0 + float(i) * 0.05);\n        } else if (ft == 7) {\n            /* Max: take maximum across all octaves */\n            float mn = n * amp;\n            if (i == 0) val = mn; else val = max(val, mn);\n            tot = 1.0;\n            p = vec2(p.x * scr - p.y * ssr, p.x * ssr + p.y * scr);\n            p = p * lac + so;\n            amp *= pers;\n            continue;\n        } else if (ft == 8) {\n            /* Rocky: sqrt of abs — expands small variations */\n            contrib = sqrt(abs(n * 2.0 - 1.0));\n        } else if (ft == 9 || ft == 10) {\n            /* Smeary / Swirly: coords already transformed above */\n            contrib = n * 2.0 - 1.0;\n        } else if (ft == 11) {\n            /* Cloudy: averaged dual-sample fBm */\n            float n2 = vn(vec3(cp + vec2(0.5, 0.5), zi));\n            contrib = (n + n2) - 1.0;\n        } else if (ft == 12) {\n            /* Terrain: ridged multifractal */\n            float sig = 1.0 - abs(n * 2.0 - 1.0);\n            sig = sig * sig;\n            contrib = sig * prev;\n            prev = clamp(sig, 0.0, 1.0);\n        } else if (ft == 13) {\n            /* Subscale: mixed-frequency detail */\n            float n2 = vn(vec3(cp * 3.0, zi + 200.0));\n            contrib = (n * 0.7 + n2 * 0.3) * 2.0 - 1.0;\n        } else if (ft == 14) {\n            /* Small Bumps: cubic — sharp peaks */\n            float an = abs(n * 2.0 - 1.0);\n            contrib = an * an * an;\n        } else if (ft == 15) {\n            /* Strings: sinusoidal fold — linear structures */\n            contrib = sin(n * 6.28318);\n        } else {\n            /* 16: Threads: high-freq sinusoidal fold */\n            contrib = (abs(sin(n * 12.56637)) - 0.5) * 2.0;\n        }\n        val += amp * w * contrib;\n        tot += amp * w;\n        /* Sub-transform for next octave */\n        p = vec2(p.x * scr - p.y * ssr, p.x * ssr + p.y * scr);\n        p = p * lac + so;\n        amp *= pers;\n    }\n    /* Normalize accumulated value */\n    if (tot > 0.0) val /= tot;\n    /* Map bipolar types [-1,1] to [0,1]; unipolar types (1,2,3,7,8,12,14) stay */\n    if (ft != 1 && ft != 2 && ft != 3 && ft != 7 && ft != 8 && ft != 12 && ft != 14) {\n        val = val * 0.5 + 0.5;\n    }\n    /* Contrast & Brightness */\n    val = (val - 0.5) * (contrast / 100.0) + 0.5 + brightness / 255.0;\n    /* Overflow handling */\n    if (overflow < 0.5) {\n        val = clamp(val, 0.0, 1.0);\n    } else if (overflow < 1.5) {\n        /* Soft Clamp: sigmoid compression */\n        float x = clamp((val - 0.5) * 4.0, -8.0, 8.0);\n        float ex = exp(2.0 * x);\n        val = 0.5 + 0.5 * (ex - 1.0) / (ex + 1.0);\n    } else if (overflow < 2.5) {\n        /* Wrap Back: triangle wave */\n        val = abs(val - 2.0 * floor(val * 0.5 + 0.5));\n    }\n    /* 3 = Allow HDR: no clamping */\n    /* Invert */\n    if (invert > 0.5) val = 1.0 - val;\n    /* Blend noise with original image */\n    vec4 orig = HOOKED_texOff(vec2(0.0));\n    float a = opacity / 100.0;\n    return vec4(mix(orig.rgb, vec3(val), a), orig.a);\n}\n",
+  "params": [
+    {
+      "name": "fractal_type",
+      "displayName": "Fractal Type",
+      "type": "list",
+      "default": "0",
+      "paramlist": "0;1;2;3;4;5;6;7;8;9;10;11;12;13;14;15;16",
+      "paramlistdisplay": "Basic,Turbulent Smooth,Turbulent Basic,Turbulent Sharp,Dynamic,Dynamic Twist,Dynamic Progressive,Max,Rocky,Smeary,Swirly,Cloudy,Terrain,Subscale,Small Bumps,Strings,Threads"
+    },
+    {
+      "name": "noise_type",
+      "displayName": "Noise Type",
+      "type": "list",
+      "default": "2",
+      "paramlist": "0;1;2;3",
+      "paramlistdisplay": "Block,Linear,Soft Linear,Spline"
+    },
+    {
+      "name": "invert",
+      "displayName": "Invert",
+      "type": "list",
+      "default": "0",
+      "paramlist": "0;1",
+      "paramlistdisplay": "Off,On"
+    },
+    {
+      "name": "contrast",
+      "displayName": "Contrast",
+      "type": "animated",
+      "min": 0,
+      "max": 10000,
+      "default": 100,
+      "decimals": 0,
+      "suffix": "%"
+    },
+    {
+      "name": "brightness",
+      "displayName": "Brightness",
+      "type": "animated",
+      "min": -1000,
+      "max": 1000,
+      "default": 0,
+      "decimals": 0,
+      "suffix": ""
+    },
+    {
+      "name": "overflow",
+      "displayName": "Overflow",
+      "type": "list",
+      "default": "0",
+      "paramlist": "0;1;2;3",
+      "paramlistdisplay": "Clip,Soft Clamp,Wrap Back,Allow HDR"
+    },
+    {
+      "name": "opacity",
+      "displayName": "Opacity",
+      "type": "animated",
+      "min": 0,
+      "max": 100,
+      "default": 100,
+      "decimals": 1,
+      "suffix": "%"
+    },
+    {
+      "name": "complexity",
+      "displayName": "Complexity",
+      "type": "animated",
+      "min": 1,
+      "max": 20,
+      "default": 6,
+      "decimals": 1,
+      "suffix": ""
+    },
+    {
+      "name": "evolution",
+      "displayName": "Evolution",
+      "type": "animated",
+      "min": -36000,
+      "max": 36000,
+      "default": 0,
+      "decimals": 0,
+      "suffix": "\u00b0"
+    },
+    {
+      "name": "cycle_evolution",
+      "displayName": "Cycle Evolution",
+      "type": "list",
+      "default": "0",
+      "paramlist": "0;1",
+      "paramlistdisplay": "Off,On"
+    },
+    {
+      "name": "cycle_rev",
+      "displayName": "Cycle (Revolutions)",
+      "type": "animated",
+      "min": 0,
+      "max": 100,
+      "default": 1,
+      "decimals": 1,
+      "suffix": ""
+    },
+    {
+      "name": "random_seed",
+      "displayName": "Random Seed",
+      "type": "animated",
+      "min": 0,
+      "max": 99999,
+      "default": 0,
+      "decimals": 0,
+      "suffix": ""
+    },
+    {
+      "name": "rotation",
+      "displayName": "Rotation",
+      "type": "animated",
+      "min": -3600,
+      "max": 3600,
+      "default": 0,
+      "decimals": 1,
+      "suffix": "\u00b0"
+    },
+    {
+      "name": "uniform_scaling",
+      "displayName": "Uniform Scaling",
+      "type": "list",
+      "default": "1",
+      "paramlist": "0;1",
+      "paramlistdisplay": "Off,On"
+    },
+    {
+      "name": "scale",
+      "displayName": "Scale",
+      "type": "animated",
+      "min": 2,
+      "max": 10000,
+      "default": 100,
+      "decimals": 0,
+      "suffix": "%"
+    },
+    {
+      "name": "scale_w",
+      "displayName": "Scale Width",
+      "type": "animated",
+      "min": 2,
+      "max": 10000,
+      "default": 100,
+      "decimals": 0,
+      "suffix": "%"
+    },
+    {
+      "name": "scale_h",
+      "displayName": "Scale Height",
+      "type": "animated",
+      "min": 2,
+      "max": 10000,
+      "default": 100,
+      "decimals": 0,
+      "suffix": "%"
+    },
+    {
+      "name": "offset_x",
+      "displayName": "Offset Turbulence X",
+      "type": "animated",
+      "min": -5,
+      "max": 5,
+      "default": 0.5,
+      "decimals": 3,
+      "suffix": ""
+    },
+    {
+      "name": "offset_y",
+      "displayName": "Offset Turbulence Y",
+      "type": "animated",
+      "min": -5,
+      "max": 5,
+      "default": 0.5,
+      "decimals": 3,
+      "suffix": ""
+    },
+    {
+      "name": "sub_influence",
+      "displayName": "Sub Influence",
+      "type": "animated",
+      "min": 0,
+      "max": 400,
+      "default": 70,
+      "decimals": 1,
+      "suffix": "%"
+    },
+    {
+      "name": "sub_scaling",
+      "displayName": "Sub Scaling",
+      "type": "animated",
+      "min": 2,
+      "max": 200,
+      "default": 56,
+      "decimals": 1,
+      "suffix": "%"
+    },
+    {
+      "name": "sub_rotation",
+      "displayName": "Sub Rotation",
+      "type": "animated",
+      "min": -3600,
+      "max": 3600,
+      "default": 0,
+      "decimals": 1,
+      "suffix": "\u00b0"
+    },
+    {
+      "name": "sub_offset_x",
+      "displayName": "Sub Offset X",
+      "type": "animated",
+      "min": -1,
+      "max": 1,
+      "default": 0,
+      "decimals": 3,
+      "suffix": ""
+    },
+    {
+      "name": "sub_offset_y",
+      "displayName": "Sub Offset Y",
+      "type": "animated",
+      "min": -1,
+      "max": 1,
+      "default": 0,
+      "decimals": 3,
+      "suffix": ""
+    }
+  ]
+}

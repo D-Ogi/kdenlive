@@ -1,0 +1,112 @@
+{
+  "matchName": "ADBE Magnify",
+  "effectId": "ae.magnify",
+  "displayName": "AE Magnify",
+  "description": "GPU magnification lens. Enlarges a circular or square region of the image with optional feathering and blending.",
+  "author": "D-Ogi",
+  "category": "Distort",
+  "status": "implemented",
+  "shader": "//!PARAM shape\n//!DESC Shape\n//!TYPE DYNAMIC float\n//!MINIMUM 1.0\n//!MAXIMUM 2.0\n1.0\n\n//!PARAM center_x\n//!DESC Center X\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 1.0\n0.5\n\n//!PARAM center_y\n//!DESC Center Y\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 1.0\n0.5\n\n//!PARAM magnification\n//!DESC Magnification\n//!TYPE DYNAMIC float\n//!MINIMUM 10.0\n//!MAXIMUM 600.0\n200.0\n\n//!PARAM link_mode\n//!DESC Link\n//!TYPE DYNAMIC float\n//!MINIMUM 1.0\n//!MAXIMUM 3.0\n1.0\n\n//!PARAM mag_size\n//!DESC Size\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 2000.0\n150.0\n\n//!PARAM feather\n//!DESC Feather\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 500.0\n0.0\n\n//!PARAM mag_opacity\n//!DESC Opacity\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 100.0\n100.0\n\n//!PARAM scaling\n//!DESC Scaling\n//!TYPE DYNAMIC float\n//!MINIMUM 1.0\n//!MAXIMUM 3.0\n1.0\n\n//!PARAM blend_mode\n//!DESC Blending Mode\n//!TYPE DYNAMIC float\n//!MINIMUM 1.0\n//!MAXIMUM 3.0\n1.0\n\n//!PARAM resize_layer\n//!DESC Resize Layer\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 1.0\n0.0\n\n//!HOOK MAIN\n//!BIND HOOKED\n//!DESC AE Magnify\n\nfloat hash21(vec2 p) {\n    return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);\n}\n\nvec4 hook() {\n    vec4 orig = HOOKED_texOff(vec2(0.0));\n    vec2 pos = HOOKED_pos;\n    vec2 ctr = vec2(center_x, center_y);\n    float mag = magnification / 100.0;\n\n    /* Compute effective size and feather based on link mode */\n    float eff_size = mag_size;\n    float eff_feather = feather;\n    if (link_mode > 1.5 && link_mode < 2.5) {\n        /* Size To Magnification */\n        eff_size = mag_size * mag;\n    } else if (link_mode > 2.5) {\n        /* Size & Feather To Magnification */\n        eff_size = mag_size * mag;\n        eff_feather = feather * mag;\n    }\n\n    /* Size and feather in normalized units */\n    float radius_px = eff_size;\n    float feather_px = eff_feather;\n    vec2 px_pos = pos * HOOKED_size;\n    vec2 px_ctr = ctr * HOOKED_size;\n\n    /* Distance from center, in pixels */\n    float dist;\n    if (shape < 1.5) {\n        /* Circle */\n        dist = length(px_pos - px_ctr);\n    } else {\n        /* Square (Chebyshev distance) */\n        vec2 d = abs(px_pos - px_ctr);\n        dist = max(d.x, d.y);\n    }\n\n    /* Check if inside magnified region */\n    if (dist > radius_px + feather_px) {\n        return orig;\n    }\n\n    /* Feather mask: 1 inside, fades to 0 at edge */\n    float mask = 1.0;\n    if (feather_px > 0.001 && dist > radius_px) {\n        mask = 1.0 - smoothstep(radius_px, radius_px + feather_px, dist);\n    }\n\n    /* Sample from magnified position */\n    vec2 mag_uv = ctr + (pos - ctr) / mag;\n\n    vec4 magnified;\n    if (scaling < 1.5) {\n        /* Standard — direct sample (sharp) */\n        magnified = HOOKED_tex(mag_uv);\n    } else if (scaling < 2.5) {\n        /* Soft — bilinear oversample for smoothing */\n        vec2 off = 0.5 / HOOKED_size / mag;\n        magnified = (HOOKED_tex(mag_uv + vec2(-off.x, -off.y))\n                    + HOOKED_tex(mag_uv + vec2( off.x, -off.y))\n                    + HOOKED_tex(mag_uv + vec2(-off.x,  off.y))\n                    + HOOKED_tex(mag_uv + vec2( off.x,  off.y))) * 0.25;\n    } else {\n        /* Scatter — jittered sample for noise effect */\n        vec2 jitter = (vec2(hash21(px_pos), hash21(px_pos + vec2(37.0, 91.0))) - 0.5)\n                      / HOOKED_size / mag;\n        magnified = HOOKED_tex(mag_uv + jitter);\n    }\n\n    /* Apply opacity */\n    float opa = mag_opacity / 100.0;\n\n    /* Apply blending mode */\n    vec4 result;\n    if (blend_mode < 1.5) {\n        /* None */\n        result = magnified;\n    } else if (blend_mode < 2.5) {\n        /* Lighten Only */\n        result = vec4(max(orig.rgb, magnified.rgb), magnified.a);\n    } else {\n        /* Darken Only */\n        result = vec4(min(orig.rgb, magnified.rgb), magnified.a);\n    }\n\n    /* Combine with mask, opacity, and original */\n    float final_mask = mask * opa;\n    return mix(orig, result, final_mask);\n}\n",
+  "params": [
+    {
+      "name": "shape",
+      "displayName": "Shape",
+      "type": "list",
+      "default": "1",
+      "paramlist": "1;2",
+      "paramlistdisplay": "Circle,Square"
+    },
+    {
+      "name": "center_x",
+      "displayName": "Center X",
+      "type": "animated",
+      "min": 0,
+      "max": 1,
+      "default": 0.5,
+      "decimals": 3,
+      "suffix": ""
+    },
+    {
+      "name": "center_y",
+      "displayName": "Center Y",
+      "type": "animated",
+      "min": 0,
+      "max": 1,
+      "default": 0.5,
+      "decimals": 3,
+      "suffix": ""
+    },
+    {
+      "name": "magnification",
+      "displayName": "Magnification",
+      "type": "animated",
+      "min": 10,
+      "max": 600,
+      "default": 200,
+      "decimals": 0,
+      "suffix": "%"
+    },
+    {
+      "name": "link_mode",
+      "displayName": "Link",
+      "type": "list",
+      "default": "1",
+      "paramlist": "1;2;3",
+      "paramlistdisplay": "None,Size To Magnification,Size & Feather To Magnification"
+    },
+    {
+      "name": "mag_size",
+      "displayName": "Size",
+      "type": "animated",
+      "min": 0,
+      "max": 2000,
+      "default": 150,
+      "decimals": 0,
+      "suffix": "px"
+    },
+    {
+      "name": "feather",
+      "displayName": "Feather",
+      "type": "animated",
+      "min": 0,
+      "max": 500,
+      "default": 0,
+      "decimals": 0,
+      "suffix": "px"
+    },
+    {
+      "name": "mag_opacity",
+      "displayName": "Opacity",
+      "type": "animated",
+      "min": 0,
+      "max": 100,
+      "default": 100,
+      "decimals": 1,
+      "suffix": "%"
+    },
+    {
+      "name": "scaling",
+      "displayName": "Scaling",
+      "type": "list",
+      "default": "1",
+      "paramlist": "1;2;3",
+      "paramlistdisplay": "Standard,Soft,Scatter"
+    },
+    {
+      "name": "blend_mode",
+      "displayName": "Blending Mode",
+      "type": "list",
+      "default": "1",
+      "paramlist": "1;2;3",
+      "paramlistdisplay": "None,Lighten Only,Darken Only"
+    },
+    {
+      "name": "resize_layer",
+      "displayName": "Resize Layer",
+      "type": "list",
+      "default": "0",
+      "paramlist": "0;1",
+      "paramlistdisplay": "Off,On"
+    }
+  ]
+}

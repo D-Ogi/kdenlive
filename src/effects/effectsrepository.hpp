@@ -76,6 +76,10 @@ protected:
 
     QPair<QString, QString> fixCustomAssetFile(const QString &path);
 
+    /** @brief Load AE-compatible effects from per-effect JSON files (ae_*.json).
+     *  Builds QDomDocument in memory and registers via parseInfoFromXml(). */
+    void loadAeJsonEffects();
+
     static std::unique_ptr<EffectsRepository> instance;
 
     /** @brief flag to create the repository only once */

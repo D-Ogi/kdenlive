@@ -1,0 +1,22 @@
+{
+  "matchName": "ADBE Threshold2",
+  "effectId": "ae.threshold",
+  "displayName": "AE Threshold",
+  "description": "GPU threshold. Converts image to black and white based on luminance threshold.",
+  "author": "D-Ogi",
+  "category": "Stylize",
+  "status": "implemented",
+  "shader": "//!PARAM level\n//!DESC Level\n//!TYPE DYNAMIC float\n//!MINIMUM 1.0\n//!MAXIMUM 255.0\n128.0\n\n//!HOOK MAIN\n//!BIND HOOKED\n//!DESC AE Threshold\n\nvec4 hook() {\n    vec4 color = HOOKED_texOff(vec2(0.0));\n    float luma = dot(color.rgb, vec3(0.2126, 0.7152, 0.0722));\n    float threshold = level / 255.0;\n    float bw = (luma >= threshold) ? 1.0 : 0.0;\n    color.rgb = vec3(bw);\n    return color;\n}\n",
+  "params": [
+    {
+      "name": "level",
+      "displayName": "Level",
+      "type": "animated",
+      "min": 1,
+      "max": 255,
+      "default": 128,
+      "decimals": 0,
+      "suffix": ""
+    }
+  ]
+}

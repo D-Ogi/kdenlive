@@ -1,0 +1,17 @@
+<kdenlivetitle width="1920" height="1080" out="200" LC_NUMERIC="C">
+ <item z-index="1" type="QGraphicsTextItem">
+  <position x="260" y="480">
+   <transform>1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content font-color="230,255,230,255" font-outline-color="0,0,0,0" font-pixel-size="46" font-italic="0" font-underline="0" font-weight="50" font="Courier New" font-outline="0" letter-spacing="2" alignment="0" box-width="1400" box-height="120" typewriter="1;1;0;0;0" shadow="1;#003300aa;4;2;2">%s</content>
+ </item>
+ <item z-index="0" type="QGraphicsRectItem">
+  <position x="240" y="470">
+   <transform zoom="100">1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content pencolor="30,60,30,120" rect="0,0,1440,140" penwidth="1" brushcolor="10,20,10,160"/>
+ </item>
+ <startviewport rect="0,0,1920,1080"/>
+ <endviewport rect="0,0,1920,1080"/>
+ <background color="0,0,0,0"/>
+</kdenlivetitle>

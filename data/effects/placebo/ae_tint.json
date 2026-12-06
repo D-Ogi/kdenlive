@@ -1,0 +1,34 @@
+{
+  "matchName": "ADBE Tint",
+  "effectId": "ae.tint",
+  "displayName": "AE Tint",
+  "description": "GPU dual-tone tint. Maps luminance to color gradient between two colors.",
+  "author": "D-Ogi",
+  "category": "Color Correction",
+  "status": "implemented",
+  "shader": "//!PARAM black_r\n//!DESC Map Black To Red\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n0.0\n\n//!PARAM black_g\n//!DESC Map Black To Green\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n0.0\n\n//!PARAM black_b\n//!DESC Map Black To Blue\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n0.0\n\n//!PARAM white_r\n//!DESC Map White To Red\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n255.0\n\n//!PARAM white_g\n//!DESC Map White To Green\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n255.0\n\n//!PARAM white_b\n//!DESC Map White To Blue\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n255.0\n\n//!PARAM amount\n//!DESC Amount to Tint\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 100.0\n100.0\n\n//!HOOK MAIN\n//!BIND HOOKED\n//!DESC AE Tint\n\nvec4 hook() {\n    vec4 c = HOOKED_texOff(vec2(0.0));\n    float luma = dot(c.rgb, vec3(0.2126, 0.7152, 0.0722));\n    vec3 black_col = vec3(black_r, black_g, black_b) / 255.0;\n    vec3 white_col = vec3(white_r, white_g, white_b) / 255.0;\n    vec3 tinted = mix(black_col, white_col, luma);\n    float a = amount / 100.0;\n    c.rgb = mix(c.rgb, tinted, a);\n    return c;\n}\n",
+  "params": [
+    {
+      "name": "black",
+      "displayName": "Map Black To",
+      "type": "color",
+      "default": [0, 0, 0]
+    },
+    {
+      "name": "white",
+      "displayName": "Map White To",
+      "type": "color",
+      "default": [255, 255, 255]
+    },
+    {
+      "name": "amount",
+      "displayName": "Amount to Tint",
+      "type": "animated",
+      "min": 0,
+      "max": 100,
+      "default": 100,
+      "decimals": 1,
+      "suffix": "%"
+    }
+  ]
+}

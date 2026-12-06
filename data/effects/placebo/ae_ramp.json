@@ -1,0 +1,112 @@
+{
+  "matchName": "ADBE Ramp",
+  "effectId": "ae.ramp",
+  "displayName": "AE Ramp (Gradient)",
+  "description": "GPU gradient ramp overlay. Linear or radial gradient with animatable scale and rotation.",
+  "author": "D-Ogi",
+  "category": "Generate",
+  "status": "implemented",
+  "shader": "//!PARAM ramp_shape\n//!DESC Ramp Shape\n//!TYPE DYNAMIC float\n//!MINIMUM 1.0\n//!MAXIMUM 2.0\n1.0\n\n//!PARAM start_x\n//!DESC Start X\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 1.0\n0.5\n\n//!PARAM start_y\n//!DESC Start Y\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 1.0\n0.0\n\n//!PARAM end_x\n//!DESC End X\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 1.0\n0.5\n\n//!PARAM end_y\n//!DESC End Y\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 1.0\n1.0\n\n//!PARAM start_r\n//!DESC Start Color Red\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n0.0\n\n//!PARAM start_g\n//!DESC Start Color Green\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n0.0\n\n//!PARAM start_b\n//!DESC Start Color Blue\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n0.0\n\n//!PARAM end_r\n//!DESC End Color Red\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n255.0\n\n//!PARAM end_g\n//!DESC End Color Green\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n255.0\n\n//!PARAM end_b\n//!DESC End Color Blue\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n255.0\n\n//!PARAM blend\n//!DESC Blend With Original\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 100.0\n0.0\n\n//!PARAM scatter\n//!DESC Ramp Scatter\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 450.0\n0.0\n\n//!PARAM gradient_scale\n//!DESC Gradient Scale\n//!TYPE DYNAMIC float\n//!MINIMUM 1.0\n//!MAXIMUM 1000.0\n100.0\n\n//!PARAM gradient_rotation\n//!DESC Gradient Rotation\n//!TYPE DYNAMIC float\n//!MINIMUM -360.0\n//!MAXIMUM 360.0\n0.0\n\n//!HOOK MAIN\n//!BIND HOOKED\n//!DESC AE Ramp (Gradient)\n\nfloat hash(vec2 p) {\n    return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);\n}\n\nvec2 rotate_point(vec2 p, vec2 center, float angle_deg) {\n    float angle_rad = angle_deg * 3.14159265 / 180.0;\n    float c = cos(angle_rad);\n    float s = sin(angle_rad);\n    vec2 d = p - center;\n    return vec2(d.x * c - d.y * s, d.x * s + d.y * c) + center;\n}\n\nvec4 hook() {\n    vec2 pos = HOOKED_pos;\n    vec2 start = vec2(start_x, start_y);\n    vec2 end_pt = vec2(end_x, end_y);\n    \n    // Calculate gradient center (midpoint between start and end)\n    vec2 center = (start + end_pt) * 0.5;\n    \n    // Apply rotation around gradient center\n    if (abs(gradient_rotation) > 0.001) {\n        pos = rotate_point(pos, center, -gradient_rotation);\n    }\n    \n    // Apply scale from gradient center\n    float scale = gradient_scale / 100.0;\n    if (abs(scale - 1.0) > 0.001) {\n        pos = center + (pos - center) / max(scale, 0.001);\n    }\n\n    float t;\n    if (ramp_shape < 1.5) {\n        // Linear ramp\n        vec2 dir = end_pt - start;\n        float len2 = dot(dir, dir);\n        t = (len2 > 0.000001) ? dot(pos - start, dir) / len2 : 0.0;\n    } else {\n        // Radial ramp\n        float d = distance(pos, start);\n        float maxD = distance(end_pt, start);\n        t = (maxD > 0.0001) ? d / maxD : 0.0;\n    }\n    t = clamp(t, 0.0, 1.0);\n\n    // Scatter (dithering)\n    if (scatter > 0.001) {\n        float noise = (hash(HOOKED_pos * 1000.0) - 0.5) * scatter / 450.0;\n        t = clamp(t + noise, 0.0, 1.0);\n    }\n\n    vec3 sc = vec3(start_r, start_g, start_b) / 255.0;\n    vec3 ec = vec3(end_r, end_g, end_b) / 255.0;\n    vec3 ramp = mix(sc, ec, t);\n\n    vec4 base = HOOKED_texOff(vec2(0.0));\n    float b = blend / 100.0;\n    base.rgb = mix(ramp, base.rgb, b);\n    return base;\n}\n",
+  "params": [
+    {
+      "name": "ramp_shape",
+      "displayName": "Ramp Shape",
+      "type": "list",
+      "default": "1",
+      "paramlist": "1;2",
+      "paramlistdisplay": "Linear Ramp,Radial Ramp"
+    },
+    {
+      "name": "start_x",
+      "displayName": "Start X",
+      "type": "animated",
+      "min": 0,
+      "max": 1,
+      "default": 0.5,
+      "decimals": 3,
+      "suffix": ""
+    },
+    {
+      "name": "start_y",
+      "displayName": "Start Y",
+      "type": "animated",
+      "min": 0,
+      "max": 1,
+      "default": 0.0,
+      "decimals": 3,
+      "suffix": ""
+    },
+    {
+      "name": "end_x",
+      "displayName": "End X",
+      "type": "animated",
+      "min": 0,
+      "max": 1,
+      "default": 0.5,
+      "decimals": 3,
+      "suffix": ""
+    },
+    {
+      "name": "end_y",
+      "displayName": "End Y",
+      "type": "animated",
+      "min": 0,
+      "max": 1,
+      "default": 1.0,
+      "decimals": 3,
+      "suffix": ""
+    },
+    {
+      "name": "start",
+      "displayName": "Start Color",
+      "type": "color",
+      "default": [0, 0, 0]
+    },
+    {
+      "name": "end",
+      "displayName": "End Color",
+      "type": "color",
+      "default": [255, 255, 255]
+    },
+    {
+      "name": "blend",
+      "displayName": "Blend With Original",
+      "type": "animated",
+      "min": 0,
+      "max": 100,
+      "default": 0,
+      "decimals": 1,
+      "suffix": "%"
+    },
+    {
+      "name": "scatter",
+      "displayName": "Ramp Scatter",
+      "type": "animated",
+      "min": 0,
+      "max": 450,
+      "default": 0,
+      "decimals": 0,
+      "suffix": ""
+    },
+    {
+      "name": "gradient_scale",
+      "displayName": "Gradient Scale",
+      "type": "animated",
+      "min": 1,
+      "max": 1000,
+      "default": 100,
+      "decimals": 1,
+      "suffix": "%"
+    },
+    {
+      "name": "gradient_rotation",
+      "displayName": "Gradient Rotation",
+      "type": "animated",
+      "min": -360,
+      "max": 360,
+      "default": 0,
+      "decimals": 1,
+      "suffix": "°"
+    }
+  ]
+}

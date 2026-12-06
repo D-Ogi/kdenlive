@@ -1,0 +1,13 @@
+<?xml version="1.0"?>
+<!DOCTYPE kpartgui>
+<transition tag="cc_image_wipe" id="cc_image_wipe">
+    <name>CC Image Wipe</name>
+    <description>Gradient-based wipe using luminance map from another track</description>
+    <author>D-Ogi</author>
+    <parameter type="animated" name="completion" default="0" min="0" max="100">
+        <name>Completion</name>
+    </parameter>
+    <parameter type="animated" name="softness" default="0" min="0" max="100">
+        <name>Softness</name>
+    </parameter>
+</transition>

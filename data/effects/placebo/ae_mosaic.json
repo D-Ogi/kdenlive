@@ -1,0 +1,40 @@
+{
+  "matchName": "ADBE Mosaic",
+  "effectId": "ae.mosaic",
+  "displayName": "AE Mosaic",
+  "description": "GPU pixelation/mosaic effect. Divides the image into a grid of solid-colored blocks.",
+  "author": "D-Ogi",
+  "category": "Stylize",
+  "status": "implemented",
+  "shader": "//!PARAM horizontal_blocks\n//!DESC Horizontal Blocks\n//!TYPE DYNAMIC float\n//!MINIMUM 1.0\n//!MAXIMUM 1000.0\n10.0\n\n//!PARAM vertical_blocks\n//!DESC Vertical Blocks\n//!TYPE DYNAMIC float\n//!MINIMUM 1.0\n//!MAXIMUM 1000.0\n10.0\n\n//!PARAM sharp_colors\n//!DESC Sharp Colors\n//!TYPE DYNAMIC float\n//!MINIMUM 1.0\n//!MAXIMUM 2.0\n1.0\n\n//!HOOK MAIN\n//!BIND HOOKED\n//!DESC AE Mosaic\n\nvec4 hook() {\n    vec2 pos = HOOKED_pos;\n    \n    /* Compute block size in UV space */\n    float block_w = 1.0 / horizontal_blocks;\n    float block_h = 1.0 / vertical_blocks;\n    \n    /* Find the center of the current block */\n    float block_x = floor(pos.x / block_w) * block_w + block_w * 0.5;\n    float block_y = floor(pos.y / block_h) * block_h + block_h * 0.5;\n    vec2 block_center = vec2(block_x, block_y);\n    \n    /* Sample from block center */\n    vec4 color = HOOKED_tex(block_center);\n    \n    /* Sharp Colors: posterize to reduce color count if enabled */\n    if (sharp_colors > 1.5) {\n        /* Quantize to ~8 levels per channel */\n        color.rgb = floor(color.rgb * 8.0 + 0.5) / 8.0;\n    }\n    \n    return color;\n}\n",
+  "params": [
+    {
+      "name": "horizontal_blocks",
+      "displayName": "Horizontal Blocks",
+      "type": "animated",
+      "min": 1,
+      "max": 1000,
+      "default": 10,
+      "decimals": 0,
+      "suffix": ""
+    },
+    {
+      "name": "vertical_blocks",
+      "displayName": "Vertical Blocks",
+      "type": "animated",
+      "min": 1,
+      "max": 1000,
+      "default": 10,
+      "decimals": 0,
+      "suffix": ""
+    },
+    {
+      "name": "sharp_colors",
+      "displayName": "Sharp Colors",
+      "type": "list",
+      "default": "1",
+      "paramlist": "1;2",
+      "paramlistdisplay": "Off,On"
+    }
+  ]
+}

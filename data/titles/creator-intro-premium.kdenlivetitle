@@ -1,0 +1,92 @@
+<kdenlivetitle width="1920" height="1080" out="200" LC_NUMERIC="C">
+ <!-- Background -->
+ <item z-index="0" type="QGraphicsRectItem">
+  <position x="0" y="0">
+   <transform zoom="100">1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content pencolor="0,0,0,0" rect="0,0,1920,1080" penwidth="0" brushcolor="15,12,20,255"/>
+ </item>
+ <!-- Corner marks TL -->
+ <item z-index="1" type="QGraphicsRectItem">
+  <position x="80" y="80">
+   <transform zoom="100">1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content pencolor="0,0,0,0" rect="0,0,40,1" penwidth="0" brushcolor="212,175,55,120"/>
+ </item>
+ <item z-index="1" type="QGraphicsRectItem">
+  <position x="80" y="80">
+   <transform zoom="100">1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content pencolor="0,0,0,0" rect="0,0,1,40" penwidth="0" brushcolor="212,175,55,120"/>
+ </item>
+ <!-- Corner marks TR -->
+ <item z-index="1" type="QGraphicsRectItem">
+  <position x="1800" y="80">
+   <transform zoom="100">1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content pencolor="0,0,0,0" rect="0,0,40,1" penwidth="0" brushcolor="212,175,55,120"/>
+ </item>
+ <item z-index="1" type="QGraphicsRectItem">
+  <position x="1839" y="80">
+   <transform zoom="100">1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content pencolor="0,0,0,0" rect="0,0,1,40" penwidth="0" brushcolor="212,175,55,120"/>
+ </item>
+ <!-- Corner marks BL -->
+ <item z-index="1" type="QGraphicsRectItem">
+  <position x="80" y="960">
+   <transform zoom="100">1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content pencolor="0,0,0,0" rect="0,0,40,1" penwidth="0" brushcolor="212,175,55,120"/>
+ </item>
+ <item z-index="1" type="QGraphicsRectItem">
+  <position x="80" y="920">
+   <transform zoom="100">1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content pencolor="0,0,0,0" rect="0,0,1,40" penwidth="0" brushcolor="212,175,55,120"/>
+ </item>
+ <!-- Corner marks BR -->
+ <item z-index="1" type="QGraphicsRectItem">
+  <position x="1800" y="960">
+   <transform zoom="100">1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content pencolor="0,0,0,0" rect="0,0,40,1" penwidth="0" brushcolor="212,175,55,120"/>
+ </item>
+ <item z-index="1" type="QGraphicsRectItem">
+  <position x="1839" y="920">
+   <transform zoom="100">1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content pencolor="0,0,0,0" rect="0,0,1,40" penwidth="0" brushcolor="212,175,55,120"/>
+ </item>
+ <!-- Top gold line -->
+ <item z-index="2" type="QGraphicsRectItem">
+  <position x="660" y="340">
+   <transform zoom="100">1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content pencolor="0,0,0,0" rect="0,0,600,2" penwidth="0" brushcolor="212,175,55,255"/>
+ </item>
+ <!-- Creator name -->
+ <item z-index="3" type="QGraphicsTextItem">
+  <position x="260" y="370">
+   <transform>1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content font-color="255,255,255,255" font-outline-color="0,0,0,0" font-pixel-size="96" font-italic="0" font-underline="0" font-weight="75" font="Arial" font-outline="0" letter-spacing="8" alignment="4" box-width="1400" box-height="130">%s</content>
+ </item>
+ <!-- Tagline -->
+ <item z-index="3" type="QGraphicsTextItem">
+  <position x="460" y="510">
+   <transform>1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content font-color="212,175,55,200" font-outline-color="0,0,0,0" font-pixel-size="28" font-italic="0" font-underline="0" font-weight="50" font="Arial" font-outline="0" letter-spacing="12" alignment="4" box-width="1000" box-height="50">EXCLUSIVE CONTENT</content>
+ </item>
+ <!-- Bottom gold line -->
+ <item z-index="2" type="QGraphicsRectItem">
+  <position x="660" y="570">
+   <transform zoom="100">1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content pencolor="0,0,0,0" rect="0,0,600,2" penwidth="0" brushcolor="212,175,55,255"/>
+ </item>
+ <startviewport rect="0,0,1920,1080"/>
+ <endviewport rect="0,0,1920,1080"/>
+ <background color="15,12,20,255"/>
+</kdenlivetitle>

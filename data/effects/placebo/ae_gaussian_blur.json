@@ -1,0 +1,22 @@
+{
+  "matchName": "ADBE Gaussian Blur 2",
+  "effectId": "ae.gaussian_blur",
+  "displayName": "AE Gaussian Blur",
+  "description": "GPU separable Gaussian blur",
+  "author": "D-Ogi",
+  "category": "Blur & Sharpen",
+  "status": "implemented",
+  "shader": "//!PARAM blurriness\n//!DESC Blurriness\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 250.0\n10.0\n\n//!HOOK MAIN\n//!BIND HOOKED\n//!DESC AE Gaussian Blur\n\nvec4 hook() {\n    float sigma = blurriness * 0.5;\n    if (sigma < 0.001) return HOOKED_texOff(vec2(0.0));\n    int radius = int(ceil(sigma * 3.0));\n    radius = min(radius, 64);\n    float sum = 0.0;\n    vec4 color = vec4(0.0);\n    vec2 ps = HOOKED_pt;\n    for (int x = -radius; x <= radius; x++) {\n        for (int y = -radius; y <= radius; y++) {\n            float d = float(x*x + y*y);\n            float w = exp(-d / (2.0 * sigma * sigma));\n            color += w * HOOKED_texOff(vec2(float(x), float(y)));\n            sum += w;\n        }\n    }\n    return color / sum;\n}\n",
+  "params": [
+    {
+      "name": "blurriness",
+      "displayName": "Blurriness",
+      "type": "animated",
+      "min": 0,
+      "max": 250,
+      "default": 10,
+      "decimals": 1,
+      "suffix": ""
+    }
+  ]
+}

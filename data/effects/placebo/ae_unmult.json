@@ -1,0 +1,52 @@
+{
+  "matchName": "ADBE Unmult",
+  "effectId": "ae.unmult",
+  "displayName": "AE Unmult",
+  "description": "GPU background removal for footage on solid color backgrounds. Derives alpha from luminance and removes premultiplied color fringing.",
+  "author": "D-Ogi",
+  "category": "Keying",
+  "status": "implemented",
+  "shader": "//!PARAM bg_color_r\n//!DESC Background Color Red\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n0.0\n\n//!PARAM bg_color_g\n//!DESC Background Color Green\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n0.0\n\n//!PARAM bg_color_b\n//!DESC Background Color Blue\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n0.0\n\n//!PARAM alpha_from\n//!DESC Alpha From\n//!TYPE DYNAMIC float\n//!MINIMUM 1.0\n//!MAXIMUM 4.0\n1.0\n\n//!PARAM invert\n//!DESC Invert\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 1.0\n0.0\n\n//!PARAM bias\n//!DESC Bias\n//!TYPE DYNAMIC float\n//!MINIMUM -100.0\n//!MAXIMUM 100.0\n0.0\n\n//!PARAM gain\n//!DESC Gain\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 400.0\n100.0\n\n//!HOOK MAIN\n//!BIND HOOKED\n//!DESC AE Unmult\n\nvec4 hook() {\n    vec4 color = HOOKED_texOff(vec2(0.0));\n    vec3 bg = vec3(bg_color_r, bg_color_g, bg_color_b) / 255.0;\n    \n    // Compute distance from background color\n    vec3 diff = color.rgb - bg;\n    \n    // Derive alpha based on selected method\n    float alpha;\n    if (alpha_from < 1.5) {\n        // Max RGB - most common for black backgrounds\n        alpha = max(max(abs(diff.r), abs(diff.g)), abs(diff.b));\n    } else if (alpha_from < 2.5) {\n        // Luminance\n        alpha = dot(abs(diff), vec3(0.2126, 0.7152, 0.0722));\n    } else if (alpha_from < 3.5) {\n        // Average\n        alpha = (abs(diff.r) + abs(diff.g) + abs(diff.b)) / 3.0;\n    } else {\n        // Red channel only\n        alpha = abs(diff.r);\n    }\n    \n    // Apply bias (shifts threshold)\n    float b = bias / 100.0;\n    alpha = alpha + b;\n    \n    // Apply gain (contrast)\n    float g = gain / 100.0;\n    alpha = alpha * g;\n    \n    // Clamp to valid range\n    alpha = clamp(alpha, 0.0, 1.0);\n    \n    // Invert if requested (for white backgrounds)\n    if (invert > 0.5) {\n        alpha = 1.0 - alpha;\n    }\n    \n    // Un-premultiply: remove background color contribution\n    vec3 result;\n    if (alpha > 0.001) {\n        // Standard unpremultiply formula:\n        // original_pixel = fg * a + bg * (1 - a)\n        // fg = (pixel - bg * (1 - a)) / a\n        result = (color.rgb - bg * (1.0 - alpha)) / alpha;\n        result = clamp(result, 0.0, 1.0);\n    } else {\n        // Fully transparent: set to background or zero\n        result = vec3(0.0);\n    }\n    \n    return vec4(result, alpha);\n}\n",
+  "params": [
+    {
+      "name": "bg_color",
+      "displayName": "Background Color",
+      "type": "color",
+      "default": [0, 0, 0]
+    },
+    {
+      "name": "alpha_from",
+      "displayName": "Alpha From",
+      "type": "list",
+      "default": "1",
+      "paramlist": "1;2;3;4",
+      "paramlistdisplay": "Max RGB,Luminance,Average,Red Channel"
+    },
+    {
+      "name": "invert",
+      "displayName": "Invert",
+      "type": "bool",
+      "default": false
+    },
+    {
+      "name": "bias",
+      "displayName": "Bias",
+      "type": "animated",
+      "min": -100,
+      "max": 100,
+      "default": 0,
+      "decimals": 1,
+      "suffix": "%"
+    },
+    {
+      "name": "gain",
+      "displayName": "Gain",
+      "type": "animated",
+      "min": 0,
+      "max": 400,
+      "default": 100,
+      "decimals": 1,
+      "suffix": "%"
+    }
+  ]
+}
