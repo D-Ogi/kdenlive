@@ -53,6 +53,7 @@ class KdenliveDoc;
 class Monitor;
 class Render;
 class RenderWidget;
+class ScriptApi;
 class ScopeManager;
 class TimelineTabs;
 class TimelineWidget;
@@ -80,6 +81,7 @@ private:
 class /*KDENLIVECORE_EXPORT*/ MainWindow : public KXmlGuiWindow
 {
     Q_OBJECT
+    friend class ScriptApi; // D-Bus scripting API needs access to window internals
 
 public:
     friend class RenderWidget;

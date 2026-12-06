@@ -73,6 +73,13 @@ list(APPEND kdenlive_SRCS
     core.cpp
     definitions.cpp
     mainwindow.cpp
+    scripting/scriptapi.cpp
+    scripting/scriptapi_project.cpp
+    scripting/scriptapi_timeline.cpp
+    scripting/scriptapi_effects.cpp
+    scripting/scriptapi_keyframes.cpp
+    scripting/scriptapi_titles.cpp
+    scripting/scriptapi_subtitles.cpp
     mainwindow_actions.cpp
     kddocksetup.cpp
     mltconnection.cpp

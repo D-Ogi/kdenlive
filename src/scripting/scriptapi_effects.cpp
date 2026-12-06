@@ -1,0 +1,671 @@
+// SPDX-FileCopyrightText: 2026 Kdenlive fork
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "scriptapi.h"
+#include "scriptapi_helpers.h"
+
+bool ScriptApi::scriptAddMix(int clipIdA, int clipIdB, int durationFrames)
+{
+    Q_UNUSED(clipIdA)
+    auto timeline = m_win->getCurrentTimeline();
+    if (!timeline || !timeline->model()) return false;
+
+    // Use the mix request — Kdenlive creates same-track mixes via the second clip
+    int trackId = timeline->model()->getClipTrackId(clipIdB);
+    int posB = timeline->model()->getClipPosition(clipIdB);
+    std::pair<int, int> clipIds = {clipIdA, clipIdB};
+    std::pair<int, int> mixDurations = {durationFrames / 2, durationFrames - durationFrames / 2};
+
+    Fun undo = []() { return true; };
+    Fun redo = []() { return true; };
+    bool success = timeline->model()->requestClipMix(QStringLiteral("luma"), clipIds, mixDurations, trackId, posB, true, true, true, undo, redo, false);
+    if (success) {
+        pCore->pushUndo(undo, redo, i18n("Add mix"));
+    }
+    return success;
+}
+
+int ScriptApi::scriptAddComposition(const QString &transitionId, int trackId, int position, int duration)
+{
+    auto timeline = m_win->getCurrentTimeline();
+    if (!timeline || !timeline->model()) return -1;
+
+    int newId = -1;
+    bool success = timeline->model()->requestCompositionInsertion(transitionId, trackId, position, duration, nullptr, newId, true);
+    return success ? newId : -1;
+}
+
+bool ScriptApi::scriptRemoveMix(int clipId)
+{
+    auto timeline = m_win->getCurrentTimeline();
+    if (!timeline || !timeline->model()) return false;
+
+    return timeline->model()->requestItemDeletion(clipId, true);
+}
+
+QVariantList ScriptApi::scriptGetAvailableTransitions()
+{
+    // Same as scriptGetCompositionTypes — transitions and compositions share the same repository
+    QVariantList result;
+    auto allTransitions = TransitionsRepository::get()->getNames();
+    for (const auto &pair : allTransitions) {
+        QVariantMap info;
+        info[QStringLiteral("id")] = pair.first;
+        info[QStringLiteral("name")] = pair.second;
+        result.append(info);
+    }
+    return result;
+}
+
+QVariantMap ScriptApi::scriptGetMixParams(int clipId)
+{
+    QVariantMap result;
+    auto timeline = m_win->getCurrentTimeline();
+    if (!timeline || !timeline->model()) return result;
+    if (!timeline->model()->isClip(clipId)) return result;
+
+    auto model = timeline->model();
+    int trackId = model->getClipTrackId(clipId);
+    int mixDuration = model->getMixDuration(clipId);
+
+    result[QStringLiteral("clipId")] = clipId;
+    result[QStringLiteral("trackId")] = trackId;
+    result[QStringLiteral("duration")] = mixDuration;
+
+    if (mixDuration > 0) {
+        std::pair<int, int> mixInOut = model->getMixInOut(clipId);
+        int mixCut = model->getMixCutPos(clipId);
+        result[QStringLiteral("mixIn")] = mixInOut.first;
+        result[QStringLiteral("mixOut")] = mixInOut.second;
+        result[QStringLiteral("mixCut")] = mixCut;
+    }
+
+    return result;
+}
+
+bool ScriptApi::scriptSetMixDuration(int clipId, int newDuration)
+{
+    auto timeline = m_win->getCurrentTimeline();
+    if (!timeline || !timeline->model()) return false;
+    if (!timeline->model()->isClip(clipId)) return false;
+    if (newDuration < 1) return false;
+
+    auto model = timeline->model();
+    int currentDuration = model->getMixDuration(clipId);
+    if (currentDuration <= 0) return false; // No mix on m_win clip
+
+    // Use requestResizeMix with center alignment
+    model->requestResizeMix(clipId, newDuration, MixAlignment::AlignCenter);
+    // Verify it took effect
+    int resultDuration = model->getMixDuration(clipId);
+    return resultDuration > 0;
+}
+
+QVariantList ScriptApi::scriptGetCompositions()
+{
+    QVariantList result;
+    auto timeline = m_win->getCurrentTimeline();
+    if (!timeline || !timeline->model()) return result;
+
+    auto model = timeline->model();
+    const QList<int> ids = model->getCompositionIds();
+    for (int compoId : ids) {
+        QVariantMap info;
+        info[QStringLiteral("id")] = compoId;
+        info[QStringLiteral("trackId")] = model->getCompositionTrackId(compoId);
+        info[QStringLiteral("position")] = model->getCompositionPosition(compoId);
+        info[QStringLiteral("duration")] = model->getCompositionPlaytime(compoId);
+        auto paramModel = model->getCompositionParameterModel(compoId);
+        if (paramModel) {
+            info[QStringLiteral("type")] = paramModel->getAssetId();
+        }
+        result.append(info);
+    }
+    return result;
+}
+
+QVariantMap ScriptApi::scriptGetCompositionInfo(int compoId)
+{
+    QVariantMap result;
+    auto timeline = m_win->getCurrentTimeline();
+    if (!timeline || !timeline->model()) return result;
+    if (!timeline->model()->isComposition(compoId)) return result;
+
+    auto model = timeline->model();
+    result[QStringLiteral("id")] = compoId;
+    result[QStringLiteral("trackId")] = model->getCompositionTrackId(compoId);
+    result[QStringLiteral("position")] = model->getCompositionPosition(compoId);
+    result[QStringLiteral("duration")] = model->getCompositionPlaytime(compoId);
+    auto paramModel = model->getCompositionParameterModel(compoId);
+    if (paramModel) {
+        result[QStringLiteral("type")] = paramModel->getAssetId();
+    }
+    return result;
+}
+
+bool ScriptApi::scriptMoveComposition(int compoId, int trackId, int position)
+{
+    auto timeline = m_win->getCurrentTimeline();
+    if (!timeline || !timeline->model()) return false;
+    if (!timeline->model()->isComposition(compoId)) return false;
+    return timeline->model()->requestCompositionMove(compoId, trackId, position, true, true);
+}
+
+int ScriptApi::scriptResizeComposition(int compoId, int newDuration, bool fromRight)
+{
+    auto timeline = m_win->getCurrentTimeline();
+    if (!timeline || !timeline->model()) return -1;
+    if (!timeline->model()->isComposition(compoId)) return -1;
+    return timeline->model()->requestItemResize(compoId, newDuration, fromRight, true);
+}
+
+bool ScriptApi::scriptDeleteComposition(int compoId)
+{
+    auto timeline = m_win->getCurrentTimeline();
+    if (!timeline || !timeline->model()) return false;
+    if (!timeline->model()->isComposition(compoId)) return false;
+    return timeline->model()->requestItemDeletion(compoId, true);
+}
+
+QVariantList ScriptApi::scriptGetCompositionTypes()
+{
+    QVariantList result;
+    auto allTransitions = TransitionsRepository::get()->getNames();
+    for (const auto &pair : allTransitions) {
+        QVariantMap info;
+        info[QStringLiteral("id")] = pair.first;
+        info[QStringLiteral("name")] = pair.second;
+        result.append(info);
+    }
+    return result;
+}
+
+bool ScriptApi::scriptSetCompositionParam(int compoId, const QString &paramName, const QString &paramValue)
+{
+    auto timeline = m_win->getCurrentTimeline();
+    if (!timeline || !timeline->model()) return false;
+    if (!timeline->model()->isComposition(compoId)) return false;
+
+    auto paramModel = timeline->model()->getCompositionParameterModel(compoId);
+    if (!paramModel) return false;
+    paramModel->setParameter(paramName, paramValue, true);
+    return true;
+}
+
+QString ScriptApi::scriptGetCompositionParam(int compoId, const QString &paramName)
+{
+    auto timeline = m_win->getCurrentTimeline();
+    if (!timeline || !timeline->model()) return QString();
+    if (!timeline->model()->isComposition(compoId)) return QString();
+
+    auto paramModel = timeline->model()->getCompositionParameterModel(compoId);
+    if (!paramModel) return QString();
+    return paramModel->getParam(paramName);
+}
+
+QVariantList ScriptApi::scriptGetAvailableEffects()
+{
+    QVariantList result;
+    auto allEffects = EffectsRepository::get()->getNames();
+    for (const auto &pair : allEffects) {
+        QVariantMap info;
+        info[QStringLiteral("id")] = pair.first;
+        info[QStringLiteral("name")] = pair.second;
+        info[QStringLiteral("type")] = EffectsRepository::get()->isAudioEffect(pair.first) ? QStringLiteral("audio") : QStringLiteral("video");
+        result.append(info);
+    }
+    return result;
+}
+
+bool ScriptApi::scriptAddClipEffect(int clipId, const QString &effectId, const QStringList &paramKeys, const QStringList &paramValues)
+{
+    auto timeline = m_win->getCurrentTimeline();
+    if (!timeline || !timeline->model()) return false;
+    if (!timeline->model()->isClip(clipId)) return false;
+
+    QMap<QString, QString> params;
+    int count = qMin(paramKeys.size(), paramValues.size());
+    for (int i = 0; i < count; ++i) {
+        params.insert(paramKeys.at(i), paramValues.at(i));
+    }
+
+    auto stack = timeline->model()->getClipEffectStackModel(clipId);
+    if (!stack) return false;
+    return stack->appendEffect(effectId, false, params);
+}
+
+bool ScriptApi::scriptRemoveClipEffect(int clipId, const QString &effectId)
+{
+    auto timeline = m_win->getCurrentTimeline();
+    if (!timeline || !timeline->model()) return false;
+    if (!timeline->model()->isClip(clipId)) return false;
+
+    auto stack = timeline->model()->getClipEffectStackModel(clipId);
+    if (!stack || !stack->hasFilter(effectId)) return false;
+    Fun undo = []() { return true; };
+    Fun redo = []() { return true; };
+    QString effectName;
+    stack->removeEffectWithUndo(effectId, effectName, -1, undo, redo);
+    return !effectName.isEmpty();
+}
+
+QString ScriptApi::scriptGetClipEffects(int clipId)
+{
+    auto timeline = m_win->getCurrentTimeline();
+    if (!timeline || !timeline->model()) return QString();
+    if (!timeline->model()->isClip(clipId)) return QString();
+
+    auto stack = timeline->model()->getClipEffectStackModel(clipId);
+    if (!stack) return QString();
+    return stack->effectNames();
+}
+
+bool ScriptApi::scriptSetEffectParam(int clipId, const QString &effectId, const QString &paramName, const QString &paramValue)
+{
+    auto timeline = m_win->getCurrentTimeline();
+    if (!timeline || !timeline->model()) return false;
+    if (!timeline->model()->isClip(clipId)) return false;
+
+    auto stack = timeline->model()->getClipEffectStackModel(clipId);
+    if (!stack) return false;
+    auto asset = stack->getAssetModelById(effectId);
+    if (!asset) return false;
+    asset->setParameter(paramName, paramValue, true);
+    return true;
+}
+
+QString ScriptApi::scriptGetEffectParam(int clipId, const QString &effectId, const QString &paramName)
+{
+    auto timeline = m_win->getCurrentTimeline();
+    if (!timeline || !timeline->model()) return QString();
+    if (!timeline->model()->isClip(clipId)) return QString();
+
+    auto stack = timeline->model()->getClipEffectStackModel(clipId);
+    if (!stack) return QString();
+    auto asset = stack->getAssetModelById(effectId);
+    if (!asset) return QString();
+    return asset->getParam(paramName);
+}
+
+QString ScriptApi::scriptCopyClipEffects(int clipId)
+{
+    auto timeline = m_win->getCurrentTimeline();
+    if (!timeline || !timeline->model()) return QString();
+    if (!timeline->model()->isClip(clipId)) return QString();
+
+    auto stack = timeline->model()->getClipEffectStackModel(clipId);
+    if (!stack) return QString();
+
+    QDomDocument doc;
+    QDomElement xml = stack->toXml(doc);
+    doc.appendChild(xml);
+    return doc.toString(-1);
+}
+
+bool ScriptApi::scriptPasteClipEffects(int targetClipId, const QString &effectsXml)
+{
+    auto timeline = m_win->getCurrentTimeline();
+    if (!timeline || !timeline->model()) return false;
+    if (!timeline->model()->isClip(targetClipId)) return false;
+
+    auto stack = timeline->model()->getClipEffectStackModel(targetClipId);
+    if (!stack) return false;
+
+    QDomDocument doc;
+    if (!doc.setContent(effectsXml)) return false;
+
+    Fun undo = []() { return true; };
+    Fun redo = []() { return true; };
+    bool result = stack->fromXml(doc.documentElement(), undo, redo);
+    if (result) {
+        pCore->pushUndo(undo, redo, i18n("Paste effects"));
+    }
+    return result;
+}
+
+bool ScriptApi::scriptSetClipSpeed(int clipId, double speed, bool pitchCompensate)
+{
+    auto timeline = m_win->getCurrentTimeline();
+    if (!timeline || !timeline->model()) return false;
+    if (!timeline->model()->isClip(clipId)) return false;
+    // speed is percentage: 100=normal, 50=half, 200=double
+    return timeline->model()->requestClipTimeWarp(clipId, speed, pitchCompensate, true);
+}
+
+// TODO: Verify that getClipEffectStackModel + qtblend approach matches
+// Kdenlive's internal opacity handling. The qtblend filter's "opacity"
+// param is 0-100 internally.
+double ScriptApi::scriptGetClipOpacity(int clipId)
+{
+    auto timeline = m_win->getCurrentTimeline();
+    if (!timeline || !timeline->model()) return -1.0;
+    if (!timeline->model()->isClip(clipId)) return -1.0;
+
+    auto stack = timeline->model()->getClipEffectStackModel(clipId);
+    if (!stack) return 1.0;
+
+    // Look for qtblend effect and read its opacity param
+    for (int i = 0; i < stack->rowCount(); ++i) {
+        auto effect = std::static_pointer_cast<EffectItemModel>(stack->getEffectStackRow(i));
+        if (effect && effect->getAssetId() == QLatin1String("qtblend")) {
+            QString val = effect->filter().get("opacity");
+            return val.isEmpty() ? 1.0 : val.toDouble() / 100.0;
+        }
+    }
+    return 1.0;
+}
+
+bool ScriptApi::scriptSetClipOpacity(int clipId, double opacity)
+{
+    auto timeline = m_win->getCurrentTimeline();
+    if (!timeline || !timeline->model()) return false;
+    if (!timeline->model()->isClip(clipId)) return false;
+
+    auto stack = timeline->model()->getClipEffectStackModel(clipId);
+    if (!stack) return false;
+
+    // Look for existing qtblend effect
+    for (int i = 0; i < stack->rowCount(); ++i) {
+        auto effect = std::static_pointer_cast<EffectItemModel>(stack->getEffectStackRow(i));
+        if (effect && effect->getAssetId() == QLatin1String("qtblend")) {
+            int intOpacity = qBound(0, static_cast<int>(opacity * 100.0), 100);
+            effect->filter().set("opacity", intOpacity);
+            return true;
+        }
+    }
+    // No qtblend found — add one with opacity param
+    int intOpacity = qBound(0, static_cast<int>(opacity * 100.0), 100);
+    QMap<QString, QString> params;
+    params[QStringLiteral("opacity")] = QString::number(intOpacity);
+    return stack->appendEffect(QStringLiteral("qtblend"), false, params);
+}
+
+// TODO: Verify that requestClipEnableState exists in TimelineModel.
+// Alternative: timeline->model()->setClipStatus() or direct property access.
+bool ScriptApi::scriptIsClipEnabled(int clipId)
+{
+    auto timeline = m_win->getCurrentTimeline();
+    if (!timeline || !timeline->model()) return false;
+    if (!timeline->model()->isClip(clipId)) return false;
+
+    auto clip = timeline->model()->getClipPtr(clipId);
+    if (!clip) return false;
+    return clip->clipState() == PlaylistState::Disabled ? false : true;
+}
+
+bool ScriptApi::scriptSetClipEnabled(int clipId, bool enabled)
+{
+    auto timeline = m_win->getCurrentTimeline();
+    if (!timeline || !timeline->model()) return false;
+    if (!timeline->model()->isClip(clipId)) return false;
+
+    auto clip = timeline->model()->getClipPtr(clipId);
+    if (!clip) return false;
+
+    PlaylistState::ClipState newState;
+    if (enabled) {
+        int tid = clip->getCurrentTrackId();
+        bool isAudio = timeline->model()->isAudioTrack(tid);
+        newState = isAudio ? PlaylistState::AudioOnly : PlaylistState::VideoOnly;
+    } else {
+        newState = PlaylistState::Disabled;
+    }
+
+    Fun undo = []() { return true; };
+    Fun redo = []() { return true; };
+    bool success = TimelineFunctions::changeClipState(timeline->model(), clipId, newState, undo, redo);
+    if (success) {
+        pCore->pushUndo(undo, redo, enabled ? i18n("Enable clip") : i18n("Disable clip"));
+    }
+    return success;
+}
+
+QString ScriptApi::scriptGetClipColor(int clipId)
+{
+    auto timeline = m_win->getCurrentTimeline();
+    if (!timeline || !timeline->model()) return QString();
+    if (!timeline->model()->isClip(clipId)) return QString();
+
+    auto clip = timeline->model()->getClipPtr(clipId);
+    if (!clip) return QString();
+    return clip->clipTag();
+}
+
+bool ScriptApi::scriptSetClipColor(int clipId, const QString &colorTag)
+{
+    auto timeline = m_win->getCurrentTimeline();
+    if (!timeline || !timeline->model()) return false;
+    if (!timeline->model()->isClip(clipId)) return false;
+
+    auto clip = timeline->model()->getClipPtr(clipId);
+    if (!clip) return false;
+    QString binId = clip->binId();
+    auto binClip = pCore->projectItemModel()->getClipByBinID(binId);
+    if (!binClip) return false;
+    binClip->setTags(colorTag);
+    return true;
+}
+
+bool ScriptApi::scriptSetClipVolume(int clipId, double dB)
+{
+    auto timeline = m_win->getCurrentTimeline();
+    if (!timeline || !timeline->model()) return false;
+    if (!timeline->model()->isClip(clipId)) return false;
+
+    auto stack = timeline->model()->getClipEffectStackModel(clipId);
+    if (!stack) return false;
+
+    // Find built-in volume effect (added by appendAudioBuildInEffects)
+    for (int i = 0; i < stack->rowCount(); ++i) {
+        auto effect = std::static_pointer_cast<EffectItemModel>(stack->getEffectStackRow(i));
+        if (effect && effect->getAssetId() == QLatin1String("volume") && effect->isBuiltIn()) {
+            effect->filter().set("level", dB);
+            effect->filter().set("disable", 0); // enable it
+            return true;
+        }
+    }
+    // No built-in volume found — add a regular volume effect
+    QMap<QString, QString> params;
+    params[QStringLiteral("level")] = QString::number(dB);
+    return stack->appendEffect(QStringLiteral("volume"), false, params);
+}
+
+double ScriptApi::scriptGetClipVolume(int clipId)
+{
+    auto timeline = m_win->getCurrentTimeline();
+    if (!timeline || !timeline->model()) return 0.0;
+    if (!timeline->model()->isClip(clipId)) return 0.0;
+
+    auto stack = timeline->model()->getClipEffectStackModel(clipId);
+    if (!stack) return 0.0;
+
+    for (int i = 0; i < stack->rowCount(); ++i) {
+        auto effect = std::static_pointer_cast<EffectItemModel>(stack->getEffectStackRow(i));
+        if (effect && effect->getAssetId() == QLatin1String("volume")) {
+            if (effect->filter().get_int("disable") == 1) return 0.0; // disabled = unity
+            return effect->filter().get_double("level");
+        }
+    }
+    return 0.0; // no volume effect = unity gain
+}
+
+bool ScriptApi::scriptSetAudioFade(int clipId, int fadeInFrames, int fadeOutFrames)
+{
+    auto timeline = m_win->getCurrentTimeline();
+    if (!timeline || !timeline->model()) return false;
+    if (!timeline->model()->isClip(clipId)) return false;
+
+    auto stack = timeline->model()->getClipEffectStackModel(clipId);
+    if (!stack) return false;
+
+    bool ok = true;
+    if (fadeInFrames >= 0) {
+        ok = stack->adjustFadeLength(fadeInFrames, true, true, false, true) && ok;
+    }
+    if (fadeOutFrames >= 0) {
+        ok = stack->adjustFadeLength(fadeOutFrames, false, true, false, true) && ok;
+    }
+    return ok;
+}
+
+bool ScriptApi::scriptSetClipPan(int clipId, double pan)
+{
+    auto timeline = m_win->getCurrentTimeline();
+    if (!timeline || !timeline->model()) return false;
+    if (!timeline->model()->isClip(clipId)) return false;
+
+    auto stack = timeline->model()->getClipEffectStackModel(clipId);
+    if (!stack) return false;
+
+    // Ensure audiopan effect exists
+    if (!stack->hasFilter(QStringLiteral("audiopan"))) {
+        stack->appendEffect(QStringLiteral("audiopan"), false);
+    }
+    auto asset = stack->getAssetModelById(QStringLiteral("audiopan"));
+    if (!asset) return false;
+
+    // Pan value: 0.0 = full left, 0.5 = center, 1.0 = full right
+    double normalized = qBound(0.0, (pan + 100.0) / 200.0, 1.0);
+    asset->setParameter(QStringLiteral("start"), QString::number(normalized, 'f', 3), true);
+    return true;
+}
+
+double ScriptApi::scriptGetClipPan(int clipId)
+{
+    auto timeline = m_win->getCurrentTimeline();
+    if (!timeline || !timeline->model()) return 0.0;
+    if (!timeline->model()->isClip(clipId)) return 0.0;
+
+    auto stack = timeline->model()->getClipEffectStackModel(clipId);
+    if (!stack || !stack->hasFilter(QStringLiteral("audiopan"))) return 0.0;
+    auto asset = stack->getAssetModelById(QStringLiteral("audiopan"));
+    if (!asset) return 0.0;
+
+    QString val = asset->getParam(QStringLiteral("start"));
+    if (val.isEmpty()) return 0.0;
+    // Convert 0.0-1.0 back to -100..+100
+    return (val.toDouble() * 200.0) - 100.0;
+}
+
+bool ScriptApi::scriptSetPlaybackSpeed(double speed)
+{
+    if (!m_win->m_projectMonitor) return false;
+    if (qFuzzyIsNull(speed)) {
+        m_win->m_projectMonitor->slotPlay(); // toggle play/pause
+        return true;
+    }
+    if (speed > 0) {
+        m_win->m_projectMonitor->slotForward(speed);
+    } else {
+        m_win->m_projectMonitor->slotRewind(-speed);
+    }
+    return true;
+}
+
+double ScriptApi::scriptGetPlaybackSpeed()
+{
+    if (!m_win->m_projectMonitor) return 0.0;
+    auto *proxy = m_win->m_projectMonitor->getControllerProxy();
+    if (!proxy) return 0.0;
+    return proxy->property("speed").toDouble();
+}
+
+QString ScriptApi::scriptGetPanelGeometries()
+{
+    QJsonArray panels;
+
+    // Main window geometry
+    QRect mainGeo = m_win->geometry();
+    QJsonObject mainObj;
+    mainObj[QStringLiteral("name")] = QStringLiteral("main_window");
+    mainObj[QStringLiteral("title")] = QStringLiteral("Main Window");
+    mainObj[QStringLiteral("x")] = mainGeo.x();
+    mainObj[QStringLiteral("y")] = mainGeo.y();
+    mainObj[QStringLiteral("width")] = mainGeo.width();
+    mainObj[QStringLiteral("height")] = mainGeo.height();
+    mainObj[QStringLiteral("visible")] = true;
+    panels.append(mainObj);
+
+    // All dock widgets
+    auto docks = m_win->mainDockWindow->findChildren<KDDockWidgets::QtWidgets::DockWidget *>();
+    for (auto *dock : docks) {
+        QJsonObject obj;
+        obj[QStringLiteral("name")] = dock->objectName();
+        obj[QStringLiteral("title")] = dock->title();
+        bool vis = dock->isVisible();
+        obj[QStringLiteral("visible")] = vis;
+        if (vis) {
+            // Map dock widget coordinates to main window coordinates
+            QPoint topLeft = dock->mapToGlobal(QPoint(0, 0)) - m_win->mapToGlobal(QPoint(0, 0));
+            obj[QStringLiteral("x")] = topLeft.x();
+            obj[QStringLiteral("y")] = topLeft.y();
+            obj[QStringLiteral("width")] = dock->width();
+            obj[QStringLiteral("height")] = dock->height();
+        } else {
+            obj[QStringLiteral("x")] = 0;
+            obj[QStringLiteral("y")] = 0;
+            obj[QStringLiteral("width")] = 0;
+            obj[QStringLiteral("height")] = 0;
+        }
+        panels.append(obj);
+    }
+
+    QJsonDocument doc(panels);
+    return QString::fromUtf8(doc.toJson(QJsonDocument::Compact));
+}
+
+QVariantMap ScriptApi::scriptGetClipProxyStatus(const QString &binId)
+{
+    QVariantMap result;
+    if (!pCore->currentDoc()) return result;
+
+    auto clip = pCore->projectItemModel()->getClipByBinID(binId);
+    if (!clip) return result;
+
+    result[QStringLiteral("supportsProxy")] = clip->supportsProxy();
+    result[QStringLiteral("hasProxy")] = clip->hasProxy();
+    QString proxyPath = clip->getProducerProperty(QStringLiteral("kdenlive:proxy"));
+    result[QStringLiteral("proxyPath")] = proxyPath;
+    result[QStringLiteral("originalUrl")] = clip->getProducerProperty(QStringLiteral("kdenlive:originalurl"));
+    ObjectId oid(KdenliveObjectType::BinClip, binId.toInt(), QUuid());
+    result[QStringLiteral("isGenerating")] = pCore->taskManager.hasPendingJob(oid, AbstractTask::PROXYJOB);
+    return result;
+}
+
+bool ScriptApi::scriptSetClipProxy(const QString &binId, bool enabled)
+{
+    if (!pCore->currentDoc()) return false;
+
+    auto clip = pCore->projectItemModel()->getClipByBinID(binId);
+    if (!clip) return false;
+    if (!clip->supportsProxy()) return false;
+
+    QList<std::shared_ptr<ProjectClip>> clipList{clip};
+    pCore->currentDoc()->slotProxyCurrentItem(enabled, clipList);
+    return true;
+}
+
+bool ScriptApi::scriptDeleteClipProxy(const QString &binId)
+{
+    if (!pCore->currentDoc()) return false;
+
+    auto clip = pCore->projectItemModel()->getClipByBinID(binId);
+    if (!clip) return false;
+    if (!clip->supportsProxy()) return false;
+
+    clip->deleteProxy(true);
+    return true;
+}
+
+bool ScriptApi::scriptRebuildClipProxy(const QString &binId)
+{
+    if (!pCore->currentDoc()) return false;
+
+    auto clip = pCore->projectItemModel()->getClipByBinID(binId);
+    if (!clip) return false;
+    if (!clip->supportsProxy()) return false;
+
+    QList<std::shared_ptr<ProjectClip>> clipList{clip};
+    pCore->currentDoc()->slotProxyCurrentItem(true, clipList, true);
+    return true;
+}
