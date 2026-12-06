@@ -1,0 +1,262 @@
+{
+  "matchName": "ADBE Pro Levels2",
+  "effectId": "ae.pro_levels",
+  "displayName": "AE Levels (Individual Controls)",
+  "description": "GPU levels adjustment. Full input/output range, gamma, and per-channel controls for RGB, Red, Green, Blue, and Alpha.",
+  "author": "D-Ogi",
+  "category": "Color Correction",
+  "status": "implemented",
+  "shader": "//!PARAM rgb_in_black\n//!DESC RGB Input Black\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n0.0\n\n//!PARAM rgb_in_white\n//!DESC RGB Input White\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n255.0\n\n//!PARAM rgb_gamma\n//!DESC RGB Gamma\n//!TYPE DYNAMIC float\n//!MINIMUM 0.1\n//!MAXIMUM 10.0\n1.0\n\n//!PARAM rgb_out_black\n//!DESC RGB Output Black\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n0.0\n\n//!PARAM rgb_out_white\n//!DESC RGB Output White\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n255.0\n\n//!PARAM r_in_black\n//!DESC Red Input Black\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n0.0\n\n//!PARAM r_in_white\n//!DESC Red Input White\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n255.0\n\n//!PARAM r_gamma\n//!DESC Red Gamma\n//!TYPE DYNAMIC float\n//!MINIMUM 0.1\n//!MAXIMUM 10.0\n1.0\n\n//!PARAM r_out_black\n//!DESC Red Output Black\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n0.0\n\n//!PARAM r_out_white\n//!DESC Red Output White\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n255.0\n\n//!PARAM g_in_black\n//!DESC Green Input Black\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n0.0\n\n//!PARAM g_in_white\n//!DESC Green Input White\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n255.0\n\n//!PARAM g_gamma\n//!DESC Green Gamma\n//!TYPE DYNAMIC float\n//!MINIMUM 0.1\n//!MAXIMUM 10.0\n1.0\n\n//!PARAM g_out_black\n//!DESC Green Output Black\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n0.0\n\n//!PARAM g_out_white\n//!DESC Green Output White\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n255.0\n\n//!PARAM b_in_black\n//!DESC Blue Input Black\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n0.0\n\n//!PARAM b_in_white\n//!DESC Blue Input White\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n255.0\n\n//!PARAM b_gamma\n//!DESC Blue Gamma\n//!TYPE DYNAMIC float\n//!MINIMUM 0.1\n//!MAXIMUM 10.0\n1.0\n\n//!PARAM b_out_black\n//!DESC Blue Output Black\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n0.0\n\n//!PARAM b_out_white\n//!DESC Blue Output White\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n255.0\n\n//!PARAM a_in_black\n//!DESC Alpha Input Black\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n0.0\n\n//!PARAM a_in_white\n//!DESC Alpha Input White\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n255.0\n\n//!PARAM a_gamma\n//!DESC Alpha Gamma\n//!TYPE DYNAMIC float\n//!MINIMUM 0.1\n//!MAXIMUM 10.0\n1.0\n\n//!PARAM a_out_black\n//!DESC Alpha Output Black\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n0.0\n\n//!PARAM a_out_white\n//!DESC Alpha Output White\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n255.0\n\n//!HOOK MAIN\n//!BIND HOOKED\n//!DESC AE Levels (Individual Controls)\n\nfloat applyLevels(float pixel, float inBlack, float inWhite, float gamma, float outBlack, float outWhite) {\n    float ib = inBlack / 255.0;\n    float iw = inWhite / 255.0;\n    float ob = outBlack / 255.0;\n    float ow = outWhite / 255.0;\n    float range = iw - ib;\n    float normalized;\n    if (abs(range) < 0.001) {\n        normalized = 0.0;\n    } else {\n        normalized = (pixel - ib) / range;\n    }\n    normalized = clamp(normalized, 0.0, 1.0);\n    float gammaed = pow(normalized, 1.0 / gamma);\n    return mix(ob, ow, gammaed);\n}\n\nvec4 hook() {\n    vec4 c = HOOKED_texOff(vec2(0.0));\n    // Master RGB (applied to all 3 channels)\n    c.r = applyLevels(c.r, rgb_in_black, rgb_in_white, rgb_gamma, rgb_out_black, rgb_out_white);\n    c.g = applyLevels(c.g, rgb_in_black, rgb_in_white, rgb_gamma, rgb_out_black, rgb_out_white);\n    c.b = applyLevels(c.b, rgb_in_black, rgb_in_white, rgb_gamma, rgb_out_black, rgb_out_white);\n    // Per-channel\n    c.r = applyLevels(c.r, r_in_black, r_in_white, r_gamma, r_out_black, r_out_white);\n    c.g = applyLevels(c.g, g_in_black, g_in_white, g_gamma, g_out_black, g_out_white);\n    c.b = applyLevels(c.b, b_in_black, b_in_white, b_gamma, b_out_black, b_out_white);\n    // Alpha (independent)\n    c.a = applyLevels(c.a, a_in_black, a_in_white, a_gamma, a_out_black, a_out_white);\n    return c;\n}\n",
+  "params": [
+    {
+      "name": "rgb_in_black",
+      "displayName": "RGB Input Black",
+      "type": "animated",
+      "min": 0,
+      "max": 255,
+      "default": 0,
+      "decimals": 0,
+      "suffix": ""
+    },
+    {
+      "name": "rgb_in_white",
+      "displayName": "RGB Input White",
+      "type": "animated",
+      "min": 0,
+      "max": 255,
+      "default": 255,
+      "decimals": 0,
+      "suffix": ""
+    },
+    {
+      "name": "rgb_gamma",
+      "displayName": "RGB Gamma",
+      "type": "animated",
+      "min": 0.1,
+      "max": 10,
+      "default": 1,
+      "decimals": 2,
+      "suffix": ""
+    },
+    {
+      "name": "rgb_out_black",
+      "displayName": "RGB Output Black",
+      "type": "animated",
+      "min": 0,
+      "max": 255,
+      "default": 0,
+      "decimals": 0,
+      "suffix": ""
+    },
+    {
+      "name": "rgb_out_white",
+      "displayName": "RGB Output White",
+      "type": "animated",
+      "min": 0,
+      "max": 255,
+      "default": 255,
+      "decimals": 0,
+      "suffix": ""
+    },
+    {
+      "name": "r_in_black",
+      "displayName": "Red Input Black",
+      "type": "animated",
+      "min": 0,
+      "max": 255,
+      "default": 0,
+      "decimals": 0,
+      "suffix": ""
+    },
+    {
+      "name": "r_in_white",
+      "displayName": "Red Input White",
+      "type": "animated",
+      "min": 0,
+      "max": 255,
+      "default": 255,
+      "decimals": 0,
+      "suffix": ""
+    },
+    {
+      "name": "r_gamma",
+      "displayName": "Red Gamma",
+      "type": "animated",
+      "min": 0.1,
+      "max": 10,
+      "default": 1,
+      "decimals": 2,
+      "suffix": ""
+    },
+    {
+      "name": "r_out_black",
+      "displayName": "Red Output Black",
+      "type": "animated",
+      "min": 0,
+      "max": 255,
+      "default": 0,
+      "decimals": 0,
+      "suffix": ""
+    },
+    {
+      "name": "r_out_white",
+      "displayName": "Red Output White",
+      "type": "animated",
+      "min": 0,
+      "max": 255,
+      "default": 255,
+      "decimals": 0,
+      "suffix": ""
+    },
+    {
+      "name": "g_in_black",
+      "displayName": "Green Input Black",
+      "type": "animated",
+      "min": 0,
+      "max": 255,
+      "default": 0,
+      "decimals": 0,
+      "suffix": ""
+    },
+    {
+      "name": "g_in_white",
+      "displayName": "Green Input White",
+      "type": "animated",
+      "min": 0,
+      "max": 255,
+      "default": 255,
+      "decimals": 0,
+      "suffix": ""
+    },
+    {
+      "name": "g_gamma",
+      "displayName": "Green Gamma",
+      "type": "animated",
+      "min": 0.1,
+      "max": 10,
+      "default": 1,
+      "decimals": 2,
+      "suffix": ""
+    },
+    {
+      "name": "g_out_black",
+      "displayName": "Green Output Black",
+      "type": "animated",
+      "min": 0,
+      "max": 255,
+      "default": 0,
+      "decimals": 0,
+      "suffix": ""
+    },
+    {
+      "name": "g_out_white",
+      "displayName": "Green Output White",
+      "type": "animated",
+      "min": 0,
+      "max": 255,
+      "default": 255,
+      "decimals": 0,
+      "suffix": ""
+    },
+    {
+      "name": "b_in_black",
+      "displayName": "Blue Input Black",
+      "type": "animated",
+      "min": 0,
+      "max": 255,
+      "default": 0,
+      "decimals": 0,
+      "suffix": ""
+    },
+    {
+      "name": "b_in_white",
+      "displayName": "Blue Input White",
+      "type": "animated",
+      "min": 0,
+      "max": 255,
+      "default": 255,
+      "decimals": 0,
+      "suffix": ""
+    },
+    {
+      "name": "b_gamma",
+      "displayName": "Blue Gamma",
+      "type": "animated",
+      "min": 0.1,
+      "max": 10,
+      "default": 1,
+      "decimals": 2,
+      "suffix": ""
+    },
+    {
+      "name": "b_out_black",
+      "displayName": "Blue Output Black",
+      "type": "animated",
+      "min": 0,
+      "max": 255,
+      "default": 0,
+      "decimals": 0,
+      "suffix": ""
+    },
+    {
+      "name": "b_out_white",
+      "displayName": "Blue Output White",
+      "type": "animated",
+      "min": 0,
+      "max": 255,
+      "default": 255,
+      "decimals": 0,
+      "suffix": ""
+    },
+    {
+      "name": "a_in_black",
+      "displayName": "Alpha Input Black",
+      "type": "animated",
+      "min": 0,
+      "max": 255,
+      "default": 0,
+      "decimals": 0,
+      "suffix": ""
+    },
+    {
+      "name": "a_in_white",
+      "displayName": "Alpha Input White",
+      "type": "animated",
+      "min": 0,
+      "max": 255,
+      "default": 255,
+      "decimals": 0,
+      "suffix": ""
+    },
+    {
+      "name": "a_gamma",
+      "displayName": "Alpha Gamma",
+      "type": "animated",
+      "min": 0.1,
+      "max": 10,
+      "default": 1,
+      "decimals": 2,
+      "suffix": ""
+    },
+    {
+      "name": "a_out_black",
+      "displayName": "Alpha Output Black",
+      "type": "animated",
+      "min": 0,
+      "max": 255,
+      "default": 0,
+      "decimals": 0,
+      "suffix": ""
+    },
+    {
+      "name": "a_out_white",
+      "displayName": "Alpha Output White",
+      "type": "animated",
+      "min": 0,
+      "max": 255,
+      "default": 255,
+      "decimals": 0,
+      "suffix": ""
+    }
+  ]
+}

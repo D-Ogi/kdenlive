@@ -24,6 +24,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "listdependencyparamwidget.h"
 #include "listparamwidget.h"
 #include "lumaliftgainparam.hpp"
+#include "mapparamwidget.h"
 #include "multiswitchparamwidget.hpp"
 #include "pointparamwidget.hpp"
 #include "positioneditwidget.hpp"
@@ -164,6 +165,10 @@ std::pair<AbstractParamWidget *, KeyframeContainer *> AbstractParamWidget::const
     }
     case ParamType::ShaderEditor: {
         widget = new ShaderEditorWidget(model, index, parent);
+        break;
+    }
+    case ParamType::Map: {
+        widget = new MapParamWidget(model, index, parent);
         break;
     }
     default:

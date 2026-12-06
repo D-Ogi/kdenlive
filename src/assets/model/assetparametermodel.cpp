@@ -121,12 +121,18 @@ AssetParameterModel::AssetParameterModel(std::unique_ptr<Mlt::Properties> asset,
         ParamRow currentRow;
         currentRow.type = paramTypeFromStr(type);
         currentRow.xml = currentParameter;
-        if (value.isEmpty()) {
-            QVariant defaultValue = parseAttribute(QStringLiteral("default"), currentParameter);
-            value = defaultValue.toString();
-            qDebug() << "QLocale: Default value is" << defaultValue << "parsed:" << value;
-        }
         bool isFixed = (type == QLatin1String("fixed"));
+        if (value.isEmpty()) {
+            if (isFixed) {
+                // Fixed params may contain non-numeric content (e.g. shader code).
+                // Read the raw default attribute to avoid parseAttribute's numeric conversion.
+                value = currentParameter.attribute(QStringLiteral("default"));
+            } else {
+                QVariant defaultValue = parseAttribute(QStringLiteral("default"), currentParameter);
+                value = defaultValue.toString();
+                qDebug() << "QLocale: Default value is" << defaultValue << "parsed:" << value;
+            }
+        }
         if (isFixed) {
             m_fixedParams[name] = value;
         } else if (currentRow.type == ParamType::Position) {
@@ -203,6 +209,10 @@ AssetParameterModel::AssetParameterModel(std::unique_ptr<Mlt::Properties> asset,
             case ParamType::Roto_spline: // Not sure because cannot test
             case ParamType::Filterjob:
                 // Not sure if fine
+                converted = false;
+                break;
+            case ParamType::Map:
+                // Composite "lat;lon;zoom" value — no conversion
                 converted = false;
                 break;
             case ParamType::Unknown:
@@ -1090,6 +1100,8 @@ ParamType AssetParameterModel::paramTypeFromStr(const QString &type)
         return ParamType::Hidden;
     } else if (type == QLatin1String("shadereditor")) {
         return ParamType::ShaderEditor;
+    } else if (type == QLatin1String("map")) {
+        return ParamType::Map;
     }
     qDebug() << "WARNING: Unknown type :" << type;
     return ParamType::Double;

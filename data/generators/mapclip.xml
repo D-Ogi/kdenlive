@@ -4,132 +4,229 @@
 	<description>Animated map with tile basemap, route overlay, and 2.5D camera.</description>
 	<author>D-Ogi</author>
 
-	<!-- Map provider preset -->
-	<parameter type="list" name="provider_preset" default="osm-standard" paramlist="osm-standard;osm-topo;stamen-toner;stamen-watercolor;stamen-terrain;carto-positron;carto-darkmatter;carto-voyager;esri-satellite;esri-topo;custom">
+	<!-- ═══ Map Source ═══ -->
+	<parameter type="list" name="provider_preset" default="osm-standard" group="Map Source" paramlist="osm-standard;osm-topo;stamen-toner;stamen-watercolor;stamen-terrain;carto-positron;carto-darkmatter;carto-voyager;esri-satellite;esri-topo;custom">
 		<paramlistdisplay>OpenStreetMap,OpenTopoMap,Stamen Toner,Stamen Watercolor,Stamen Terrain,CartoDB Positron (Light),CartoDB Dark Matter,CartoDB Voyager,ESRI Satellite,ESRI World Topo,Custom URL</paramlistdisplay>
 		<name>Map Style</name>
 	</parameter>
-	<parameter type="string" name="provider_url_template" default="https://tile.openstreetmap.org/{z}/{x}/{y}.png">
+	<parameter type="string" name="provider_url_template" default="https://tile.openstreetmap.org/{z}/{x}/{y}.png" group="Map Source">
 		<name>Custom Tile URL</name>
 		<comment>Only used when Map Style is "Custom URL". Use {z},{x},{y} placeholders.</comment>
 	</parameter>
-	<parameter type="string" name="api_key" default="">
+	<parameter type="string" name="api_key" default="" group="Map Source">
 		<name>API Key</name>
 		<comment>API key for tile providers that require authentication</comment>
 	</parameter>
-	<parameter type="list" name="cache_mode" default="normal" paramlist="normal;strict;bypass">
+	<parameter type="list" name="cache_mode" default="normal" group="Map Source" paramlist="normal;strict;bypass">
 		<paramlistdisplay>Normal (online),Offline only,Debug (no cache)</paramlistdisplay>
 		<name>Cache Mode</name>
 	</parameter>
-
-	<!-- Map center -->
-	<parameter type="double" name="center_lat" default="52.2297" min="-85.051" max="85.051" decimals="6" factor="1">
-		<name>Center Latitude</name>
-		<comment>Map center latitude (WGS84). Ignored in follow/overview mode.</comment>
-	</parameter>
-	<parameter type="double" name="center_lon" default="21.0122" min="-180" max="180" decimals="6" factor="1">
-		<name>Center Longitude</name>
-		<comment>Map center longitude (WGS84). Ignored in follow/overview mode.</comment>
-	</parameter>
-
-	<!-- Camera -->
-	<parameter type="double" name="zoom" default="12" min="1" max="20" decimals="1" factor="1">
-		<name>Zoom</name>
-		<comment>Map zoom level (1-20). Ignored in follow/overview mode.</comment>
-	</parameter>
-	<parameter type="double" name="bearing" default="0" min="-360" max="360" decimals="1" factor="1">
-		<name>Bearing</name>
-		<comment>Map rotation in degrees (clockwise from north)</comment>
-	</parameter>
-	<parameter type="double" name="pitch" default="0" min="0" max="60" decimals="1" factor="1">
-		<name>Pitch</name>
-		<comment>Camera tilt (0 = top-down, 60 = max perspective)</comment>
-	</parameter>
-
-	<!-- Camera mode -->
-	<parameter type="list" name="camera_mode" default="manual" paramlist="manual;follow;overview">
-		<paramlistdisplay>Manual,Follow Route,Route Overview</paramlistdisplay>
-		<name>Camera Mode</name>
-		<comment>Manual: use center/zoom. Follow: track route progress. Overview: fit entire route.</comment>
-	</parameter>
-	<parameter type="double" name="follow_lookahead" default="500" min="50" max="50000" decimals="0" suffix=" m">
-		<name>Follow Lookahead</name>
-		<comment>Distance around current position to fit in view (meters). Only in Follow mode.</comment>
-	</parameter>
-
-	<!-- Route overlay -->
-	<parameter type="url" name="route_gpx_path" default="">
-		<name>GPX Route File</name>
-		<comment>Path to GPX file with route to display</comment>
-	</parameter>
-	<parameter type="double" name="route_progress" default="100" min="0" max="100" decimals="1" suffix="%">
-		<name>Route Progress</name>
-		<comment>Route reveal animation (0-100%)</comment>
-	</parameter>
-	<parameter type="color" name="route_color" default="#0078ffff">
-		<name>Route Color</name>
-	</parameter>
-	<parameter type="double" name="route_width" default="3" min="0.5" max="20" decimals="1">
-		<name>Route Width</name>
-	</parameter>
-	<parameter type="double" name="route_glow_width" default="0" min="0" max="30" decimals="1">
-		<name>Route Glow Width</name>
-		<comment>White outline behind route for visibility. 0 = auto (route width + 4).</comment>
-	</parameter>
-
-	<!-- Additional overlays (Phase 2) -->
-	<parameter type="string" name="overlay_files" default="">
-		<name>Additional Overlays</name>
-		<comment>Semicolon-separated paths to GPX or GeoJSON overlay files</comment>
-	</parameter>
-
-	<!-- Custom marker icon -->
-	<parameter type="color" name="marker_color" default="#dc3232ff">
-		<name>Marker Color</name>
-	</parameter>
-	<parameter type="url" name="marker_icon_path" default="">
-		<name>Custom Marker Icon (SVG)</name>
-		<comment>Path to SVG file for marker icon. Leave empty for default pins.</comment>
-	</parameter>
-	<parameter type="double" name="marker_icon_size" default="24" min="8" max="128" decimals="0">
-		<name>Marker Icon Size</name>
-	</parameter>
-
-	<!-- Offline map pack -->
-	<parameter type="url" name="mbtiles_path" default="">
+	<parameter type="url" name="mbtiles_path" default="" group="Map Source">
 		<name>Offline Map Pack (.mbtiles)</name>
 		<comment>Load tiles from an MBTiles file for offline use</comment>
 	</parameter>
 
-	<!-- Terrain relief (Phase 2) -->
-	<parameter type="switch" name="hillshade_enabled" default="0" min="0" max="1">
-		<name>Terrain Relief</name>
+	<!-- ═══ Camera ═══ -->
+	<parameter type="double" name="center_lat" default="52.2297" min="-85.051" max="85.051" decimals="6" factor="1" group="Camera">
+		<name>Center Latitude</name>
+		<comment>Map center latitude (WGS84). Ignored in follow/overview mode.</comment>
+	</parameter>
+	<parameter type="double" name="center_lon" default="21.0122" min="-180" max="180" decimals="6" factor="1" group="Camera">
+		<name>Center Longitude</name>
+		<comment>Map center longitude (WGS84). Ignored in follow/overview mode.</comment>
+	</parameter>
+	<parameter type="double" name="zoom" default="12" min="1" max="20" decimals="1" factor="1" group="Camera">
+		<name>Zoom</name>
+		<comment>Map zoom level (1-20). Ignored in follow/overview mode.</comment>
+	</parameter>
+	<parameter type="double" name="bearing" default="0" min="-360" max="360" decimals="1" factor="1" group="Camera">
+		<name>Bearing</name>
+		<comment>Map rotation in degrees (clockwise from north)</comment>
+	</parameter>
+	<parameter type="double" name="pitch" default="0" min="0" max="60" decimals="1" factor="1" group="Camera">
+		<name>Pitch</name>
+		<comment>Camera tilt (0 = top-down, 60 = max perspective)</comment>
+	</parameter>
+	<parameter type="list" name="camera_mode" default="manual" group="Camera" paramlist="manual;follow;overview">
+		<paramlistdisplay>Manual,Follow Route,Route Overview</paramlistdisplay>
+		<name>Camera Mode</name>
+		<comment>Manual: use center/zoom. Follow: track route progress. Overview: fit entire route.</comment>
+	</parameter>
+	<parameter type="double" name="follow_lookahead" default="500" min="50" max="50000" decimals="0" suffix=" m" group="Camera">
+		<name>Follow Lookahead</name>
+		<comment>Distance around current position to fit in view (meters). Only in Follow mode.</comment>
+	</parameter>
+	<parameter type="switch" name="follow_bearing" default="0" min="0" max="1" group="Camera">
+		<name>Face Travel Direction</name>
+		<comment>Auto-rotate map to face the route direction. Creates a driving view. Only in Follow mode.</comment>
+	</parameter>
+	<parameter type="color" name="horizon_color" default="#b0c4deff" group="Camera">
+		<name>Horizon Color</name>
+		<comment>Sky color at the top edge when camera is tilted. Set transparent to disable.</comment>
+	</parameter>
+
+	<!-- ═══ Route ═══ -->
+	<parameter type="url" name="route_gpx_path" default="" group="Route">
+		<name>GPX Route File</name>
+		<comment>Path to GPX file with route to display</comment>
+	</parameter>
+	<parameter type="double" name="route_progress" default="100" min="0" max="100" decimals="1" suffix="%" group="Route">
+		<name>Route Progress</name>
+		<comment>Route reveal animation (0-100%)</comment>
+	</parameter>
+	<parameter type="color" name="route_color" default="#0078ffff" group="Route">
+		<name>Route Color</name>
+	</parameter>
+	<parameter type="double" name="route_width" default="3" min="0.5" max="20" decimals="1" group="Route">
+		<name>Route Width</name>
+	</parameter>
+	<parameter type="double" name="route_glow_width" default="0" min="0" max="30" decimals="1" group="Route">
+		<name>Route Glow Width</name>
+		<comment>White outline behind route for visibility. 0 = auto (route width + 4).</comment>
+	</parameter>
+	<parameter type="string" name="overlay_files" default="" group="Route">
+		<name>Additional Overlays</name>
+		<comment>Semicolon-separated paths to GPX or GeoJSON overlay files</comment>
+	</parameter>
+
+	<!-- ═══ Markers ═══ -->
+	<parameter type="switch" name="markers_enabled" default="1" min="0" max="1" group="Markers">
+		<name>Show Markers</name>
+	</parameter>
+	<parameter type="color" name="marker_color" default="#dc3232ff" group="Markers">
+		<name>Marker Color</name>
+	</parameter>
+	<parameter type="url" name="marker_icon_path" default="" group="Markers">
+		<name>Custom Marker Icon (SVG)</name>
+		<comment>Path to SVG file for marker icon. Leave empty for default pins.</comment>
+	</parameter>
+	<parameter type="double" name="marker_icon_size" default="24" min="8" max="128" decimals="0" group="Markers">
+		<name>Marker Icon Size</name>
+	</parameter>
+	<parameter type="switch" name="labels_enabled" default="1" min="0" max="1" group="Markers">
+		<name>Show Labels</name>
+	</parameter>
+
+	<!-- ═══ Terrain Relief ═══ -->
+	<parameter type="switch" name="hillshade_enabled" default="0" min="0" max="1" group="Terrain Relief">
+		<name>Enable</name>
 		<comment>Adds a hillshade terrain overlay for a 3D-like effect</comment>
 	</parameter>
-	<parameter type="double" name="hillshade_opacity" default="35" min="0" max="100" decimals="0" suffix="%">
+	<parameter type="double" name="hillshade_opacity" default="35" min="0" max="100" decimals="0" suffix="%" group="Terrain Relief">
 		<name>Relief Intensity</name>
 	</parameter>
-	<parameter type="double" name="hillshade_azimuth" default="315" min="0" max="360" decimals="0" suffix="°">
+	<parameter type="double" name="hillshade_azimuth" default="315" min="0" max="360" decimals="0" suffix="°" group="Terrain Relief">
 		<name>Sun Direction</name>
 		<comment>Direction of simulated sunlight (0=North, 90=East, 315=Northwest)</comment>
 	</parameter>
-	<parameter type="double" name="hillshade_altitude" default="45" min="5" max="90" decimals="0" suffix="°">
+	<parameter type="double" name="hillshade_altitude" default="45" min="5" max="90" decimals="0" suffix="°" group="Terrain Relief">
 		<name>Sun Elevation</name>
 		<comment>Height of simulated sunlight (5=low, 90=overhead)</comment>
 	</parameter>
+	<parameter type="list" name="hillshade_mode" default="dem" group="Terrain Relief" paramlist="dem;tiles">
+		<paramlistdisplay>Elevation Data,Pre-rendered Tiles</paramlistdisplay>
+		<name>Relief Source</name>
+	</parameter>
+	<parameter type="list" name="hillshade_blend" default="multiply" group="Terrain Relief" paramlist="multiply;overlay;softlight;linearburn;normal">
+		<paramlistdisplay>Multiply (Cinematic),Overlay,Soft Light,Linear Burn (Dramatic),Normal (Debug)</paramlistdisplay>
+		<name>Shadow Style</name>
+	</parameter>
+	<parameter type="double" name="hillshade_strength" default="100" min="0" max="100" decimals="0" suffix="%" group="Terrain Relief">
+		<name>Shadow Strength</name>
+	</parameter>
+	<parameter type="double" name="hillshade_gamma" default="1.0" min="0.1" max="3.0" decimals="1" group="Terrain Relief">
+		<name>Shadow Gamma</name>
+	</parameter>
+	<parameter type="string" name="hillshade_url_template" default="" group="Terrain Relief">
+		<name>Hillshade Tile URL</name>
+		<comment>URL template for pre-rendered hillshade tiles. Use {z},{x},{y} placeholders.</comment>
+	</parameter>
+	<parameter type="list" name="dem_encoding" default="terrarium" group="Terrain Relief" paramlist="terrarium;terrain-rgb;single-channel">
+		<paramlistdisplay>Terrarium (Default),Terrain-RGB (Mapbox),Grayscale Meters</paramlistdisplay>
+		<name>Elevation Format</name>
+	</parameter>
+	<parameter type="double" name="dem_exaggeration" default="1.0" min="0.1" max="10.0" decimals="1" group="Terrain Relief">
+		<name>Relief Scale</name>
+	</parameter>
+	<parameter type="double" name="dem_scale" default="1.0" min="0" max="1000" decimals="4" group="Terrain Relief">
+		<name>DEM Scale Factor</name>
+	</parameter>
+	<parameter type="double" name="dem_offset" default="0.0" min="-10000" max="10000" decimals="2" group="Terrain Relief">
+		<name>DEM Offset</name>
+	</parameter>
 
-	<!-- Overlay options -->
-	<parameter type="switch" name="render_alpha" default="0" min="0" max="1">
+	<!-- ═══ Vector Boundaries ═══ -->
+	<parameter type="list" name="vector_source" default="none" group="Vector Boundaries" paramlist="none;ne110m;ne50m;custom">
+		<paramlistdisplay>None (Disabled),Natural Earth 110m (World),Natural Earth 50m (Regional),Custom GeoJSON</paramlistdisplay>
+		<name>Source</name>
+	</parameter>
+	<parameter type="string" name="vector_files" default="" group="Vector Boundaries">
+		<name>Custom Vector Files</name>
+		<comment>Semicolon-separated GeoJSON paths. Only used with Custom source.</comment>
+	</parameter>
+	<parameter type="list" name="vector_style" default="clean" group="Vector Boundaries" paramlist="clean;cia;minimal;satellite">
+		<paramlistdisplay>Clean (Thin Gray),CIA Atlas (Colored Countries),Minimal (White Lines),Satellite Overlay (Glow)</paramlistdisplay>
+		<name>Boundary Style</name>
+	</parameter>
+	<parameter type="color" name="vector_fill_color" default="#c8c8c832" group="Vector Boundaries">
+		<name>Fill Color</name>
+	</parameter>
+	<parameter type="color" name="vector_stroke_color" default="#787878ff" group="Vector Boundaries">
+		<name>Border Color</name>
+	</parameter>
+	<parameter type="double" name="vector_stroke_width" default="1.0" min="0.1" max="10" decimals="1" group="Vector Boundaries">
+		<name>Border Width</name>
+	</parameter>
+	<parameter type="double" name="vector_fill_opacity" default="30" min="0" max="100" decimals="0" suffix="%" group="Vector Boundaries">
+		<name>Fill Opacity</name>
+	</parameter>
+	<parameter type="double" name="vector_stroke_opacity" default="70" min="0" max="100" decimals="0" suffix="%" group="Vector Boundaries">
+		<name>Border Opacity</name>
+	</parameter>
+	<parameter type="switch" name="vector_labels" default="1" min="0" max="1" group="Vector Boundaries">
+		<name>Show Country Names</name>
+	</parameter>
+	<parameter type="double" name="vector_label_size" default="11" min="6" max="48" decimals="0" group="Vector Boundaries">
+		<name>Label Size</name>
+	</parameter>
+	<parameter type="color" name="vector_label_color" default="#282828ff" group="Vector Boundaries">
+		<name>Label Color</name>
+	</parameter>
+
+	<!-- ═══ Feature Focus ═══ -->
+	<parameter type="string" name="vector_feature" default="" group="Feature Focus">
+		<name>Feature (ISO / Country Name)</name>
+		<comment>ISO A2/A3 code or country name for zoom and focus. E.g. PL, POL, Poland</comment>
+	</parameter>
+	<parameter type="switch" name="zoom_to_feature" default="0" min="0" max="1" group="Feature Focus">
+		<name>Zoom to Feature</name>
+		<comment>Auto-set camera to fit the selected feature</comment>
+	</parameter>
+	<parameter type="double" name="zoom_to_padding" default="15" min="0" max="50" decimals="0" suffix="%" group="Feature Focus">
+		<name>Zoom Padding</name>
+	</parameter>
+	<parameter type="list" name="focus_mode" default="none" group="Feature Focus" paramlist="none;dim;grayscale;highlight">
+		<paramlistdisplay>None,Dim (Darken Rest),Grayscale (Desaturate Rest),Highlight (Glow Outline)</paramlistdisplay>
+		<name>Focus Effect</name>
+	</parameter>
+	<parameter type="double" name="focus_opacity" default="60" min="0" max="100" decimals="0" suffix="%" group="Feature Focus">
+		<name>Focus Intensity</name>
+	</parameter>
+	<parameter type="double" name="focus_feather" default="0" min="0" max="50" decimals="0" group="Feature Focus">
+		<name>Focus Feather</name>
+		<comment>Feathering on mask edge in pixels. 0 = sharp edge.</comment>
+	</parameter>
+	<parameter type="double" name="vector_reveal" default="100" min="0" max="100" decimals="0" suffix="%" group="Feature Focus">
+		<name>Reveal Progress</name>
+		<comment>Boundary reveal animation (0-100%). Animate for draw-on effect.</comment>
+	</parameter>
+
+	<!-- ═══ Display ═══ -->
+	<parameter type="switch" name="render_alpha" default="0" min="0" max="1" group="Display">
 		<name>Overlay Only (transparent background)</name>
 		<comment>Renders only route and markers on transparent background</comment>
 	</parameter>
-	<parameter type="switch" name="markers_enabled" default="1" min="0" max="1">
-		<name>Show Markers</name>
-	</parameter>
-	<parameter type="switch" name="labels_enabled" default="1" min="0" max="1">
-		<name>Show Labels</name>
-	</parameter>
-	<parameter type="switch" name="scale_bar_enabled" default="1" min="0" max="1">
+	<parameter type="switch" name="scale_bar_enabled" default="1" min="0" max="1" group="Display">
 		<name>Show Scale Bar</name>
 	</parameter>
 </generator>

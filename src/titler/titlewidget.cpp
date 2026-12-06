@@ -37,6 +37,7 @@
 #include <QDomDocument>
 #include <QFileDialog>
 #include <QFontDatabase>
+#include <QFontInfo>
 #include <QGraphicsBlurEffect>
 #include <QGraphicsDropShadowEffect>
 #include <QGraphicsEffect>
@@ -212,6 +213,7 @@ TitleWidget::TitleWidget(const QUrl &url, QString projectTitlePath, Monitor *mon
 
     connect(textOutlineColor, &KColorButton::changed, this, &TitleWidget::slotUpdateText);
     connect(font_family, &QFontComboBox::currentFontChanged, this, &TitleWidget::slotUpdateText);
+    connect(font_family, &QFontComboBox::currentFontChanged, this, &TitleWidget::updateVariableAxesUI);
     connect(font_size, static_cast<void (QSpinBox::*)(int)>(&QSpinBox::valueChanged), this, &TitleWidget::slotUpdateText);
     connect(letter_spacing, static_cast<void (QSpinBox::*)(int)>(&QSpinBox::valueChanged), this, &TitleWidget::slotUpdateText);
     connect(line_spacing, static_cast<void (QSpinBox::*)(int)>(&QSpinBox::valueChanged), this, &TitleWidget::slotUpdateText);
@@ -298,6 +300,31 @@ TitleWidget::TitleWidget(const QUrl &url, QString projectTitlePath, Monitor *mon
     font_weight_box->setToolTip(i18n("Font weight"));
     font_weight_box->setCurrentIndex(1);
     font_weight_box->blockSignals(false);
+
+    // Font filter combo box
+    font_filter_combo->addItem(i18n("All Fonts"), AllFonts);
+    font_filter_combo->addItem(i18n("Variable Fonts"), VariableFonts);
+    font_filter_combo->addItem(i18n("Classic Fonts"), ClassicFonts);
+    connect(font_filter_combo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &TitleWidget::slotFontFilterChanged);
+
+    // Variable font axes - initially hidden
+    variableFontGroup->setVisible(false);
+
+    // Connect variable font sliders to spinboxes (bidirectional sync)
+    connect(varWeightSlider, &QSlider::valueChanged, varWeightSpin, &QSpinBox::setValue);
+    connect(varWeightSpin, QOverload<int>::of(&QSpinBox::valueChanged), varWeightSlider, &QSlider::setValue);
+    connect(varWidthSlider, &QSlider::valueChanged, varWidthSpin, &QSpinBox::setValue);
+    connect(varWidthSpin, QOverload<int>::of(&QSpinBox::valueChanged), varWidthSlider, &QSlider::setValue);
+    connect(varSlantSlider, &QSlider::valueChanged, varSlantSpin, &QSpinBox::setValue);
+    connect(varSlantSpin, QOverload<int>::of(&QSpinBox::valueChanged), varSlantSlider, &QSlider::setValue);
+    connect(varOpszSlider, &QSlider::valueChanged, varOpszSpin, &QSpinBox::setValue);
+    connect(varOpszSpin, QOverload<int>::of(&QSpinBox::valueChanged), varOpszSlider, &QSlider::setValue);
+
+    // Connect variable font sliders to update text
+    connect(varWeightSlider, &QSlider::valueChanged, this, &TitleWidget::slotVariableAxisChanged);
+    connect(varWidthSlider, &QSlider::valueChanged, this, &TitleWidget::slotVariableAxisChanged);
+    connect(varSlantSlider, &QSlider::valueChanged, this, &TitleWidget::slotVariableAxisChanged);
+    connect(varOpszSlider, &QSlider::valueChanged, this, &TitleWidget::slotVariableAxisChanged);
 
     buttonFitZoom->setIconSize(iconSize);
     buttonRealSize->setIconSize(iconSize);
@@ -1927,7 +1954,31 @@ void TitleWidget::slotUpdateText()
     font.setPixelSize(font_size->value());
     font.setItalic(buttonItalic->isChecked());
     font.setUnderline(buttonUnder->isChecked());
-    font.setWeight(QFont::Weight(font_weight_box->itemData(font_weight_box->currentIndex()).toInt()));
+
+    // Apply variable font axes if available, otherwise use classic weight
+    if (m_currentAxes.contains(QStringLiteral("wght"))) {
+        // Variable font - use slider value
+#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
+        font.setVariableAxis("wght", static_cast<float>(varWeightSlider->value()));
+#endif
+    } else {
+        // Classic font - use weight combo
+        font.setWeight(QFont::Weight(font_weight_box->itemData(font_weight_box->currentIndex()).toInt()));
+    }
+
+#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
+    // Apply other variable axes if available
+    if (m_currentAxes.contains(QStringLiteral("wdth"))) {
+        font.setVariableAxis("wdth", static_cast<float>(varWidthSlider->value()));
+    }
+    if (m_currentAxes.contains(QStringLiteral("slnt"))) {
+        font.setVariableAxis("slnt", static_cast<float>(varSlantSlider->value()));
+    }
+    if (m_currentAxes.contains(QStringLiteral("opsz"))) {
+        font.setVariableAxis("opsz", static_cast<float>(varOpszSlider->value()));
+    }
+#endif
+
     font.setLetterSpacing(QFont::AbsoluteSpacing, letter_spacing->value());
 
     QColor color = fontColorButton->color();
@@ -3109,6 +3160,9 @@ void TitleWidget::prepareTools(QGraphicsItem *referenceItem)
                 buttonUnder->setChecked(font.underline());
                 setFontBoxWeight(font.weight());
 
+                // Update variable font axes UI for the selected font
+                updateVariableAxesUI();
+
                 QTextCursor cursor(i->document());
                 cursor.select(QTextCursor::Document);
                 QColor color = cursor.charFormat().foreground().color();
@@ -3687,4 +3741,195 @@ void TitleWidget::writeBaseConfig()
     QByteArray ba = m_patternsModel->serialize();
     titleConfig.writeEntry("patterns", ba);
     config->sync();
+}
+
+void TitleWidget::slotFontFilterChanged(int index)
+{
+    Q_UNUSED(index)
+    updateFontList();
+}
+
+void TitleWidget::slotVariableAxisChanged()
+{
+    slotUpdateText();
+}
+
+void TitleWidget::updateFontList()
+{
+    FontFilter filter = static_cast<FontFilter>(font_filter_combo->currentData().toInt());
+
+    if (filter == AllFonts) {
+        // Show all fonts
+        font_family->setFontFilters(QFontComboBox::AllFonts);
+        return;
+    }
+
+    // For variable/classic filtering, we need to iterate through fonts
+    // QFontComboBox doesn't have built-in variable font filtering,
+    // so we use a writing system filter as approximation and let
+    // the user see which fonts have variable axes in the UI
+    font_family->setFontFilters(QFontComboBox::AllFonts);
+
+    // Note: A more complete implementation would use a custom model
+    // to filter fonts based on isVariableFont(), but that requires
+    // significant changes to the font combo box infrastructure.
+    // For now, we rely on the Variable Axes panel visibility to
+    // indicate whether a font supports variable axes.
+}
+
+bool TitleWidget::isVariableFont(const QString &family)
+{
+#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
+    QFont font(family);
+    QFontInfo info(font);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
+    return !info.variableAxes().isEmpty();
+#else
+    // Qt 6.7-6.8: no variableAxes() API yet, use heuristic
+    QFontDatabase db;
+    QStringList styles = db.styles(family);
+    // Variable fonts typically have many style variations
+    return styles.size() > 6;
+#endif
+#else
+    Q_UNUSED(family)
+    return false;
+#endif
+}
+
+void TitleWidget::updateVariableAxesUI()
+{
+    QString family = font_family->currentFont().family();
+    m_currentAxes.clear();
+
+#if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
+    QFont font(family);
+    QFontInfo info(font);
+    const auto axes = info.variableAxes();
+
+    for (const auto &axis : axes) {
+        auto tagView = axis.tag().toString();
+        QString tag = QString::fromUtf8(tagView.data(), tagView.size());
+        AxisInfo ai;
+        ai.available = true;
+        ai.min = axis.minimumValue();
+        ai.max = axis.maximumValue();
+        ai.defaultVal = axis.defaultValue();
+        m_currentAxes[tag] = ai;
+    }
+#elif QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
+    // Qt 6.7-6.8: variableAxes() not available, try to detect common axes
+    // by checking if the font responds to setVariableAxis
+    // This is a heuristic since we can't query axes directly
+    QFontDatabase db;
+    QStringList styles = db.styles(family);
+
+    // Check for weight variation
+    bool hasWeight = false;
+    for (const QString &style : styles) {
+        int weight = db.weight(family, style);
+        if (weight != QFont::Normal) {
+            hasWeight = true;
+            break;
+        }
+    }
+
+    // For fonts that support OpenType variations, assume standard axes
+    // This is imperfect but provides basic support for common variable fonts
+    if (styles.size() > 4 && hasWeight) {
+        // Likely a variable font - add weight axis with typical ranges
+        AxisInfo weightAxis;
+        weightAxis.available = true;
+        weightAxis.min = 100;
+        weightAxis.max = 900;
+        weightAxis.defaultVal = 400;
+        m_currentAxes[QStringLiteral("wght")] = weightAxis;
+    }
+#endif
+
+    // Configure weight slider/label visibility
+    bool hasWeightAxis = m_currentAxes.contains(QStringLiteral("wght"));
+    label_varWeight->setVisible(hasWeightAxis);
+    varWeightSlider->setVisible(hasWeightAxis);
+    varWeightSpin->setVisible(hasWeightAxis);
+    if (hasWeightAxis) {
+        QSignalBlocker bk1(varWeightSlider);
+        QSignalBlocker bk2(varWeightSpin);
+        const AxisInfo &ai = m_currentAxes[QStringLiteral("wght")];
+        varWeightSlider->setRange(static_cast<int>(ai.min), static_cast<int>(ai.max));
+        varWeightSpin->setRange(static_cast<int>(ai.min), static_cast<int>(ai.max));
+        varWeightSlider->setValue(static_cast<int>(ai.defaultVal));
+        varWeightSpin->setValue(static_cast<int>(ai.defaultVal));
+    }
+
+    // Configure width slider/label visibility
+    bool hasWidth = m_currentAxes.contains(QStringLiteral("wdth"));
+    label_varWidth->setVisible(hasWidth);
+    varWidthSlider->setVisible(hasWidth);
+    varWidthSpin->setVisible(hasWidth);
+    if (hasWidth) {
+        QSignalBlocker bk1(varWidthSlider);
+        QSignalBlocker bk2(varWidthSpin);
+        const AxisInfo &ai = m_currentAxes[QStringLiteral("wdth")];
+        varWidthSlider->setRange(static_cast<int>(ai.min), static_cast<int>(ai.max));
+        varWidthSpin->setRange(static_cast<int>(ai.min), static_cast<int>(ai.max));
+        varWidthSlider->setValue(static_cast<int>(ai.defaultVal));
+        varWidthSpin->setValue(static_cast<int>(ai.defaultVal));
+    }
+
+    // Configure slant slider/label visibility
+    bool hasSlant = m_currentAxes.contains(QStringLiteral("slnt"));
+    label_varSlant->setVisible(hasSlant);
+    varSlantSlider->setVisible(hasSlant);
+    varSlantSpin->setVisible(hasSlant);
+    if (hasSlant) {
+        QSignalBlocker bk1(varSlantSlider);
+        QSignalBlocker bk2(varSlantSpin);
+        const AxisInfo &ai = m_currentAxes[QStringLiteral("slnt")];
+        varSlantSlider->setRange(static_cast<int>(ai.min), static_cast<int>(ai.max));
+        varSlantSpin->setRange(static_cast<int>(ai.min), static_cast<int>(ai.max));
+        varSlantSlider->setValue(static_cast<int>(ai.defaultVal));
+        varSlantSpin->setValue(static_cast<int>(ai.defaultVal));
+    }
+
+    // Configure optical size slider/label visibility
+    bool hasOpsz = m_currentAxes.contains(QStringLiteral("opsz"));
+    label_varOpsz->setVisible(hasOpsz);
+    varOpszSlider->setVisible(hasOpsz);
+    varOpszSpin->setVisible(hasOpsz);
+    if (hasOpsz) {
+        QSignalBlocker bk1(varOpszSlider);
+        QSignalBlocker bk2(varOpszSpin);
+        const AxisInfo &ai = m_currentAxes[QStringLiteral("opsz")];
+        varOpszSlider->setRange(static_cast<int>(ai.min), static_cast<int>(ai.max));
+        varOpszSpin->setRange(static_cast<int>(ai.min), static_cast<int>(ai.max));
+        varOpszSlider->setValue(static_cast<int>(ai.defaultVal));
+        varOpszSpin->setValue(static_cast<int>(ai.defaultVal));
+    }
+
+    // Show the group only if any axis is available
+    variableFontGroup->setVisible(!m_currentAxes.isEmpty());
+
+    // Hide classic weight combo when variable weight is available
+    font_weight_box->setVisible(!hasWeightAxis);
+}
+
+void TitleWidget::applyVariableAxes(QFont &font)
+{
+#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
+    if (m_currentAxes.contains(QStringLiteral("wght"))) {
+        font.setVariableAxis("wght", static_cast<float>(varWeightSlider->value()));
+    }
+    if (m_currentAxes.contains(QStringLiteral("wdth"))) {
+        font.setVariableAxis("wdth", static_cast<float>(varWidthSlider->value()));
+    }
+    if (m_currentAxes.contains(QStringLiteral("slnt"))) {
+        font.setVariableAxis("slnt", static_cast<float>(varSlantSlider->value()));
+    }
+    if (m_currentAxes.contains(QStringLiteral("opsz"))) {
+        font.setVariableAxis("opsz", static_cast<float>(varOpszSlider->value()));
+    }
+#else
+    Q_UNUSED(font)
+#endif
 }

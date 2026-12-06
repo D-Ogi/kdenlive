@@ -8,9 +8,12 @@
 #include "definitions.h"
 #include <QModelIndex>
 #include <QMutex>
+#include <QPointer>
 #include <QVector>
 #include <QWidget>
 #include <memory>
+
+class QGroupBox;
 
 class QVBoxLayout;
 class QFormLayout;
@@ -81,6 +84,8 @@ protected:
     bool m_isRebuilding{false};
     QMenu *m_presetMenu;
     std::shared_ptr<QActionGroup> m_presetGroup;
+    /** @brief Collapsible groups for non-keyframe parameters (keyed by group name from XML) */
+    QMap<QString, QPointer<QGroupBox>> m_paramGroups;
 
 private:
     QVector<QPair<QString, QVariant>> getDefaultValues() const;

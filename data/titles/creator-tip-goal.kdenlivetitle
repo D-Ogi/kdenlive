@@ -1,0 +1,54 @@
+<kdenlivetitle width="1920" height="1080" out="250" LC_NUMERIC="C">
+ <!-- Panel background -->
+ <item z-index="1" type="QGraphicsRectItem">
+  <position x="1420" y="60">
+   <transform zoom="100">1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content pencolor="0,0,0,0" rect="0,0,440,140" penwidth="0" brushcolor="18,14,28,220"/>
+ </item>
+ <!-- Top neon purple accent line -->
+ <item z-index="2" type="QGraphicsRectItem">
+  <position x="1420" y="60">
+   <transform zoom="100">1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content pencolor="0,0,0,0" rect="0,0,440,3" penwidth="0" brushcolor="180,120,255,255"/>
+ </item>
+ <!-- "TIP GOAL" label -->
+ <item z-index="3" type="QGraphicsTextItem">
+  <position x="1445" y="72">
+   <transform>1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content font-color="180,120,255,255" font-outline-color="0,0,0,0" font-pixel-size="18" font-italic="0" font-underline="0" font-weight="75" font="Arial" font-outline="0" letter-spacing="3">TIP GOAL</content>
+ </item>
+ <!-- Amount text -->
+ <item z-index="3" type="QGraphicsTextItem">
+  <position x="1445" y="100">
+   <transform>1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content font-color="255,255,255,230" font-outline-color="0,0,0,0" font-pixel-size="28" font-italic="0" font-underline="0" font-weight="75" font="Arial" font-outline="0" letter-spacing="0">%s</content>
+ </item>
+ <!-- Progress bar track -->
+ <item z-index="2" type="QGraphicsRectItem">
+  <position x="1445" y="155">
+   <transform zoom="100">1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content pencolor="0,0,0,0" rect="0,0,390,14" penwidth="0" brushcolor="50,40,70,255"/>
+ </item>
+ <!-- Progress bar fill (example ~40%) -->
+ <item z-index="3" type="QGraphicsRectItem">
+  <position x="1445" y="155">
+   <transform zoom="100">1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content pencolor="0,0,0,0" rect="0,0,156,14" penwidth="0" brushcolor="200,80,255,255"/>
+ </item>
+ <!-- Leading edge glow dot -->
+ <item z-index="4" type="QGraphicsEllipseItem">
+  <position x="1595" y="156">
+   <transform zoom="100">1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content pencolor="0,0,0,0" rect="0,0,12,12" penwidth="0" brushcolor="255,255,255,200"/>
+ </item>
+ <startviewport rect="0,0,1920,1080"/>
+ <endviewport rect="0,0,1920,1080"/>
+ <background color="0,0,0,0"/>
+</kdenlivetitle>

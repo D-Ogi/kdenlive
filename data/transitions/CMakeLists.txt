@@ -13,6 +13,15 @@ region.xml
 slide.xml
 vqm.xml
 wipe.xml
+displacement_map.xml
+compound_blur.xml
+set_matte.xml
+compound_arithmetic.xml
+calculations.xml
+difference_matte.xml
+cc_glass.xml
+texturize.xml
+cc_image_wipe.xml
 
 DESTINATION ${KDE_INSTALL_DATADIR}${DATA_INSTALL_PREFIX}/transitions)
 

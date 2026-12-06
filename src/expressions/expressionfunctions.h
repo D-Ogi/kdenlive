@@ -60,7 +60,8 @@ void registerPathFunctions(JSContext *ctx);
  * Functions registered:
  * - key(index) — 1-based keyframe lookup, returns {time, index, value}
  * - nearestKey(t) — nearest keyframe by time, returns {time, index, value}
- * - valueAtTime(t) — linear interpolation of keyframes at arbitrary time
+ * - previousKey(t) — keyframe at or before time t  * - nextKey(t) — keyframe at or after time t  * - valueAtTime(t) — linear interpolation of keyframes at
+ * arbitrary time
  * - velocityAtTime(t) — central-difference velocity at time t
  * - speedAtTime(t) — absolute value of velocity at time t
  *

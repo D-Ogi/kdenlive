@@ -1,0 +1,22 @@
+<?xml version="1.0"?>
+<!DOCTYPE kpartgui>
+<transition tag="calculations" id="calculations">
+    <name>Calculations</name>
+    <description>Per-channel blend from two layers</description>
+    <author>D-Ogi</author>
+    <parameter type="list" name="input_channel" default="1" paramlist="1;2;3;4;5;6">
+        <paramlistdisplay>RGBA,Red,Green,Blue,Alpha,Gray</paramlistdisplay>
+        <name>Input Channel</name>
+    </parameter>
+    <parameter type="list" name="second_layer_channel" default="1" paramlist="1;2;3;4;5;6">
+        <paramlistdisplay>RGBA,Red,Green,Blue,Alpha,Gray</paramlistdisplay>
+        <name>Second Layer Channel</name>
+    </parameter>
+    <parameter type="list" name="blending_mode" default="2" paramlist="1;2;3;4;5;6;7;8;9;10;11;12">
+        <paramlistdisplay>Copy,Add,Subtract,Multiply,Difference,Lighten,Darken,Screen,Overlay,Hard Light,Soft Light,Exclusion</paramlistdisplay>
+        <name>Blending Mode</name>
+    </parameter>
+    <parameter type="bool" name="stretch_second" default="1">
+        <name>Stretch Second to Fit</name>
+    </parameter>
+</transition>

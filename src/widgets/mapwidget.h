@@ -10,6 +10,9 @@
 #include <QImage>
 #include <QNetworkAccessManager>
 #include <QWidget>
+#include <memory>
+
+class AssetParameterModel;
 
 /** @class MapWidget
     @brief Interactive slippy map preview for the Map Clip generator.
@@ -35,12 +38,18 @@ public:
 
     void setProviderUrl(const QString &urlTemplate, const QString &subdomains = QString());
 
+    /** Connect this widget to an AssetParameterModel (mapclip effect).
+     *  Reads initial lat/lon/zoom, and syncs bidirectionally on changes. */
+    void connectToModel(const std::shared_ptr<AssetParameterModel> &model);
+
     QSize minimumSizeHint() const override;
     QSize sizeHint() const override;
 
 Q_SIGNALS:
     void centerChanged(double lat, double lon);
     void zoomChanged(int zoom);
+    /** Emitted when the user drags/zooms the map — requests writing a param to the model. */
+    void requestParamChange(const QString &name, const QString &value);
 
 protected:
     void paintEvent(QPaintEvent *event) override;
@@ -55,6 +64,7 @@ private:
     QString buildTileUrl(int z, int x, int y) const;
     QPointF geoToWidget(double lon, double lat) const;
     QPair<double, double> widgetToGeo(const QPointF &pos) const;
+    void onModelDataChanged();
 
     static double lonToTileX(double lon, int zoom);
     static double latToTileY(double lat, int zoom);
@@ -79,6 +89,9 @@ private:
     QPoint m_dragStart;
     double m_dragStartLat = 0;
     double m_dragStartLon = 0;
+
+    std::shared_ptr<AssetParameterModel> m_model;
+    bool m_updatingFromModel = false;
 
     static constexpr int TILE_SIZE = 256;
     static constexpr int MIN_ZOOM = 1;

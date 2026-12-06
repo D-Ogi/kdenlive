@@ -53,6 +53,7 @@ enum class ParamType {
     Readonly,
     Hidden,
     ShaderEditor,
+    Map, // Interactive slippy-map widget (stores "lat;lon;zoom")
     Unknown
 };
 Q_DECLARE_METATYPE(ParamType)

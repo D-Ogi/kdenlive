@@ -1,0 +1,29 @@
+<kdenlivetitle width="1920" height="1080" out="200" LC_NUMERIC="C">
+ <item z-index="5" type="QGraphicsRectItem">
+  <position x="760" y="380">
+   <transform zoom="100">1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content pencolor="0,0,0,0" rect="0,0,400,2" penwidth="0" brushcolor="225,180,75,140"/>
+ </item>
+ <item z-index="4" type="QGraphicsTextItem">
+  <position x="310" y="410">
+   <transform>1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content font-color="255,255,248,240" font-outline-color="0,0,0,0" font-pixel-size="54" font-italic="1" font-underline="0" font-weight="50" font="Georgia" font-outline="0" letter-spacing="1" alignment="4" box-width="1300" box-height="180" line-spacing="8" shadow="1;#00000055;10;3;3">%s</content>
+ </item>
+ <item z-index="3" type="QGraphicsRectItem">
+  <position x="760" y="620">
+   <transform zoom="100">1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content pencolor="0,0,0,0" rect="0,0,400,2" penwidth="0" brushcolor="225,180,75,140"/>
+ </item>
+ <item z-index="2" type="QGraphicsTextItem">
+  <position x="560" y="645">
+   <transform>1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content font-color="180,175,165,200" font-outline-color="0,0,0,0" font-pixel-size="22" font-italic="0" font-underline="0" font-weight="50" font="Arial" font-outline="0" letter-spacing="6" alignment="4" box-width="800" box-height="40">ATTRIBUTION</content>
+ </item>
+ <startviewport rect="0,0,1920,1080"/>
+ <endviewport rect="0,0,1920,1080"/>
+ <background color="0,0,0,0"/>
+</kdenlivetitle>

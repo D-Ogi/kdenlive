@@ -211,6 +211,33 @@ QDomDocument TitleDocument::xml(const QList<QGraphicsItem *> &items, int width, 
             content.setAttribute(QStringLiteral("font-italic"), static_cast<int>(font.italic()));
             content.setAttribute(QStringLiteral("font-underline"), static_cast<int>(font.underline()));
             content.setAttribute(QStringLiteral("letter-spacing"), QString::number(font.letterSpacing()));
+#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
+            // Variable Font Axes (Qt 6.7+)
+            if (auto tag = QFont::Tag::fromString(QStringLiteral("wght"))) {
+                float val = font.variableAxisValue(*tag);
+                if (val > 0) {
+                    content.setAttribute(QStringLiteral("font-variable-weight"), QString::number(val));
+                }
+            }
+            if (auto tag = QFont::Tag::fromString(QStringLiteral("wdth"))) {
+                float val = font.variableAxisValue(*tag);
+                if (val > 0) {
+                    content.setAttribute(QStringLiteral("font-variable-width"), QString::number(val));
+                }
+            }
+            if (auto tag = QFont::Tag::fromString(QStringLiteral("slnt"))) {
+                float val = font.variableAxisValue(*tag);
+                if (val != 0) {
+                    content.setAttribute(QStringLiteral("font-variable-slant"), QString::number(val));
+                }
+            }
+            if (auto tag = QFont::Tag::fromString(QStringLiteral("opsz"))) {
+                float val = font.variableAxisValue(*tag);
+                if (val > 0) {
+                    content.setAttribute(QStringLiteral("font-variable-optical-size"), QString::number(val));
+                }
+            }
+#endif
             gradient = item->data(TitleDocument::Gradient).toString();
             if (!gradient.isEmpty()) {
                 content.setAttribute(QStringLiteral("gradient"), gradient);
@@ -470,6 +497,39 @@ int TitleDocument::loadFromXml(const QDomDocument &doc, QList<QGraphicsItem *> &
                         font.setPixelSize(txtProperties.namedItem(QStringLiteral("font-pixel-size")).nodeValue().toInt());
                     }
                     font.setLetterSpacing(QFont::AbsoluteSpacing, txtProperties.namedItem(QStringLiteral("letter-spacing")).nodeValue().toInt());
+#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
+                    // Variable Font Axes (Qt 6.7+)
+                    if (!txtProperties.namedItem(QStringLiteral("font-variable-weight")).isNull()) {
+                        float val = txtProperties.namedItem(QStringLiteral("font-variable-weight")).nodeValue().toFloat();
+                        if (val > 0) {
+                            if (auto tag = QFont::Tag::fromString(QStringLiteral("wght"))) {
+                                font.setVariableAxis(*tag, val);
+                            }
+                        }
+                    }
+                    if (!txtProperties.namedItem(QStringLiteral("font-variable-width")).isNull()) {
+                        float val = txtProperties.namedItem(QStringLiteral("font-variable-width")).nodeValue().toFloat();
+                        if (val > 0) {
+                            if (auto tag = QFont::Tag::fromString(QStringLiteral("wdth"))) {
+                                font.setVariableAxis(*tag, val);
+                            }
+                        }
+                    }
+                    if (!txtProperties.namedItem(QStringLiteral("font-variable-slant")).isNull()) {
+                        float val = txtProperties.namedItem(QStringLiteral("font-variable-slant")).nodeValue().toFloat();
+                        if (auto tag = QFont::Tag::fromString(QStringLiteral("slnt"))) {
+                            font.setVariableAxis(*tag, val);
+                        }
+                    }
+                    if (!txtProperties.namedItem(QStringLiteral("font-variable-optical-size")).isNull()) {
+                        float val = txtProperties.namedItem(QStringLiteral("font-variable-optical-size")).nodeValue().toFloat();
+                        if (val > 0) {
+                            if (auto tag = QFont::Tag::fromString(QStringLiteral("opsz"))) {
+                                font.setVariableAxis(*tag, val);
+                            }
+                        }
+                    }
+#endif
                     QColor col(stringToColor(txtProperties.namedItem(QStringLiteral("font-color")).nodeValue()));
                     MyTextItem *txt = new MyTextItem(itemNode.namedItem(QStringLiteral("content")).firstChild().nodeValue(), nullptr);
                     gitems.append(txt);

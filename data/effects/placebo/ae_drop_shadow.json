@@ -1,0 +1,58 @@
+{
+  "matchName": "ADBE Drop Shadow",
+  "effectId": "ae.drop_shadow",
+  "displayName": "AE Drop Shadow",
+  "description": "GPU drop shadow with color, blur and directional offset",
+  "author": "D-Ogi",
+  "category": "Perspective",
+  "status": "implemented",
+  "shader": "//!PARAM shadow_r\n//!DESC Shadow Red\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n0.0\n\n//!PARAM shadow_g\n//!DESC Shadow Green\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n0.0\n\n//!PARAM shadow_b\n//!DESC Shadow Blue\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n0.0\n\n//!PARAM opacity\n//!DESC Opacity\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n128.0\n\n//!PARAM direction\n//!DESC Direction\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 360.0\n135.0\n\n//!PARAM distance\n//!DESC Distance\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 150.0\n10.0\n\n//!PARAM softness\n//!DESC Softness\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 250.0\n10.0\n\n//!HOOK MAIN\n//!BIND HOOKED\n//!DESC AE Drop Shadow\n\nvec4 hook() {\n    vec4 base = HOOKED_texOff(vec2(0.0));\n    float ang = radians(direction);\n    float ox = distance * cos(ang);\n    float oy = distance * sin(ang);\n    float sigma = softness * 0.5;\n    float shadow_alpha = 0.0;\n    if (sigma < 0.5) {\n        vec4 s = HOOKED_texOff(vec2(-ox, -oy));\n        shadow_alpha = dot(s.rgb, vec3(0.299, 0.587, 0.114));\n    } else {\n        int radius = int(ceil(sigma * 2.5));\n        radius = min(radius, 32);\n        float wsum = 0.0;\n        float lsum = 0.0;\n        for (int x = -radius; x <= radius; x++) {\n            for (int y = -radius; y <= radius; y++) {\n                float d = float(x * x + y * y);\n                float w = exp(-d / (2.0 * sigma * sigma));\n                vec4 s = HOOKED_texOff(vec2(float(x) - ox, float(y) - oy));\n                lsum += w * dot(s.rgb, vec3(0.299, 0.587, 0.114));\n                wsum += w;\n            }\n        }\n        shadow_alpha = lsum / wsum;\n    }\n    vec3 sc = vec3(shadow_r, shadow_g, shadow_b) / 255.0;\n    float op = opacity / 255.0;\n    float sa = shadow_alpha * op;\n    vec3 result = mix(base.rgb, sc, sa);\n    return vec4(result, base.a);\n}\n",
+  "params": [
+    {
+      "name": "shadow",
+      "displayName": "Shadow Color",
+      "type": "color",
+      "default": [0, 0, 0]
+    },
+    {
+      "name": "opacity",
+      "displayName": "Opacity",
+      "type": "animated",
+      "min": 0,
+      "max": 255,
+      "default": 128,
+      "decimals": 0,
+      "suffix": ""
+    },
+    {
+      "name": "direction",
+      "displayName": "Direction",
+      "type": "animated",
+      "min": 0,
+      "max": 360,
+      "default": 135,
+      "decimals": 1,
+      "suffix": "\u00b0"
+    },
+    {
+      "name": "distance",
+      "displayName": "Distance",
+      "type": "animated",
+      "min": 0,
+      "max": 150,
+      "default": 10,
+      "decimals": 1,
+      "suffix": "px"
+    },
+    {
+      "name": "softness",
+      "displayName": "Softness",
+      "type": "animated",
+      "min": 0,
+      "max": 250,
+      "default": 10,
+      "decimals": 1,
+      "suffix": "px"
+    }
+  ]
+}

@@ -1,0 +1,155 @@
+<kdenlivetitle width="1920" height="1080" out="250" LC_NUMERIC="C">
+ <!-- Background fill -->
+ <item z-index="0" type="QGraphicsRectItem">
+  <position x="0" y="0">
+   <transform zoom="100">1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content pencolor="0,0,0,0" rect="0,0,1920,1080" penwidth="0" brushcolor="18,18,24,255"/>
+ </item>
+
+ <!-- ======== LEFT CAMERA FRAME ======== -->
+ <!-- Left cam border (outer glow rect) -->
+ <item z-index="1" type="QGraphicsRectItem">
+  <position x="33" y="63">
+   <transform zoom="100">1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content pencolor="80,180,255,100" rect="0,0,918,518" penwidth="3" brushcolor="0,0,0,0"/>
+ </item>
+ <!-- Left cam placeholder (dark rect where video goes) -->
+ <item z-index="2" type="QGraphicsRectItem">
+  <position x="36" y="66">
+   <transform zoom="100">1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content pencolor="0,0,0,0" rect="0,0,912,512" penwidth="0" brushcolor="30,30,40,255"/>
+ </item>
+ <!-- Left cam "CAMERA 1" hint text -->
+ <item z-index="3" type="QGraphicsTextItem">
+  <position x="36" y="270">
+   <transform>1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content font-color="60,60,80,120" font-outline-color="0,0,0,0" font-pixel-size="36" font-italic="0" font-underline="0" font-weight="75" font="Arial" font-outline="0" letter-spacing="6" alignment="4" box-width="912" box-height="60">VIDEO TRACK 1</content>
+ </item>
+
+ <!-- ======== RIGHT CAMERA FRAME ======== -->
+ <!-- Right cam border -->
+ <item z-index="1" type="QGraphicsRectItem">
+  <position x="969" y="63">
+   <transform zoom="100">1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content pencolor="255,140,60,100" rect="0,0,918,518" penwidth="3" brushcolor="0,0,0,0"/>
+ </item>
+ <!-- Right cam placeholder -->
+ <item z-index="2" type="QGraphicsRectItem">
+  <position x="972" y="66">
+   <transform zoom="100">1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content pencolor="0,0,0,0" rect="0,0,912,512" penwidth="0" brushcolor="30,30,40,255"/>
+ </item>
+ <!-- Right cam hint text -->
+ <item z-index="3" type="QGraphicsTextItem">
+  <position x="972" y="270">
+   <transform>1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content font-color="60,60,80,120" font-outline-color="0,0,0,0" font-pixel-size="36" font-italic="0" font-underline="0" font-weight="75" font="Arial" font-outline="0" letter-spacing="6" alignment="4" box-width="912" box-height="60">VIDEO TRACK 2</content>
+ </item>
+
+ <!-- ======== CENTER DIVIDER ======== -->
+ <item z-index="10" type="QGraphicsRectItem">
+  <position x="957" y="66">
+   <transform zoom="100">1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content pencolor="0,0,0,0" rect="0,0,6,512" penwidth="0" brushcolor="80,180,255,60"/>
+ </item>
+
+ <!-- ======== LEFT NAME CARD ======== -->
+ <!-- Left name background bar -->
+ <item z-index="11" type="QGraphicsRectItem">
+  <position x="36" y="600">
+   <transform zoom="100">1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content pencolor="0,0,0,0" rect="0,0,500,90" penwidth="0" brushcolor="25,25,35,220"/>
+ </item>
+ <!-- Left accent line (blue) -->
+ <item z-index="12" type="QGraphicsRectItem">
+  <position x="36" y="600">
+   <transform zoom="100">1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content pencolor="0,0,0,0" rect="0,0,500,4" penwidth="0" brushcolor="80,180,255,255"/>
+ </item>
+ <!-- Left name text (HOST) -->
+ <item z-index="13" type="QGraphicsTextItem">
+  <position x="56" y="608">
+   <transform>1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content font-color="255,255,255,255" font-outline-color="0,0,0,0" font-pixel-size="32" font-italic="0" font-underline="0" font-weight="75" font="Arial" font-outline="0" letter-spacing="1">%s</content>
+ </item>
+ <!-- Left role text -->
+ <item z-index="13" type="QGraphicsTextItem">
+  <position x="56" y="648">
+   <transform>1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content font-color="80,180,255,220" font-outline-color="0,0,0,0" font-pixel-size="20" font-italic="0" font-underline="0" font-weight="50" font="Arial" font-outline="0" letter-spacing="3">HOST</content>
+ </item>
+
+ <!-- ======== RIGHT NAME CARD ======== -->
+ <!-- Right name background bar -->
+ <item z-index="11" type="QGraphicsRectItem">
+  <position x="1384" y="600">
+   <transform zoom="100">1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content pencolor="0,0,0,0" rect="0,0,500,90" penwidth="0" brushcolor="25,25,35,220"/>
+ </item>
+ <!-- Right accent line (orange) -->
+ <item z-index="12" type="QGraphicsRectItem">
+  <position x="1384" y="600">
+   <transform zoom="100">1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content pencolor="0,0,0,0" rect="0,0,500,4" penwidth="0" brushcolor="255,140,60,255"/>
+ </item>
+ <!-- Right name text (GUEST) -->
+ <item z-index="13" type="QGraphicsTextItem">
+  <position x="1404" y="608">
+   <transform>1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content font-color="255,255,255,255" font-outline-color="0,0,0,0" font-pixel-size="32" font-italic="0" font-underline="0" font-weight="75" font="Arial" font-outline="0" letter-spacing="1">Guest Name</content>
+ </item>
+ <!-- Right role text -->
+ <item z-index="13" type="QGraphicsTextItem">
+  <position x="1404" y="648">
+   <transform>1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content font-color="255,140,60,220" font-outline-color="0,0,0,0" font-pixel-size="20" font-italic="0" font-underline="0" font-weight="50" font="Arial" font-outline="0" letter-spacing="3">GUEST</content>
+ </item>
+
+ <!-- ======== SHOW TITLE BAR (top) ======== -->
+ <item z-index="15" type="QGraphicsRectItem">
+  <position x="660" y="16">
+   <transform zoom="100">1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content pencolor="0,0,0,0" rect="0,0,600,38" penwidth="0" brushcolor="25,25,35,200"/>
+ </item>
+ <item z-index="16" type="QGraphicsTextItem">
+  <position x="660" y="17">
+   <transform>1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content font-color="200,200,210,200" font-outline-color="0,0,0,0" font-pixel-size="22" font-italic="0" font-underline="0" font-weight="50" font="Arial" font-outline="0" letter-spacing="6" alignment="4" box-width="600" box-height="36">SHOW TITLE</content>
+ </item>
+
+ <!-- ======== BOTTOM TICKER BAR ======== -->
+ <item z-index="14" type="QGraphicsRectItem">
+  <position x="0" y="1040">
+   <transform zoom="100">1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content pencolor="0,0,0,0" rect="0,0,1920,40" penwidth="0" brushcolor="12,12,18,240"/>
+ </item>
+ <item z-index="15" type="QGraphicsRectItem">
+  <position x="0" y="1038">
+   <transform zoom="100">1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content pencolor="0,0,0,0" rect="0,0,1920,2" penwidth="0" brushcolor="80,180,255,80"/>
+ </item>
+
+ <startviewport rect="0,0,1920,1080"/>
+ <endviewport rect="0,0,1920,1080"/>
+ <background color="18,18,24,255"/>
+</kdenlivetitle>

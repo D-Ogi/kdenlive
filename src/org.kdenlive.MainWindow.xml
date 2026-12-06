@@ -976,5 +976,12 @@
       <arg name="timestamps" type="ad" direction="out"/>
       <annotation name="org.qtproject.QtDBus.QtTypeName.Out0" value="QVariantList"/>
     </method>
+
+    <!-- AEP Import -->
+    <method name="scriptImportAepPreset">
+      <arg name="aepFilePath" type="s" direction="in"/>
+      <arg name="presetName" type="s" direction="in"/>
+      <arg name="result" type="s" direction="out"/>
+    </method>
   </interface>
 </node>

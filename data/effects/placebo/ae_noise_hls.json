@@ -1,0 +1,22 @@
+{
+  "matchName": "ADBE Noise HLS2",
+  "effectId": "ae.noise_hls",
+  "displayName": "AE Noise HLS",
+  "description": "GPU noise overlay (After Effects Noise HLS2 compatible)",
+  "author": "D-Ogi",
+  "category": "Noise & Grain",
+  "status": "implemented",
+  "shader": "//!PARAM noise_amount\n//!DESC Noise Amount\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 100.0\n25.0\n\n//!HOOK MAIN\n//!BIND HOOKED\n//!DESC AE Noise HLS\n\nfloat hash(vec2 p) {\n    vec3 p3 = fract(vec3(p.xyx) * 0.1031);\n    p3 += dot(p3, p3.yzx + 33.33);\n    return fract((p3.x + p3.y) * p3.z);\n}\n\nvec4 hook() {\n    vec4 color = HOOKED_texOff(vec2(0.0));\n    float strength = noise_amount / 100.0;\n    if (strength < 0.001) return color;\n    vec2 seed = HOOKED_pos * vec2(HOOKED_size) + vec2(random);\n    float n = hash(seed) * 2.0 - 1.0;\n    color.rgb += vec3(n) * strength;\n    return clamp(color, 0.0, 1.0);\n}\n",
+  "params": [
+    {
+      "name": "noise_amount",
+      "displayName": "Noise Amount",
+      "type": "animated",
+      "min": 0,
+      "max": 100,
+      "default": 25,
+      "decimals": 1,
+      "suffix": "%"
+    }
+  ]
+}

@@ -1,0 +1,41 @@
+<kdenlivetitle width="1920" height="1080" out="750" LC_NUMERIC="C">
+ <item z-index="5" type="QGraphicsTextItem">
+  <position x="560" y="200">
+   <transform>1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content font-color="255,255,248,255" font-outline-color="0,0,0,0" font-pixel-size="52" font-italic="0" font-underline="0" font-weight="75" font="Georgia" font-outline="0" letter-spacing="4" alignment="4" box-width="800" box-height="80">%s</content>
+ </item>
+ <item z-index="4" type="QGraphicsRectItem">
+  <position x="810" y="300">
+   <transform zoom="100">1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content pencolor="0,0,0,0" rect="0,0,300,1" penwidth="0" brushcolor="200,180,140,180"/>
+ </item>
+ <item z-index="3" type="QGraphicsTextItem">
+  <position x="560" y="360">
+   <transform>1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content font-color="180,175,165,220" font-outline-color="0,0,0,0" font-pixel-size="24" font-italic="0" font-underline="0" font-weight="50" font="Arial" font-outline="0" letter-spacing="8" alignment="4" box-width="800" box-height="40">DIRECTED BY</content>
+ </item>
+ <item z-index="2" type="QGraphicsTextItem">
+  <position x="560" y="400">
+   <transform>1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content font-color="255,255,248,255" font-outline-color="0,0,0,0" font-pixel-size="38" font-italic="0" font-underline="0" font-weight="50" font="Georgia" font-outline="0" letter-spacing="2" alignment="4" box-width="800" box-height="60">Director Name</content>
+ </item>
+ <item z-index="1" type="QGraphicsTextItem">
+  <position x="560" y="520">
+   <transform>1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content font-color="180,175,165,220" font-outline-color="0,0,0,0" font-pixel-size="24" font-italic="0" font-underline="0" font-weight="50" font="Arial" font-outline="0" letter-spacing="8" alignment="4" box-width="800" box-height="40">PRODUCED BY</content>
+ </item>
+ <item z-index="0" type="QGraphicsTextItem">
+  <position x="560" y="560">
+   <transform>1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content font-color="255,255,248,255" font-outline-color="0,0,0,0" font-pixel-size="38" font-italic="0" font-underline="0" font-weight="50" font="Georgia" font-outline="0" letter-spacing="2" alignment="4" box-width="800" box-height="60">Producer Name</content>
+ </item>
+ <startviewport rect="0,800,1920,1080"/>
+ <endviewport rect="0,-700,1920,1080"/>
+ <background color="0,0,0,0"/>
+</kdenlivetitle>

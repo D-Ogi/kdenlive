@@ -40,6 +40,30 @@ Returns the keyframe nearest to time `t` (by absolute time difference).
 - Returns same object structure as key()
 - Throws RangeError if no keyframes exist
 
+### previousKey(t)
+
+```
+previousKey(t: double) -> {time: double, index: int, value: double}
+```
+
+Returns the keyframe at or before time `t`. 
+- `t` -- time in seconds
+- Returns the last keyframe where `keyframe.time <= t`
+- If no keyframe at or before `t`, returns the first keyframe
+- Throws RangeError if no keyframes exist
+
+### nextKey(t)
+
+```
+nextKey(t: double) -> {time: double, index: int, value: double}
+```
+
+Returns the keyframe at or after time `t`. 
+- `t` -- time in seconds
+- Returns the first keyframe where `keyframe.time >= t`
+- If no keyframe at or after `t`, returns the last keyframe
+- Throws RangeError if no keyframes exist
+
 ### valueAtTime(t)
 
 ```

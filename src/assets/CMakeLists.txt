@@ -49,6 +49,7 @@ set(kdenlive_SRCS
   assets/view/widgets/expressioneditordialog.cpp
   assets/view/widgets/jssyntaxhighlighter.cpp
   assets/view/widgets/glslsyntaxhighlighter.cpp
+  assets/view/widgets/mapparamwidget.cpp
   assets/view/widgets/shadereditorwidget.cpp
   assets/shaderparamparser.cpp
   # curves widget

@@ -1,0 +1,36 @@
+{
+  "matchName": "ADBE PhotoFilterPS",
+  "effectId": "ae.photo_filter",
+  "displayName": "AE Photo Filter",
+  "description": "GPU photo filter. Applies a color tint with adjustable density and optional luminosity preservation, simulating camera lens filters.",
+  "author": "D-Ogi",
+  "category": "Color Correction",
+  "status": "implemented",
+  "shader": "//!PARAM color_r\n//!DESC Color Red\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n236.0\n\n//!PARAM color_g\n//!DESC Color Green\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n138.0\n\n//!PARAM color_b\n//!DESC Color Blue\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n0.0\n\n//!PARAM density\n//!DESC Density\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 100.0\n25.0\n\n//!PARAM preserve_luminosity\n//!DESC Preserve Luminosity\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 1.0\n1.0\n\n//!HOOK MAIN\n//!BIND HOOKED\n//!DESC AE Photo Filter\n\nvec4 hook() {\n    vec4 c = HOOKED_texOff(vec2(0.0));\n    vec3 filterCol = vec3(color_r, color_g, color_b) / 255.0;\n    float d = density / 100.0;\n    vec3 tinted = mix(c.rgb, filterCol, d);\n    if (preserve_luminosity > 0.5) {\n        float origLum = dot(c.rgb, vec3(0.299, 0.587, 0.114));\n        float tintLum = dot(tinted, vec3(0.299, 0.587, 0.114));\n        if (tintLum > 0.001) {\n            tinted *= origLum / tintLum;\n        }\n    }\n    tinted = clamp(tinted, 0.0, 1.0);\n    c.rgb = tinted;\n    return c;\n}\n",
+  "params": [
+    {
+      "name": "color",
+      "displayName": "Filter Color",
+      "type": "color",
+      "default": [236, 138, 0]
+    },
+    {
+      "name": "density",
+      "displayName": "Density",
+      "type": "animated",
+      "min": 0,
+      "max": 100,
+      "default": 25,
+      "decimals": 0,
+      "suffix": "%"
+    },
+    {
+      "name": "preserve_luminosity",
+      "displayName": "Preserve Luminosity",
+      "type": "list",
+      "default": "1",
+      "paramlist": "0;1",
+      "paramlistdisplay": "Off,On"
+    }
+  ]
+}

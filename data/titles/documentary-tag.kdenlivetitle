@@ -1,0 +1,23 @@
+<kdenlivetitle width="1920" height="1080" out="150" LC_NUMERIC="C">
+ <item z-index="4" type="QGraphicsRectItem">
+  <position x="80" y="920">
+   <transform zoom="100">1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content pencolor="0,0,0,0" rect="0,0,4,56" penwidth="0" brushcolor="220,60,50,255"/>
+ </item>
+ <item z-index="3" type="QGraphicsTextItem">
+  <position x="100" y="916">
+   <transform>1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content font-color="255,255,255,255" font-outline-color="0,0,0,0" font-pixel-size="28" font-italic="0" font-underline="0" font-weight="75" font="Arial" font-outline="0" letter-spacing="0" shadow="1;#000000cc;4;2;2">%s</content>
+ </item>
+ <item z-index="2" type="QGraphicsTextItem">
+  <position x="100" y="950">
+   <transform>1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content font-color="220,220,220,200" font-outline-color="0,0,0,0" font-pixel-size="20" font-italic="0" font-underline="0" font-weight="50" font="Arial" font-outline="0" letter-spacing="1" shadow="1;#000000cc;4;2;2">Location or description</content>
+ </item>
+ <startviewport rect="0,0,1920,1080"/>
+ <endviewport rect="0,0,1920,1080"/>
+ <background color="0,0,0,0"/>
+</kdenlivetitle>

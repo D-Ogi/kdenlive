@@ -1,0 +1,44 @@
+{
+  "matchName": "ADBE Shift Channels",
+  "effectId": "ae.shift_channels",
+  "displayName": "AE Shift Channels",
+  "description": "GPU channel swizzle. 1=Red 2=Green 3=Blue 4=Alpha 5=Luminance 6=Hue 7=Lightness 8=Saturation 9=Full On 10=Full Off",
+  "author": "D-Ogi",
+  "category": "Channel",
+  "status": "implemented",
+  "shader": "//!PARAM take_red\n//!DESC Take Red From\n//!TYPE DYNAMIC float\n//!MINIMUM 1.0\n//!MAXIMUM 10.0\n1.0\n\n//!PARAM take_green\n//!DESC Take Green From\n//!TYPE DYNAMIC float\n//!MINIMUM 1.0\n//!MAXIMUM 10.0\n2.0\n\n//!PARAM take_blue\n//!DESC Take Blue From\n//!TYPE DYNAMIC float\n//!MINIMUM 1.0\n//!MAXIMUM 10.0\n3.0\n\n//!PARAM take_alpha\n//!DESC Take Alpha From\n//!TYPE DYNAMIC float\n//!MINIMUM 1.0\n//!MAXIMUM 10.0\n4.0\n\n//!HOOK MAIN\n//!BIND HOOKED\n//!DESC AE Shift Channels\n\nvec3 rgb2hsl(vec3 c) {\n    float mx = max(max(c.r, c.g), c.b);\n    float mn = min(min(c.r, c.g), c.b);\n    float l = (mx + mn) * 0.5;\n    if (mx == mn) return vec3(0.0, 0.0, l);\n    float d = mx - mn;\n    float s = (l > 0.5) ? d / (2.0 - mx - mn) : d / (mx + mn);\n    float h;\n    if (mx == c.r) h = (c.g - c.b) / d + ((c.g < c.b) ? 6.0 : 0.0);\n    else if (mx == c.g) h = (c.b - c.r) / d + 2.0;\n    else h = (c.r - c.g) / d + 4.0;\n    h /= 6.0;\n    return vec3(h, s, l);\n}\n\nfloat pick(vec4 c, vec3 hsl, float src) {\n    if (src < 1.5) return c.r;\n    if (src < 2.5) return c.g;\n    if (src < 3.5) return c.b;\n    if (src < 4.5) return c.a;\n    if (src < 5.5) return dot(c.rgb, vec3(0.2126, 0.7152, 0.0722));\n    if (src < 6.5) return hsl.x;\n    if (src < 7.5) return hsl.z;\n    if (src < 8.5) return hsl.y;\n    if (src < 9.5) return 1.0;\n    return 0.0;\n}\n\nvec4 hook() {\n    vec4 color = HOOKED_texOff(vec2(0.0));\n    vec3 hsl = rgb2hsl(color.rgb);\n    return vec4(pick(color, hsl, take_red),\n               pick(color, hsl, take_green),\n               pick(color, hsl, take_blue),\n               pick(color, hsl, take_alpha));\n}\n",
+  "params": [
+    {
+      "name": "take_red",
+      "displayName": "Take Red From",
+      "type": "list",
+      "default": "1",
+      "paramlist": "1;2;3;4;5;6;7;8;9;10",
+      "paramlistdisplay": "Red,Green,Blue,Alpha,Luminance,Hue,Lightness,Saturation,Full On,Full Off"
+    },
+    {
+      "name": "take_green",
+      "displayName": "Take Green From",
+      "type": "list",
+      "default": "2",
+      "paramlist": "1;2;3;4;5;6;7;8;9;10",
+      "paramlistdisplay": "Red,Green,Blue,Alpha,Luminance,Hue,Lightness,Saturation,Full On,Full Off"
+    },
+    {
+      "name": "take_blue",
+      "displayName": "Take Blue From",
+      "type": "list",
+      "default": "3",
+      "paramlist": "1;2;3;4;5;6;7;8;9;10",
+      "paramlistdisplay": "Red,Green,Blue,Alpha,Luminance,Hue,Lightness,Saturation,Full On,Full Off"
+    },
+    {
+      "name": "take_alpha",
+      "displayName": "Take Alpha From",
+      "type": "list",
+      "default": "4",
+      "paramlist": "1;2;3;4;5;6;7;8;9;10",
+      "paramlistdisplay": "Red,Green,Blue,Alpha,Luminance,Hue,Lightness,Saturation,Full On,Full Off"
+    }
+  ]
+}

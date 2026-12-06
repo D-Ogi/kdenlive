@@ -1,0 +1,30 @@
+{
+  "matchName": "ADBE Invert",
+  "effectId": "ae.invert",
+  "displayName": "AE Invert",
+  "description": "GPU channel invert. Inverts selected channel: RGB, individual R/G/B, HLS components, luminance, or alpha.",
+  "author": "D-Ogi",
+  "category": "Channel",
+  "status": "implemented",
+  "shader": "//!PARAM channel\n//!DESC Channel\n//!TYPE DYNAMIC float\n//!MINIMUM 1.0\n//!MAXIMUM 9.0\n1.0\n\n//!PARAM blend\n//!DESC Blend With Original\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 100.0\n0.0\n\n//!HOOK MAIN\n//!BIND HOOKED\n//!DESC AE Invert\n\nvec3 rgb2hsl(vec3 c) {\n    float mx = max(max(c.r, c.g), c.b);\n    float mn = min(min(c.r, c.g), c.b);\n    float l = (mx + mn) * 0.5;\n    if (mx == mn) return vec3(0.0, 0.0, l);\n    float d = mx - mn;\n    float s = (l > 0.5) ? d / (2.0 - mx - mn) : d / (mx + mn);\n    float h;\n    if (mx == c.r) h = (c.g - c.b) / d + ((c.g < c.b) ? 6.0 : 0.0);\n    else if (mx == c.g) h = (c.b - c.r) / d + 2.0;\n    else h = (c.r - c.g) / d + 4.0;\n    h /= 6.0;\n    return vec3(h, s, l);\n}\n\nfloat hue2rgb(float p, float q, float t) {\n    if (t < 0.0) t += 1.0;\n    if (t > 1.0) t -= 1.0;\n    if (t < 1.0/6.0) return p + (q - p) * 6.0 * t;\n    if (t < 0.5) return q;\n    if (t < 2.0/3.0) return p + (q - p) * (2.0/3.0 - t) * 6.0;\n    return p;\n}\n\nvec3 hsl2rgb(vec3 hsl) {\n    if (hsl.y == 0.0) return vec3(hsl.z);\n    float q = (hsl.z < 0.5) ? hsl.z * (1.0 + hsl.y) : hsl.z + hsl.y - hsl.z * hsl.y;\n    float p = 2.0 * hsl.z - q;\n    return vec3(hue2rgb(p, q, hsl.x + 1.0/3.0),\n               hue2rgb(p, q, hsl.x),\n               hue2rgb(p, q, hsl.x - 1.0/3.0));\n}\n\nvec4 hook() {\n    vec4 orig = HOOKED_texOff(vec2(0.0));\n    vec4 c = orig;\n    if (channel < 1.5) {\n        c.rgb = 1.0 - c.rgb;\n    } else if (channel < 2.5) {\n        c.r = 1.0 - c.r;\n    } else if (channel < 3.5) {\n        c.g = 1.0 - c.g;\n    } else if (channel < 4.5) {\n        c.b = 1.0 - c.b;\n    } else if (channel < 5.5) {\n        vec3 hsl = rgb2hsl(c.rgb);\n        hsl.x = fract(hsl.x + 0.5);\n        c.rgb = hsl2rgb(hsl);\n    } else if (channel < 6.5) {\n        vec3 hsl = rgb2hsl(c.rgb);\n        hsl.z = 1.0 - hsl.z;\n        c.rgb = hsl2rgb(hsl);\n    } else if (channel < 7.5) {\n        vec3 hsl = rgb2hsl(c.rgb);\n        hsl.y = 1.0 - hsl.y;\n        c.rgb = hsl2rgb(hsl);\n    } else if (channel < 8.5) {\n        float y = dot(c.rgb, vec3(0.2126, 0.7152, 0.0722));\n        float y_inv = 1.0 - y;\n        float scale = (y > 0.001) ? y_inv / y : 1.0;\n        c.rgb = clamp(c.rgb * scale, 0.0, 1.0);\n    } else {\n        c.a = 1.0 - c.a;\n    }\n    float b = blend / 100.0;\n    c = mix(c, orig, b);\n    return c;\n}\n",
+  "params": [
+    {
+      "name": "channel",
+      "displayName": "Channel",
+      "type": "list",
+      "default": "1",
+      "paramlist": "1;2;3;4;5;6;7;8;9",
+      "paramlistdisplay": "RGB,Red,Green,Blue,HLS (Hue),HLS (Lightness),HLS (Saturation),YUV (Luminance),Alpha"
+    },
+    {
+      "name": "blend",
+      "displayName": "Blend With Original",
+      "type": "animated",
+      "min": 0,
+      "max": 100,
+      "default": 0,
+      "decimals": 1,
+      "suffix": "%"
+    }
+  ]
+}

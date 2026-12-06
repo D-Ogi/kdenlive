@@ -64,6 +64,9 @@ class TitleWidget : public QDialog, public Ui::TitleWidget_UI
     Q_OBJECT
 
 public:
+    /** @brief Font filter modes for the font combo box. */
+    enum FontFilter { AllFonts = 0, VariableFonts = 1, ClassicFonts = 2 };
+
     /** @brief Draws the dialog and loads a title document (if any).
      * @param url title document to load
      * @param projectPath default path to save to or load from title documents
@@ -166,6 +169,18 @@ private:
 
     //QList<TitleTemplate> m_titleTemplates;
 
+    /** @brief Information about a variable font axis. */
+    struct AxisInfo
+    {
+        bool available;
+        float min;
+        float max;
+        float defaultVal;
+    };
+
+    /** @brief Map of available variable font axes for the current font. */
+    QMap<QString, AxisInfo> m_currentAxes;
+
     enum ValueType { ValueWidth = 1, ValueHeight = 2, ValueX = 4, ValueY = 8 };
 
     /** @brief Sets the font weight value in the combo box. (#909) */
@@ -248,6 +263,21 @@ private:
      */
     void writeBaseConfig();
 
+    /** @brief Updates the font combo box based on the selected filter. */
+    void updateFontList();
+
+    /** @brief Checks if a font family is a variable font.
+     * @param family the font family name to check
+     * @return true if the font supports variable axes */
+    bool isVariableFont(const QString &family);
+
+    /** @brief Updates the variable font axes UI based on the currently selected font. */
+    void updateVariableAxesUI();
+
+    /** @brief Applies variable font axes to the given font.
+     * @param font the font to modify with variable axis values */
+    void applyVariableAxes(QFont &font);
+
 public Q_SLOTS:
     void slotNewText(MyTextItem *tt);
     void slotNewRect(QGraphicsRectItem *rect);
@@ -269,6 +299,13 @@ public Q_SLOTS:
     void slotGotBackground(const QImage &img);
 
 private Q_SLOTS:
+
+    /** @brief Called when the font filter combo box selection changes.
+     * @param index the new index in the font filter combo */
+    void slotFontFilterChanged(int index);
+
+    /** @brief Called when a variable font axis slider value changes. */
+    void slotVariableAxisChanged();
 
     /** @brief Switches the origin of the X axis between left and right border.
      *

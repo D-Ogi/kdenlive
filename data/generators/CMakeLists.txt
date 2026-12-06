@@ -4,6 +4,7 @@
 INSTALL (FILES
 
 count.xml
+mapclip.xml
 noise.xml
 frei0r_test_pat_b.xml
 

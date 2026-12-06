@@ -1305,6 +1305,67 @@ static JSValue js_nearestKey(JSContext *ctx, JSValueConst /*this_val*/, int argc
     return makeKeyObj(ctx, kfs[bestIdx].t, kfs[bestIdx].v, bestIdx + 1);
 }
 
+// previousKey(t) — keyframe at or before time t
+static JSValue js_previousKey(JSContext *ctx, JSValueConst /*this_val*/, int argc, JSValueConst *argv)
+{
+    if (argc < 1) return JS_ThrowTypeError(ctx, "previousKey() requires 1 argument (time in seconds)");
+
+    double t = getDouble(ctx, argv[0]);
+    auto *engine = static_cast<ExpressionEngine *>(JS_GetContextOpaque(ctx));
+    const auto &kfs = engine->keyframeCache();
+
+    if (kfs.isEmpty()) {
+        return JS_ThrowRangeError(ctx, "previousKey(): no keyframes available");
+    }
+
+    // Find the last keyframe at or before time t
+    int foundIdx = -1;
+    for (int i = kfs.size() - 1; i >= 0; i--) {
+        if (kfs[i].t <= t) {
+            foundIdx = i;
+            break;
+        }
+    }
+
+    if (foundIdx < 0) {
+        // No keyframe at or before t — return first keyframe (AE behavior)
+        return makeKeyObj(ctx, kfs[0].t, kfs[0].v, 1);
+    }
+
+    return makeKeyObj(ctx, kfs[foundIdx].t, kfs[foundIdx].v, foundIdx + 1);
+}
+
+// nextKey(t) — keyframe at or after time t
+static JSValue js_nextKey(JSContext *ctx, JSValueConst /*this_val*/, int argc, JSValueConst *argv)
+{
+    if (argc < 1) return JS_ThrowTypeError(ctx, "nextKey() requires 1 argument (time in seconds)");
+
+    double t = getDouble(ctx, argv[0]);
+    auto *engine = static_cast<ExpressionEngine *>(JS_GetContextOpaque(ctx));
+    const auto &kfs = engine->keyframeCache();
+
+    if (kfs.isEmpty()) {
+        return JS_ThrowRangeError(ctx, "nextKey(): no keyframes available");
+    }
+
+    // Find the first keyframe at or after time t
+    int foundIdx = -1;
+    for (int i = 0; i < kfs.size(); i++) {
+        if (kfs[i].t >= t) {
+            foundIdx = i;
+            break;
+        }
+    }
+
+    if (foundIdx < 0) {
+        // No keyframe at or after t — return last keyframe (AE behavior)
+        int lastIdx = kfs.size() - 1;
+        return makeKeyObj(ctx, kfs[lastIdx].t, kfs[lastIdx].v, lastIdx + 1);
+    }
+
+    return makeKeyObj(ctx, kfs[foundIdx].t, kfs[foundIdx].v, foundIdx + 1);
+}
+
 // valueAtTime(t) — linear interpolation via C++ interpCached(); falls back to value
 static JSValue js_valueAtTime(JSContext *ctx, JSValueConst /*this_val*/, int argc, JSValueConst *argv)
 {
@@ -1357,6 +1418,8 @@ void registerKeyframeFunctions(JSContext *ctx)
     // Register functions
     JS_SetPropertyStr(ctx, global, "key", JS_NewCFunction(ctx, js_key, "key", 1));
     JS_SetPropertyStr(ctx, global, "nearestKey", JS_NewCFunction(ctx, js_nearestKey, "nearestKey", 1));
+    JS_SetPropertyStr(ctx, global, "previousKey", JS_NewCFunction(ctx, js_previousKey, "previousKey", 1));
+    JS_SetPropertyStr(ctx, global, "nextKey", JS_NewCFunction(ctx, js_nextKey, "nextKey", 1));
     JS_SetPropertyStr(ctx, global, "valueAtTime", JS_NewCFunction(ctx, js_valueAtTime, "valueAtTime", 1));
     JS_SetPropertyStr(ctx, global, "velocityAtTime", JS_NewCFunction(ctx, js_velocityAtTime, "velocityAtTime", 1));
     JS_SetPropertyStr(ctx, global, "speedAtTime", JS_NewCFunction(ctx, js_speedAtTime, "speedAtTime", 1));
@@ -2030,6 +2093,28 @@ static JSValue js_thisProp_nearestKey(JSContext *ctx, JSValueConst /*this_val*/,
     return result;
 }
 
+// thisProperty.previousKey(t)
+static JSValue js_thisProp_previousKey(JSContext *ctx, JSValueConst /*this_val*/, int argc, JSValueConst *argv)
+{
+    JSValue global = JS_GetGlobalObject(ctx);
+    JSValue fn = JS_GetPropertyStr(ctx, global, "previousKey");
+    JSValue result = JS_Call(ctx, fn, global, argc, argv);
+    JS_FreeValue(ctx, fn);
+    JS_FreeValue(ctx, global);
+    return result;
+}
+
+// thisProperty.nextKey(t)
+static JSValue js_thisProp_nextKey(JSContext *ctx, JSValueConst /*this_val*/, int argc, JSValueConst *argv)
+{
+    JSValue global = JS_GetGlobalObject(ctx);
+    JSValue fn = JS_GetPropertyStr(ctx, global, "nextKey");
+    JSValue result = JS_Call(ctx, fn, global, argc, argv);
+    JS_FreeValue(ctx, fn);
+    JS_FreeValue(ctx, global);
+    return result;
+}
+
 // ── Cross-clip reference functions ───────────────────────────────────
 // clip("name") → object with .effect("name") → object with .param("name") → double
 
@@ -2336,6 +2421,8 @@ void registerClipReferenceFunctions(JSContext *ctx)
     JS_SetPropertyStr(ctx, thisProp, "loopOutDuration", JS_NewCFunction(ctx, js_thisProp_loopOutDuration, "loopOutDuration", 2));
     JS_SetPropertyStr(ctx, thisProp, "key", JS_NewCFunction(ctx, js_thisProp_key, "key", 1));
     JS_SetPropertyStr(ctx, thisProp, "nearestKey", JS_NewCFunction(ctx, js_thisProp_nearestKey, "nearestKey", 1));
+    JS_SetPropertyStr(ctx, thisProp, "previousKey", JS_NewCFunction(ctx, js_thisProp_previousKey, "previousKey", 1));
+    JS_SetPropertyStr(ctx, thisProp, "nextKey", JS_NewCFunction(ctx, js_thisProp_nextKey, "nextKey", 1));
     JS_SetPropertyStr(ctx, global, "thisProperty", thisProp);
 
     JS_FreeValue(ctx, global);

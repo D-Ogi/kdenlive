@@ -1,0 +1,24 @@
+<?xml version="1.0"?>
+<!DOCTYPE kpartgui>
+<transition tag="displacement_map" id="displacement_map">
+    <name>Displacement Map</name>
+    <description>Displace pixels using a map from another track</description>
+    <author>D-Ogi</author>
+    <parameter type="animated" name="max_horizontal" default="0" min="-2000" max="2000">
+        <name>Max Horizontal Displacement</name>
+    </parameter>
+    <parameter type="animated" name="max_vertical" default="0" min="-2000" max="2000">
+        <name>Max Vertical Displacement</name>
+    </parameter>
+    <parameter type="list" name="horizontal_channel" default="0" paramlist="0;1;2;3;4">
+        <paramlistdisplay>Red,Green,Blue,Alpha,Luminance</paramlistdisplay>
+        <name>Horizontal Channel</name>
+    </parameter>
+    <parameter type="list" name="vertical_channel" default="1" paramlist="0;1;2;3;4">
+        <paramlistdisplay>Red,Green,Blue,Alpha,Luminance</paramlistdisplay>
+        <name>Vertical Channel</name>
+    </parameter>
+    <parameter type="bool" name="wrap_pixels" default="0">
+        <name>Wrap Pixels</name>
+    </parameter>
+</transition>

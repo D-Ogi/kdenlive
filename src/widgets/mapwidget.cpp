@@ -6,6 +6,8 @@
 
 #include "mapwidget.h"
 
+#include "assets/model/assetparametermodel.hpp"
+
 #include <QMouseEvent>
 #include <QNetworkReply>
 #include <QPainter>
@@ -158,7 +160,7 @@ void MapWidget::fetchTile(int z, int x, int y)
     m_tileCache.insert(key, new QImage());
 
     QString url = buildTileUrl(z, x, y);
-    QNetworkRequest request(QUrl(url));
+    QNetworkRequest request{QUrl(url)};
     request.setRawHeader("User-Agent", "Kdenlive/MapWidget");
 
     QNetworkReply *reply = m_nam->get(request);
@@ -382,4 +384,70 @@ void MapWidget::wheelEvent(QWheelEvent *event)
     Q_EMIT zoomChanged(m_zoom);
     Q_EMIT centerChanged(m_centerLat, m_centerLon);
     event->accept();
+}
+
+// ─── Model integration ──────────────────────────────────────────────
+
+void MapWidget::connectToModel(const std::shared_ptr<AssetParameterModel> &model)
+{
+    m_model = model;
+    if (!model) return;
+
+    // Read initial values from model
+    m_updatingFromModel = true;
+    for (int i = 0; i < model->rowCount(); ++i) {
+        QModelIndex idx = model->index(i, 0);
+        QString name = model->data(idx, AssetParameterModel::NameRole).toString();
+        if (name == QLatin1String("center_lat")) {
+            double v = model->data(idx, AssetParameterModel::ValueRole).toDouble();
+            m_centerLat = qBound(-85.0511, v, 85.0511);
+        } else if (name == QLatin1String("center_lon")) {
+            double v = model->data(idx, AssetParameterModel::ValueRole).toDouble();
+            m_centerLon = qBound(-180.0, v, 180.0);
+        } else if (name == QLatin1String("zoom")) {
+            int v = qRound(model->data(idx, AssetParameterModel::ValueRole).toDouble());
+            m_zoom = qBound(MIN_ZOOM, v, MAX_ZOOM);
+        }
+    }
+    m_updatingFromModel = false;
+    update();
+
+    // When model changes (e.g. keyframe interpolation on timeline scrub), update display
+    connect(model.get(), &AssetParameterModel::dataChanged, this, &MapWidget::onModelDataChanged);
+
+    // When user drags/zooms the map widget, write back to model
+    connect(this, &MapWidget::centerChanged, this, [this](double lat, double lon) {
+        if (m_updatingFromModel) return;
+        Q_EMIT requestParamChange(QStringLiteral("center_lat"), QString::number(lat, 'f', 6));
+        Q_EMIT requestParamChange(QStringLiteral("center_lon"), QString::number(lon, 'f', 6));
+    });
+
+    connect(this, &MapWidget::zoomChanged, this, [this](int z) {
+        if (m_updatingFromModel) return;
+        Q_EMIT requestParamChange(QStringLiteral("zoom"), QString::number(z));
+    });
+}
+
+void MapWidget::onModelDataChanged()
+{
+    if (!m_model) return;
+    m_updatingFromModel = true;
+
+    for (int i = 0; i < m_model->rowCount(); ++i) {
+        QModelIndex idx = m_model->index(i, 0);
+        QString name = m_model->data(idx, AssetParameterModel::NameRole).toString();
+        if (name == QLatin1String("center_lat")) {
+            double v = m_model->data(idx, AssetParameterModel::ValueRole).toDouble();
+            m_centerLat = qBound(-85.0511, v, 85.0511);
+        } else if (name == QLatin1String("center_lon")) {
+            double v = m_model->data(idx, AssetParameterModel::ValueRole).toDouble();
+            m_centerLon = qBound(-180.0, v, 180.0);
+        } else if (name == QLatin1String("zoom")) {
+            int v = qRound(m_model->data(idx, AssetParameterModel::ValueRole).toDouble());
+            m_zoom = qBound(MIN_ZOOM, v, MAX_ZOOM);
+        }
+    }
+
+    m_updatingFromModel = false;
+    update(); // repaint with new position
 }

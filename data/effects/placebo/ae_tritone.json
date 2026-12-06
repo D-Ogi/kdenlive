@@ -1,0 +1,40 @@
+{
+  "matchName": "ADBE Tritone",
+  "effectId": "ae.tritone",
+  "displayName": "AE Tritone",
+  "description": "GPU three-color tint. Maps luminance to color gradient between shadows, midtones and highlights.",
+  "author": "D-Ogi",
+  "category": "Color Correction",
+  "status": "implemented",
+  "shader": "//!PARAM highlights_r\n//!DESC Highlights Red\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n255.0\n\n//!PARAM highlights_g\n//!DESC Highlights Green\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n255.0\n\n//!PARAM highlights_b\n//!DESC Highlights Blue\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n255.0\n\n//!PARAM midtones_r\n//!DESC Midtones Red\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n128.0\n\n//!PARAM midtones_g\n//!DESC Midtones Green\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n128.0\n\n//!PARAM midtones_b\n//!DESC Midtones Blue\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n128.0\n\n//!PARAM shadows_r\n//!DESC Shadows Red\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n0.0\n\n//!PARAM shadows_g\n//!DESC Shadows Green\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n0.0\n\n//!PARAM shadows_b\n//!DESC Shadows Blue\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n0.0\n\n//!PARAM blend\n//!DESC Blend With Original\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 100.0\n100.0\n\n//!HOOK MAIN\n//!BIND HOOKED\n//!DESC AE Tritone\n\nvec4 hook() {\n    vec4 c = HOOKED_texOff(vec2(0.0));\n    float luma = dot(c.rgb, vec3(0.2126, 0.7152, 0.0722));\n    vec3 shadows_col = vec3(shadows_r, shadows_g, shadows_b) / 255.0;\n    vec3 midtones_col = vec3(midtones_r, midtones_g, midtones_b) / 255.0;\n    vec3 highlights_col = vec3(highlights_r, highlights_g, highlights_b) / 255.0;\n    vec3 tritoned;\n    if (luma < 0.5) {\n        float t = luma * 2.0;\n        tritoned = mix(shadows_col, midtones_col, t);\n    } else {\n        float t = (luma - 0.5) * 2.0;\n        tritoned = mix(midtones_col, highlights_col, t);\n    }\n    float b = blend / 100.0;\n    c.rgb = mix(c.rgb, tritoned, b);\n    return c;\n}\n",
+  "params": [
+    {
+      "name": "highlights",
+      "displayName": "Highlights",
+      "type": "color",
+      "default": [255, 255, 255]
+    },
+    {
+      "name": "midtones",
+      "displayName": "Midtones",
+      "type": "color",
+      "default": [128, 128, 128]
+    },
+    {
+      "name": "shadows",
+      "displayName": "Shadows",
+      "type": "color",
+      "default": [0, 0, 0]
+    },
+    {
+      "name": "blend",
+      "displayName": "Blend With Original",
+      "type": "animated",
+      "min": 0,
+      "max": 100,
+      "default": 100,
+      "decimals": 1,
+      "suffix": "%"
+    }
+  ]
+}

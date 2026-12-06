@@ -222,8 +222,11 @@ int main(int argc, char *argv[])
     QCoreApplication::setAttribute(Qt::AA_UseDesktopOpenGL, true);
 #endif
 
-    // Block MLT Qt5 module to prevent crashes
-    qputenv("MLT_REPOSITORY_DENY", "libmltqt:libmltglaxnimate");
+    // Block MLT Qt5 module to prevent crashes when both Qt5 and Qt6 modules exist.
+    // DISABLED: Craft/Windows builds only have Qt6 modules (libmltqt6.dll), no Qt5.
+    // The pattern "libmltqt" incorrectly blocks libmltqt6.dll due to path handling.
+    // Re-enable only if libmltqt.dll (Qt5) exists alongside libmltqt6.dll (Qt6).
+    // qputenv("MLT_REPOSITORY_DENY", "libmltqt:libmltglaxnimate");
 
 #if defined(Q_OS_WIN)
     QGuiApplication::setHighDpiScaleFactorRoundingPolicy(Qt::HighDpiScaleFactorRoundingPolicy::RoundPreferFloor);

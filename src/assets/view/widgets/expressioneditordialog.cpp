@@ -38,10 +38,10 @@
 
 // ── Line number gutter ──────────────────────────────────────────
 
-class LineNumberArea : public QWidget
+class ExprLineNumberArea : public QWidget
 {
 public:
-    explicit LineNumberArea(ExpressionPlainTextEdit *editor)
+    explicit ExprLineNumberArea(ExpressionPlainTextEdit *editor)
         : QWidget(editor)
         , m_editor(editor)
     {
@@ -129,7 +129,7 @@ ExpressionEditorDialog::ExpressionEditorDialog(const QString &expression, std::s
     m_highlighter = new JsSyntaxHighlighter(m_editor->document());
 
     // Line number gutter
-    auto *gutter = new LineNumberArea(m_editor);
+    auto *gutter = new ExprLineNumberArea(m_editor);
     auto updateGutterWidth = [m_editor = m_editor, gutter]() { m_editor->setViewportMargins(gutter->lineNumberAreaWidth(), 0, 0, 0); };
     auto updateGutter = [gutter](const QRect &rect, int dy) {
         if (dy) {

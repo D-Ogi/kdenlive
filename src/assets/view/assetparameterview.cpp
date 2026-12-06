@@ -12,12 +12,14 @@
 #include "assets/view/widgets/keyframecontainer.hpp"
 #include "core.h"
 #include "monitor/monitor.h"
+#include "widgets/mapwidget.h"
 
 #include <QActionGroup>
 #include <QDebug>
 #include <QDir>
 #include <QFontDatabase>
 #include <QFormLayout>
+#include <QGroupBox>
 #include <QInputDialog>
 #include <QLabel>
 #include <QMenu>
@@ -146,16 +148,75 @@ void AssetParameterView::setModel(const std::shared_ptr<AssetParameterModel> &mo
                     setMinimumHeight(contentHeight());
                     Q_EMIT updateHeight();
                 });
-                if (type == ParamType::Curve || type == ParamType::Bezier_spline || type == ParamType::Keywords || type == ParamType::ShaderEditor) {
-                    m_lay->insertRow(nonKeyframeRow, w);
-                    nonKeyframeRow++;
-                } else if (type != ParamType::Hidden) {
-                    m_lay->insertRow(nonKeyframeRow, w->createLabel(), w);
-                    nonKeyframeRow++;
+                bool isFullRow = (type == ParamType::Curve || type == ParamType::Bezier_spline || type == ParamType::Keywords ||
+                                  type == ParamType::ShaderEditor || type == ParamType::Map);
+
+                // Check if parameter belongs to a collapsible group
+                QString groupName = model->data(index, AssetParameterModel::GroupRole).toString();
+                if (!groupName.isEmpty()) {
+                    // Get or create a collapsible QGroupBox for this group
+                    if (!m_paramGroups.contains(groupName) || m_paramGroups[groupName].isNull()) {
+                        auto *groupBox = new QGroupBox(groupName, this);
+                        groupBox->setCheckable(true);
+                        groupBox->setChecked(true);
+                        auto *groupLayout = new QFormLayout(groupBox);
+                        groupLayout->setContentsMargins(4, 4, 4, 4);
+                        groupLayout->setSpacing(2);
+                        m_lay->insertRow(nonKeyframeRow, groupBox);
+                        nonKeyframeRow++;
+                        m_paramGroups[groupName] = groupBox;
+                        connect(groupBox, &QGroupBox::toggled, groupBox, [groupBox](bool checked) {
+                            const auto children = groupBox->findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly);
+                            for (auto *child : children) {
+                                child->setVisible(checked);
+                            }
+                            groupBox->updateGeometry();
+                            if (groupBox->parentWidget()) {
+                                groupBox->parentWidget()->updateGeometry();
+                            }
+                        });
+                    }
+                    QFormLayout *groupLayout = qobject_cast<QFormLayout *>(m_paramGroups[groupName]->layout());
+                    if (groupLayout) {
+                        if (isFullRow) {
+                            groupLayout->addRow(w);
+                        } else if (type != ParamType::Hidden) {
+                            groupLayout->addRow(w->createLabel(), w);
+                        }
+                    }
+                } else {
+                    // No group — add directly to main layout
+                    if (isFullRow) {
+                        m_lay->insertRow(nonKeyframeRow, w);
+                        nonKeyframeRow++;
+                    } else if (type != ParamType::Hidden) {
+                        m_lay->insertRow(nonKeyframeRow, w->createLabel(), w);
+                        nonKeyframeRow++;
+                    }
                 }
             }
             m_widgets.push_back(w);
         }
+    }
+    // Special: insert interactive MapWidget for the mapclip effect
+    if (paramTag == QLatin1String("mapclip")) {
+        auto *mapWidget = new MapWidget(this);
+        mapWidget->setFixedHeight(220);
+        mapWidget->connectToModel(model);
+
+        // When user drags/zooms the map, write parameter changes to the model
+        connect(mapWidget, &MapWidget::requestParamChange, this, [this, model](const QString &paramName, const QString &value) {
+            // Find the model index for this parameter name
+            for (int i = 0; i < model->rowCount(); ++i) {
+                QModelIndex idx = model->index(i, 0);
+                if (model->data(idx, AssetParameterModel::NameRole).toString() == paramName) {
+                    commitChanges(idx, value, true);
+                    break;
+                }
+            }
+        });
+
+        m_lay->insertRow(0, mapWidget);
     }
     // Check if any animated param has an existing expression
     if (m_mainKeyframeWidget) {
@@ -268,6 +329,7 @@ void AssetParameterView::unsetModel()
     }
     // clear layout
     m_widgets.clear();
+    m_paramGroups.clear();
 
     // Release ownership of smart pointer
     m_model.reset();

@@ -1,0 +1,25 @@
+<?xml version="1.0"?>
+<!DOCTYPE kpartgui>
+<transition tag="compound_arithmetic" id="compound_arithmetic">
+    <name>Compound Arithmetic</name>
+    <description>Per-pixel blend operations between two tracks</description>
+    <author>D-Ogi</author>
+    <parameter type="list" name="operator" default="2" paramlist="1;2;3;4;5;6;7;8;9;10;11;12">
+        <paramlistdisplay>Copy,Add,Subtract,Multiply,Difference,Lighten,Darken,Screen,Overlay,Hard Light,Soft Light,Exclusion</paramlistdisplay>
+        <name>Operator</name>
+    </parameter>
+    <parameter type="list" name="operate_on_channels" default="1" paramlist="1;2;3">
+        <paramlistdisplay>RGBA,RGB Only,Alpha Only</paramlistdisplay>
+        <name>Operate on Channels</name>
+    </parameter>
+    <parameter type="list" name="overflow_behavior" default="1" paramlist="1;2">
+        <paramlistdisplay>Clip,Wrap Around</paramlistdisplay>
+        <name>Overflow Behavior</name>
+    </parameter>
+    <parameter type="bool" name="stretch_second_source" default="1">
+        <name>Stretch Second Source to Fit</name>
+    </parameter>
+    <parameter type="bool" name="swap_inputs" default="0">
+        <name>Swap Inputs</name>
+    </parameter>
+</transition>
