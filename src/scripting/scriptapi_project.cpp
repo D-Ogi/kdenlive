@@ -1,11 +1,18 @@
 // SPDX-FileCopyrightText: 2026 Kdenlive fork
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "bin/clipcreator.hpp"
+#include "bin/projectfolder.h"
+#include "bin/projectitemmodel.h"
+#include "config-kdenlive.h"
 #include "scriptapi.h"
 #include "scriptapi_helpers.h"
+#include <QColor>
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QEventLoop>
+#include <QRegularExpression>
+#include <mlt++/Mlt.h>
 
 QString ScriptApi::scriptImportAepPreset(const QString &aepFilePath, const QString &presetName)
 {
@@ -738,4 +745,38 @@ bool ScriptApi::scriptExtractZone(int inFrame, int outFrame, bool liftOnly)
     if (!timeline || !timeline->controller()) return false;
     timeline->controller()->extractZone(QPoint(inFrame, outFrame), liftOnly);
     return true;
+}
+
+QString ScriptApi::scriptCreateColorClip(const QString &name, const QString &color, int durationFrames, const QString &folderId)
+{
+    if (durationFrames <= 0 || !pCore->projectItemModel()) return QStringLiteral("-1");
+    // MLT wants 0xRRGGBBAA
+    QString mlt;
+    static const QRegularExpression hex8(QStringLiteral("^(#|0x)([0-9a-fA-F]{8})$"));
+    const auto m = hex8.match(color.trimmed());
+    if (m.hasMatch()) {
+        mlt = QStringLiteral("0x") + m.captured(2).toLower(); // #RRGGBBAA (CSS order) and 0xRRGGBBAA
+    } else {
+        const QColor c = QColor::fromString(color.trimmed());
+        if (!c.isValid()) return QStringLiteral("-1");
+        mlt = QStringLiteral("0x%1%2").arg(c.name(QColor::HexRgb).mid(1)).arg(c.alpha(), 2, 16, QLatin1Char('0'));
+    }
+    auto model = pCore->projectItemModel();
+    QString folder = folderId;
+    if (folder.isEmpty() || folder == QLatin1String("-1")) {
+        folder = model->getRootFolder()->clipId();
+    } else if (!model->getFolderByBinId(folder)) {
+        return QStringLiteral("-1");
+    }
+    return ClipCreator::createColorClip(mlt, durationFrames, name.isEmpty() ? i18n("Color Clip") : name, folder, model);
+}
+
+QVariantMap ScriptApi::scriptGetVersion()
+{
+    QVariantMap v;
+    v[QStringLiteral("kdenlive")] = QStringLiteral(KDENLIVE_VERSION);
+    v[QStringLiteral("mlt")] = QString::fromLatin1(mlt_version_get_string());
+    v[QStringLiteral("qt")] = QString::fromLatin1(qVersion());
+    v[QStringLiteral("scripting")] = 2; // 2: scriptBatch, scriptCreateColorClip, scriptGetVersion
+    return v;
 }

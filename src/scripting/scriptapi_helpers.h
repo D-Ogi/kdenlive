@@ -355,14 +355,24 @@ public:
     {
         if (win && win->m_commandStack && win->m_commandStack->activeStack()) {
             m_stack = win->m_commandStack->activeStack();
+            m_topBefore = m_stack->index() > 0 ? m_stack->command(m_stack->index() - 1) : nullptr;
             m_stack->beginMacro(label);
         }
     }
     ~ScriptMacro()
     {
-        if (m_stack) m_stack->endMacro();
+        if (!m_stack) return;
+        m_stack->endMacro();
+        // A call that changed nothing (failed, or no-op) must not leave an empty undo step. When an outer group is
+        // still open the newest top level command is unchanged and nothing is done here.
+        auto *top = m_stack->index() > 0 ? const_cast<QUndoCommand *>(m_stack->command(m_stack->index() - 1)) : nullptr;
+        if (top && top != m_topBefore && top->childCount() == 0) {
+            top->setObsolete(true); // undo of an obsolete command removes it from the stack
+            m_stack->undo();
+        }
     }
 
 private:
     QUndoStack *m_stack{nullptr};
+    const QUndoCommand *m_topBefore{nullptr};
 };

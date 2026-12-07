@@ -79,6 +79,7 @@ list(APPEND kdenlive_SRCS
     scripting/scriptapi_effects.cpp
     scripting/scriptapi_keyframes.cpp
     scripting/scriptapi_titles.cpp
+    scripting/scriptapi_batch.cpp
     scripting/scriptapi_subtitles.cpp
     mainwindow_actions.cpp
     kddocksetup.cpp

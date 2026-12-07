@@ -408,6 +408,7 @@ bool ScriptApi::scriptSetClipSpeed(int clipId, double speed, bool pitchCompensat
     if (!timeline || !timeline->model()) return false;
     if (!timeline->model()->isClip(clipId)) return false;
     // speed is percentage: 100=normal, 50=half, 200=double
+    if (qFuzzyIsNull(speed) || !std::isfinite(speed)) return false;
     auto model = timeline->model();
     // Live finding (26.12 fork): after a speed change the in point of a slipped clip reads 0 instead of
     // in * oldSpeed / newSpeed (the source window is lost). Restore it in the same undo step, for the clip and its group.

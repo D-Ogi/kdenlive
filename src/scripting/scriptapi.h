@@ -107,6 +107,14 @@ public Q_SLOTS:
     Q_SCRIPTABLE bool scriptSetClipNote(int clipId, const QString &text);
     /** @brief Open an undo group: every undoable change until scriptEndUndoGroup becomes one undo step named label. Groups nest. */
     Q_SCRIPTABLE bool scriptBeginUndoGroup(const QString &label);
+    /** @brief Many scripting calls in one D-Bus call. request: JSON {"calls": [{"method", "args"}], "label", "stop_on_error"}
+     *  or "@<path>" of a UTF-8 file holding it. Returns one line of ASCII JSON with the result or error of each call. */
+    Q_SCRIPTABLE QString scriptBatch(const QString &request);
+    /** @brief Create a color clip in the bin, undoable. color: #RRGGBB, #RRGGBBAA, 0xRRGGBBAA or a color name;
+     *  folderId "-1" = root folder. Returns the bin id, or "-1" on error. */
+    Q_SCRIPTABLE QString scriptCreateColorClip(const QString &name, const QString &color, int durationFrames, const QString &folderId = QStringLiteral("-1"));
+    /** @brief Versions: kdenlive, mlt, qt, scripting (this API's revision, raised when methods change). */
+    Q_SCRIPTABLE QVariantMap scriptGetVersion();
     /** @brief Close the innermost undo group. False when no group is open. */
     Q_SCRIPTABLE bool scriptEndUndoGroup();
     Q_SCRIPTABLE bool scriptSetEffectParam(int clipId, const QString &effectId, const QString &paramName, const QString &paramValue);

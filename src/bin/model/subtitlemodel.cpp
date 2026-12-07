@@ -272,7 +272,8 @@ void SubtitleModel::importSubtitle(const QString &filePath, int offset, bool ext
                     }
                 } else {
                     r++;
-                    if (!comment.isEmpty()) comment += " ";
+                    // Lines of one SRT event are joined with a newline only. The old code also put a space before
+                    // the newline, so every line of a multi-line subtitle but the last ended with a space.
                     if (r == 1)
                         comment += line;
                     else
