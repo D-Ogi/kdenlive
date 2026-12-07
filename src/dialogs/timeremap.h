@@ -159,6 +159,8 @@ public:
     explicit TimeRemap(QWidget *parent = nullptr);
     ~TimeRemap() override;
     void selectedClip(int cid, const QUuid uuid);
+    /** @brief Show the current remap values of clip @p cid (changed outside the panel, e.g. by a script) if the panel shows it. */
+    void reloadFromClip(int cid);
     void setClip(std::shared_ptr<ProjectClip> clip, int in = -1, int out = -1);
     /** @brief the bin id of the clip currently active in remap widget */
     const QString &currentClip() const;

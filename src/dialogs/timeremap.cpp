@@ -1967,6 +1967,38 @@ void TimeRemap::selectedClip(int cid, const QUuid uuid)
     connect(pCore->getMonitor(Kdenlive::ProjectMonitor), &Monitor::seekPosition, this, &TimeRemap::monitorSeek, Qt::UniqueConnection);
 }
 
+void TimeRemap::reloadFromClip(int cid)
+{
+    if (cid < 0 || cid != m_cid || !m_remapLink || m_uuid.isNull() || !pCore->currentDoc()) {
+        return;
+    }
+    std::shared_ptr<TimelineItemModel> model = pCore->currentDoc()->getTimeline(m_uuid);
+    if (!model || !model->isClip(cid)) {
+        return;
+    }
+    if (!model->getClipPtr(cid)->hasTimeRemap()) {
+        // remap was switched off: empty the panel, as the timeline's remap toggle does
+        selectedClip(-1, QUuid());
+        return;
+    }
+    const QMap<QString, QString> values = model->getClipPtr(cid)->getRemapValues();
+    {
+        QSignalBlocker bk(pitch_compensate);
+        QSignalBlocker bk2(frame_blending);
+        pitch_compensate->setChecked(values.value(QStringLiteral("pitch")).toInt() == 1 || (m_splitRemap && m_splitRemap->get_int("pitch")));
+        frame_blending->setChecked(values.value(QStringLiteral("image_mode")) != QLatin1String("nearest"));
+    }
+    const QString mapData = values.value(QStringLiteral("time_map"));
+    if (mapData == m_view->getKeyframesData()) {
+        return;
+    }
+    m_view->m_remapProps.inherit(*m_remapLink.get());
+    // This is a fake query to force the animation to be parsed
+    (void)m_view->m_remapProps.anim_get_double("time_map", 0);
+    m_view->loadKeyframes(mapData);
+    m_view->update();
+}
+
 void TimeRemap::monitorSeek(int pos)
 {
     m_view->slotSetBottomPosition(pos - m_view->m_startPos);

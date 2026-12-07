@@ -4,6 +4,8 @@
 #include "scriptapi.h"
 #include "scriptapi_helpers.h"
 
+#include "dialogs/timeremap.h"
+
 bool ScriptApi::scriptSetEffectExpression(int clipId, const QString &effectId, const QString &paramName, const QString &expression, double baseValue)
 {
     // Expression engine is ported in upgrade stage 5 (QJSEngine); until then expressions are unavailable.
@@ -166,7 +168,9 @@ bool ScriptApi::scriptEnableTimeRemap(int clipId, bool enable)
     auto timeline = m_win->getCurrentTimeline();
     if (!timeline || !timeline->model()) return false;
     if (!timeline->model()->isClip(clipId)) return false;
-    return timeline->model()->requestClipTimeRemap(clipId, enable);
+    const bool done = timeline->model()->requestClipTimeRemap(clipId, enable);
+    pCore->timeRemapWidget()->reloadFromClip(clipId);
+    return done;
 }
 
 QVariantMap ScriptApi::scriptGetTimeRemap(int clipId)
@@ -213,6 +217,7 @@ bool ScriptApi::scriptSetTimeRemap(int clipId, const QString &timeMap, int pitch
                 c->setRemapValue(it.key(), it.value());
             }
         }
+        pCore->timeRemapWidget()->reloadFromClip(clipId); // the Time Remapping panel shows the new values
         return true;
     };
     Fun undo = [apply, oldVals]() { return apply(oldVals); };
