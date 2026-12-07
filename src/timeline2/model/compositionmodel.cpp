@@ -181,9 +181,20 @@ bool CompositionModel::requestResize(int size, bool right, Fun &undo, Fun &redo,
         if (logUndo) {
             auto kfr = getKeyframeModel();
             if (kfr) {
-                // Adjust keyframe length
+                // Adjust keyframe length. The composition is resized already: if its keyframes cannot follow, take
+                // the resize back instead of leaving it without an undo entry
                 if (oldDuration > 0) {
-                    kfr->resizeKeyframes(0, oldDuration, 0, out - in, 0, right, undo, redo);
+                    Fun kf_undo = []() { return true; };
+                    Fun kf_redo = []() { return true; };
+                    try {
+                        kfr->resizeKeyframes(0, oldDuration, 0, out - in, 0, right, kf_undo, kf_redo);
+                    } catch (const std::exception &e) {
+                        qWarning() << "Resize of composition" << m_id << "taken back, its keyframes could not follow:" << e.what();
+                        kf_undo();
+                        reverse();
+                        return false;
+                    }
+                    UPDATE_UNDO_REDO(kf_redo, kf_undo, undo, redo);
                 }
                 Fun refresh = [kfr]() {
                     Q_EMIT kfr->modelChanged();

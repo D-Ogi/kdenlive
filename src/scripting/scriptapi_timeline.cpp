@@ -471,7 +471,14 @@ int ScriptApi::scriptResizeClip(int clipId, int newDuration, bool fromRight)
     if (!timeline || !timeline->model()) return -1;
     if (!scriptIsClipId(timeline->model(), clipId)) return -1;
 
-    return timeline->model()->requestItemResize(clipId, newDuration, fromRight, true);
+    // The model takes a resize back when the clip's keyframes cannot follow (ClipModel::requestResize); an exception
+    // that still reaches this slot must not end the program on a direct D-Bus call (only the batch catches)
+    try {
+        return timeline->model()->requestItemResize(clipId, newDuration, fromRight, true);
+    } catch (const std::exception &e) {
+        qWarning() << "scriptResizeClip" << clipId << newDuration << fromRight << "failed:" << e.what();
+        return -1;
+    }
 }
 
 bool ScriptApi::scriptDeleteTimelineClip(int clipId)

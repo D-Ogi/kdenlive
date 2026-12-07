@@ -146,11 +146,9 @@ bool ScriptApi::scriptSetMixDuration(int clipId, int newDuration)
     int currentDuration = model->getMixDuration(clipId);
     if (currentDuration <= 0) return false; // No mix on m_win clip
 
-    // Use requestResizeMix with center alignment
-    model->requestResizeMix(clipId, newDuration, MixAlignment::AlignCenter);
-    // Verify it took effect
-    int resultDuration = model->getMixDuration(clipId);
-    return resultDuration > 0;
+    // Centred on the cut, as the mix panel's duration. A duration the footage does not allow is refused and changes
+    // nothing (before, the call answered true whenever the clip still had a mix)
+    return model->requestResizeMix(clipId, newDuration, MixAlignment::AlignCenter, -1, true);
 }
 
 QVariantList ScriptApi::scriptGetCompositions()
@@ -618,9 +616,8 @@ bool ScriptApi::scriptSetClipVolume(int clipId, double dB)
     auto found = scriptVolumeEffect(stack);
     if (found.first) {
         auto effect = found.first;
-        const QString oldDisable = QString::number(effect->filter().get_int("disable"));
         return scriptSetParamUndoable(effect, QStringLiteral("level"), QString::number(dB, 'g', 10), i18n("Set clip volume"), {QStringLiteral("disable")},
-                                      {oldDisable}, {QStringLiteral("0")});
+                                      {QStringLiteral("0")});
     }
     // No volume effect yet: add one (one undo step)
     QMap<QString, QString> params;

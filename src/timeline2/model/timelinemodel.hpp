@@ -986,7 +986,9 @@ public:
     Q_INVOKABLE int requestResizeMixSide(int cid, int frames, bool beforeCut, bool singleResize);
     /** @brief Same function, accumulating undo and redo */
     int requestResizeMixSide(int cid, int frames, bool beforeCut, bool singleResize, Fun &undo, Fun &redo);
-    void requestResizeMix(int cid, int duration, MixAlignment align, int leftFrames = -1);
+    /** @brief Resize a mix. The footage can limit each side: with @param exact a duration it does not allow is refused
+     *  (nothing changes), else the mix gets what fits. @return true when the mix was resized or already had that size */
+    bool requestResizeMix(int cid, int duration, MixAlignment align, int leftFrames = -1, bool exact = false);
     /** @brief Get Mix cut pos (the duration of the mix on the right clip) */
     Q_INVOKABLE int getMixCutPos(int cid) const;
     /** @brief Returns the second clip of the mix at the end of clipId, or -1 */

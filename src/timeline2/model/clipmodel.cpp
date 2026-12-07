@@ -340,11 +340,19 @@ bool ClipModel::requestResize(int size, bool right, Fun &undo, Fun &redo, bool l
         }
 
         if (!closing && logUndo) {
-            if (hasTimeRemap()) {
-                // Add undo /redo ops to resize keyframes
-                requestRemapResize(in, out, old_in, old_out, reverse, operation);
+            // The clip is resized already: if its keyframes cannot follow, take the resize back instead of leaving
+            // it without an undo entry (and, from the timeline, ending the program)
+            try {
+                if (hasTimeRemap()) {
+                    // Add undo /redo ops to resize keyframes
+                    requestRemapResize(in, out, old_in, old_out, reverse, operation);
+                }
+                adjustEffectLength(right, old_in, inPoint, old_out - old_in, m_producer->get_playtime(), offset, reverse, operation, logUndo);
+            } catch (const std::exception &e) {
+                qWarning() << "Resize of clip" << m_id << "taken back, its keyframes could not follow:" << e.what();
+                reverse();
+                return false;
             }
-            adjustEffectLength(right, old_in, inPoint, old_out - old_in, m_producer->get_playtime(), offset, reverse, operation, logUndo);
         }
         postProcess();
         PUSH_LAMBDA(postProcess, operation);
