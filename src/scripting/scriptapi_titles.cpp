@@ -3,6 +3,7 @@
 
 #include "scriptapi.h"
 #include "scriptapi_helpers.h"
+#include <QFile>
 
 QString ScriptApi::scriptCreateTitleClip(const QString &titleXml, int durationFrames, const QString &clipName, const QString &parentFolderId)
 {
@@ -29,7 +30,15 @@ QString ScriptApi::scriptGetTitleXml(const QString &binId)
     if (!pCore->currentDoc()) return QString();
     auto clip = pCore->projectItemModel()->getClipByBinID(binId);
     if (!clip) return QString();
-    return clip->getProducerProperty(QStringLiteral("xmldata"));
+    QString xml = clip->getProducerProperty(QStringLiteral("xmldata"));
+    if (xml.isEmpty() && clip->getProducerProperty(QStringLiteral("mlt_service")) == QLatin1String("kdenlivetitle")) {
+        // A title imported from a .kdenlivetitle file has no xmldata: the producer draws the file it names
+        QFile file(clip->getProducerProperty(QStringLiteral("resource")));
+        if (file.open(QIODevice::ReadOnly)) {
+            xml = QString::fromUtf8(file.readAll());
+        }
+    }
+    return xml;
 }
 
 bool ScriptApi::scriptSetTitleXml(const QString &binId, const QString &newXml)
