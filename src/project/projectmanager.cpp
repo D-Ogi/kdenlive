@@ -812,10 +812,18 @@ bool ProjectManager::isSupportedArchive(const QUrl &url)
     return mime.inherits(QStringLiteral("application/x-compressed-tar")) || mime.inherits(QStringLiteral("application/zip"));
 }
 
+void ProjectManager::openFileFromScript(const QUrl &url)
+{
+    m_scriptedOpen = true;
+    openFile(url);
+    m_scriptedOpen = false;
+}
+
 void ProjectManager::openFile(const QUrl &url)
 {
     // Make sure the url is a Kdenlive project file
-    bool freshStart = m_project == nullptr;
+    // (a scripted open must never quit the application, even without a loaded project)
+    bool freshStart = m_project == nullptr && !m_scriptedOpen;
     if (isSupportedArchive(url)) {
         // Opening a compressed project file, we need to process it
         Q_EMIT pCore->GUISetupDone();

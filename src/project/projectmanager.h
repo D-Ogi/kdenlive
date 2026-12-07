@@ -208,6 +208,8 @@ public Q_SLOTS:
      *
      * Checks if already open and whether backup exists */
     void openFile(const QUrl &url);
+    /** @brief Same as openFile(), for the scripting API: never quits the application when the user refuses to open a locked project. */
+    void openFileFromScript(const QUrl &url);
 
     /** @brief Start autosave timer */
     void slotStartAutoSave();
@@ -295,6 +297,8 @@ private:
     /** @brief Per project lock file, used to warn when a project is already opened in another session */
     std::unique_ptr<QLockFile> m_projectLock;
     QString m_lockedProjectPath;
+    /** @brief True while openFileFromScript() runs: a refused open must not quit the application. */
+    bool m_scriptedOpen{false};
     int m_autoSaveChangeCount{0};
     QUrl m_startUrl;
     QStringList m_loadClipsOnOpen;

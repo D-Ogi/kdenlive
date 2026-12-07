@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Kdenlive fork
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "effects/effectsrepository.hpp"
 #include "scriptapi.h"
 #include "scriptapi_helpers.h"
 
@@ -222,6 +223,8 @@ bool ScriptApi::scriptAddClipEffect(int clipId, const QString &effectId, const Q
     auto timeline = m_win->getCurrentTimeline();
     if (!timeline || !timeline->model()) return false;
     if (!timeline->model()->isClip(clipId)) return false;
+    // An unknown effect id aborts the application inside the effect stack: refuse it here.
+    if (!EffectsRepository::get()->exists(effectId)) return false;
 
     QMap<QString, QString> params;
     int count = qMin(paramKeys.size(), paramValues.size());

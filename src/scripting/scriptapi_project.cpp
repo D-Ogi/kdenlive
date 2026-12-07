@@ -92,7 +92,7 @@ QString ScriptApi::scriptNewProject(const QString &name)
 bool ScriptApi::scriptOpenProject(const QString &filePath)
 {
     if (filePath.isEmpty()) return false;
-    pCore->projectManager()->openFile(QUrl::fromLocalFile(filePath));
+    pCore->projectManager()->openFileFromScript(QUrl::fromLocalFile(filePath));
     return pCore->currentDoc() != nullptr;
 }
 
