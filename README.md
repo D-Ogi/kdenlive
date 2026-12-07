@@ -1,3 +1,53 @@
+# Kdenlive with a D-Bus scripting API
+
+This branch is Kdenlive 26.12 with a scripting interface on D-Bus and a set of extra effects, transitions and title templates. Everything after the line below is the upstream README. Upstream Kdenlive is developed on [KDE Invent](https://invent.kde.org/multimedia/kdenlive); report problems with the parts listed here to this fork, not to KDE.
+
+## What the fork adds
+
+- **Scripting API over D-Bus** (`src/scripting/`). Kdenlive registers a `ScriptApi` object at `/MainWindow` with the interface `org.kde.kdenlive.scripting`, on the service `org.kde.kdenlive-<pid>`. About 200 calls cover projects, the bin, the timeline, effects and keyframes, mixes and compositions, titles, subtitles, markers, rendering and parts of the UI. A call that changes the project makes an undo step, as the same edit made in the UI does. `scriptBatch` runs a JSON list of calls in one round trip, as one undo step when it has a label. `scriptGetVersion` returns the Kdenlive, MLT and Qt versions and the version of the call contract (`scripting`).
+- **Shader effects** (`data/effects/placebo/`). 42 effects written as libplacebo shaders, with parameters named after their After Effects counterparts, and the generic `placebo_shader` and `placebo_render`. `SHADER_JSON_GUIDE.md` in that folder describes the format. Shader effects from `gen_*.json` files in the user's effects folder load too, and reload without a restart.
+- **After Effects project import** (`src/effects/aepparser.*`, `src/effects/aepmapper.*`). Reads the effect parameters of an `.aep` file and maps them onto the shader effects; `src/effects/ae_effects_registry.json` gives the status of each effect.
+- **Map clip** (`data/effects/mapclip.xml`, `data/generators/mapclip.xml`): an effect and a generator that draw an animated map.
+- **Other assets**: a `posterize_time` effect, nine transitions of the `kdenlive` MLT module (calculations, CC glass, CC image wipe, compound arithmetic, compound blur, difference matte, displacement map, set matte, texturize) and 14 title templates in `data/titles/`.
+
+The shader effects, the map clip, the nine transitions and `posterize_time` need the modules of the MLT fork (see Building).
+
+## Testing
+
+The tests of the scripting API are in `mcp-kdenlive` (see Companion repositories). Its unit tests run against a model of Kdenlive. Its live gate, `scripts/live_all.py`, runs 15 scripts against a running Kdenlive built from this branch, each in a new scratch project. For every call that changes the project it checks one undo step, that undo gives the old value back and redo the new one; it reads the values back through the API and, for the UI calls, from Kdenlive's own panels; it renders through Kdenlive's job queue and compares the frames with a melt render of the same edit. `LIVE_TEST.md` in that repository lists what each step checks.
+
+## Not ported from the earlier line
+
+The fork was first made on an earlier Kdenlive. That line is on `master`, at commit `e068987` below the merge of this branch. These parts of it are not on 26.12:
+
+- the expression engine (QuickJS): expressions on effect parameters, the expression editor and its templates (`src/expressions/`);
+- the shader editor in the effect panel, and the parameters it reads from the shader source (`shadereditorwidget`, `shaderparamparser`);
+- the roto brush: brush strokes, live preview and overlay modes for the object mask (automask).
+
+## Building
+
+Build it as upstream Kdenlive ([build instructions](dev-docs/build.md)), against the MLT fork: branch `upgrade/7.42` of [D-Ogi/mlt](https://github.com/D-Ogi/mlt). That branch is MLT 7.42 with the `placebo` module (libplacebo shaders), the `mapclip` module, the fork's transitions in the `kdenlive` module, `posterize_time`, and build fixes for MSVC.
+
+- The scripting API is built when `KDENLIVE_SCRIPT_API` is on, which is the default. It turns `USE_DBUS` on, also when the build passes `-DUSE_DBUS=OFF` (Craft's Windows blueprint does).
+- With [Craft](https://community.kde.org/Craft) on Windows, point the two blueprints at your checkouts in `etc/BlueprintSettings.ini`, then run `craft mlt` and `craft kdenlive`:
+
+  ```ini
+  [libs/mlt]
+  srcDir = <path to the MLT fork>
+
+  [kde/kdemultimedia/kdenlive]
+  srcDir = <path to this checkout>
+  ```
+
+- To check the API, call it on the session bus: `qdbus org.kde.kdenlive-<pid> /MainWindow org.kde.kdenlive.scripting.scriptGetVersion`.
+
+## Companion repositories
+
+- [kdenlive-api](https://github.com/D-Ogi/kdenlive-api): a Python library over these D-Bus calls, laid out as the DaVinci Resolve scripting API (project manager, media pool, timeline, timeline items).
+- [mcp-kdenlive](https://github.com/D-Ogi/mcp-kdenlive): an MCP server on top of kdenlive-api, with tools for editing, keyframes, rendering and frame previews, and the tests described above.
+
+---
+
 ![](data/pics/kdenlive-logo.png)
 
 # Kdenlive
