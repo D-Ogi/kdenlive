@@ -5,13 +5,17 @@
 #include "bin/projectfolder.h"
 #include "bin/projectitemmodel.h"
 #include "config-kdenlive.h"
+#include "effects/effectlist/view/effectlistwidget.hpp"
+#include "effects/effectsrepository.hpp"
 #include "scriptapi.h"
 #include "scriptapi_helpers.h"
 #include <QColor>
 #include <QCoreApplication>
+#include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QRegularExpression>
+#include <QStandardPaths>
 #include <mlt++/Mlt.h>
 
 QString ScriptApi::scriptImportAepPreset(const QString &aepFilePath, const QString &presetName)
@@ -170,6 +174,22 @@ QString ScriptApi::scriptUndoStatus()
     return QStringLiteral("can_undo=%1;can_redo=%2;undo_text=%3;redo_text=%4;index=%5;count=%6")
         .arg(stack->canUndo() ? QStringLiteral("true") : QStringLiteral("false"), stack->canRedo() ? QStringLiteral("true") : QStringLiteral("false"),
              stack->undoText(), stack->redoText(), QString::number(stack->index()), QString::number(stack->count()));
+}
+
+QString ScriptApi::scriptGetUserEffectsDir()
+{
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/effects");
+    QDir().mkpath(dir);
+    return dir;
+}
+
+QStringList ScriptApi::scriptReloadEffects()
+{
+    const QStringList ids = EffectsRepository::get()->loadAeJsonEffects();
+    if (m_win->m_effectList2) {
+        m_win->m_effectList2->reloadJsonEffects(ids);
+    }
+    return ids;
 }
 
 QVariantMap ScriptApi::scriptGetUndoIndex()

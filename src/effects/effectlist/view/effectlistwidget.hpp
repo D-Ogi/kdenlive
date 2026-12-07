@@ -39,5 +39,6 @@ public:
 
 public Q_SLOTS:
     void reloadCustomEffect(const QString &path) override;
+    void reloadJsonEffects(const QStringList &ids);
     void switchSplitter(bool enable) override;
 };

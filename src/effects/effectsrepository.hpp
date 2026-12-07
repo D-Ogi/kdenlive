@@ -28,6 +28,9 @@ public:
     /** @brief returns true if an effect exists in MLT (bypasses the excludelist/metadata parsing) */
     bool hasInternalEffect(const QString &effectId) const;
     QPair<QString, QString> reloadCustom(const QString &path);
+    /** @brief Load the shader effects described by ae_*.json and gen_*.json in the effect folders
+     *  (and their subfolders). Run at start; run again to pick up new or changed files. Returns the ids loaded. */
+    QStringList loadAeJsonEffects();
     QString getCustomPath(const QString &id);
 
     /** @brief Check custom effects (older custom effects need an update to default and current values
@@ -78,7 +81,6 @@ protected:
 
     /** @brief Load AE-compatible effects from per-effect JSON files (ae_*.json).
      *  Builds QDomDocument in memory and registers via parseInfoFromXml(). */
-    void loadAeJsonEffects();
 
     static std::unique_ptr<EffectsRepository> instance;
 

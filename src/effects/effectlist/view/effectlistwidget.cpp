@@ -123,6 +123,12 @@ void EffectListWidget::reloadCustomEffect(const QString &path)
     m_proxyModel->sort(0, Qt::AscendingOrder);
 }
 
+void EffectListWidget::reloadJsonEffects(const QStringList &ids)
+{
+    static_cast<EffectTreeModel *>(m_model.get())->reloadJsonEffects(ids);
+    m_proxyModel->sort(0, Qt::AscendingOrder);
+}
+
 void EffectListWidget::reloadTemplates()
 {
     static_cast<EffectTreeModel *>(m_model.get())->reloadTemplates();

@@ -60,6 +60,7 @@ std::shared_ptr<EffectTreeModel> EffectTreeModel::construct(const QString &categ
         }
         // We also create "Misc", "Audio" and "Custom" categories
         miscCategory = self->rootItem->appendChild(QList<QVariant>{i18n("Misc"), QStringLiteral("root")});
+        self->m_miscCategory = miscCategory;
         audioCategory = self->rootItem->appendChild(QList<QVariant>{i18n("Audio"), QStringLiteral("root")});
         self->m_customCategory = self->rootItem->appendChild(QList<QVariant>{i18n("Custom"), QStringLiteral("root")});
         self->m_templateCategory = self->rootItem->appendChild(QList<QVariant>{i18n("Templates"), QStringLiteral("root")});
@@ -156,6 +157,30 @@ void EffectTreeModel::reloadEffect(const QString &path)
     QString effectName = EffectsRepository::get()->getName(asset.first);
     QList<QVariant> data{effectName, asset.first, QVariant::fromValue(type), isFav};
     targetCategory->appendChild(data);
+}
+
+void EffectTreeModel::reloadJsonEffects(const QStringList &ids)
+{
+    auto misc = m_miscCategory ? m_miscCategory : rootItem;
+    for (const QString &id : ids) {
+        if (!EffectsRepository::get()->exists(id)) {
+            continue;
+        }
+        std::shared_ptr<TreeItem> target = misc;
+        for (int c = 0; c < rootItem->childCount(); ++c) {
+            auto category = rootItem->child(c);
+            for (int i = 0; i < category->childCount(); ++i) {
+                if (category->child(i)->dataColumn(IdCol).toString() == id) {
+                    target = category;
+                    category->removeChild(category->child(i));
+                    break;
+                }
+            }
+        }
+        const AssetListType::AssetType type = EffectsRepository::get()->getType(id);
+        const bool isFav = KdenliveSettings::favorite_effects().contains(id);
+        target->appendChild(QList<QVariant>{EffectsRepository::get()->getName(id), id, QVariant::fromValue(type), isFav});
+    }
 }
 
 void EffectTreeModel::deleteEffect(const QModelIndex &index)

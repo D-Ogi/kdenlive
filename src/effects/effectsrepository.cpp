@@ -476,12 +476,13 @@ bool EffectsRepository::isTextEffect(const QString &assetId) const
     return false;
 }
 
-void EffectsRepository::loadAeJsonEffects()
+QStringList EffectsRepository::loadAeJsonEffects()
 {
+    QStringList loadedIds;
     const QString mltTag = QStringLiteral("placebo.shader");
     if (!exists(mltTag)) {
         qDebug() << "AE JSON: placebo.shader MLT service not available, skipping ae_*.json loading";
-        return;
+        return loadedIds;
     }
 
     const QStringList dirs = assetDirs();
@@ -498,7 +499,8 @@ void EffectsRepository::loadAeJsonEffects()
 
         for (const QString &searchDir : std::as_const(searchDirs)) {
             QDir sdir(searchDir);
-            const QStringList jsonFiles = sdir.entryList({QStringLiteral("ae_*.json")}, QDir::Files);
+            // ae_*: After Effects ports shipped with the fork; gen_*: shaders converted by mcp-kdenlive (Shadertoy)
+            const QStringList jsonFiles = sdir.entryList({QStringLiteral("ae_*.json"), QStringLiteral("gen_*.json")}, QDir::Files);
             for (const QString &file : jsonFiles) {
                 const QString path = sdir.absoluteFilePath(file);
                 QFile f(path);
@@ -654,12 +656,14 @@ void EffectsRepository::loadAeJsonEffects()
                 }
                 info.type = AssetListType::AssetType::Video;
                 m_assets[effectId] = info;
+                loadedIds << effectId;
                 loaded++;
                 qDebug() << "AE JSON: loaded" << effectId << "from" << path;
             }
         }
     }
     qDebug() << "AE JSON: loaded" << loaded << "effects from JSON files";
+    return loadedIds;
 }
 
 const QStringList EffectsRepository::getAssetListByMltTag(const QString &mltTag) const

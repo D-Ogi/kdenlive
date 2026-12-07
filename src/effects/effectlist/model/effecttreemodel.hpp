@@ -22,6 +22,9 @@ public:
     static std::shared_ptr<EffectTreeModel> construct(const QString &categoryFile, QObject *parent);
     void reloadEffect(const QString &path);
     void reloadTemplates();
+    /** @brief Show effects (re)loaded by EffectsRepository::loadAeJsonEffects: an existing entry is replaced
+     *  in its category, a new one goes to Misc. */
+    void reloadJsonEffects(const QStringList &ids);
     void reloadEffectFromIndex(const QModelIndex &index);
     void reloadAssetMenu(QMenu *effectsMenu, KActionCategory *effectActions) override;
     void setFavorite(const QModelIndex &index, bool favorite, bool isEffect) override;
@@ -33,5 +36,6 @@ public:
 protected:
     std::shared_ptr<TreeItem> m_customCategory;
     std::shared_ptr<TreeItem> m_templateCategory;
+    std::shared_ptr<TreeItem> m_miscCategory;
     QStringList m_masterOnlyEffects;
 };

@@ -235,6 +235,12 @@ public Q_SLOTS:
     /** @brief Undo stack state: {"index", "count", "clean", "group_open"}. Cheap; allowed inside a labelled batch
      *  (there an open group is not counted yet: index is the value before the group). */
     Q_SCRIPTABLE QVariantMap scriptGetUndoIndex();
+    /** @brief The user's effect folder (created if missing): put gen_<name>.json shader effects here, then call
+     *  scriptReloadEffects. Kdenlive also reads it at start, so projects using the effects open later. */
+    Q_SCRIPTABLE QString scriptGetUserEffectsDir();
+    /** @brief Load the ae_*.json / gen_*.json shader effects again and show them in the effect list, without a
+     *  restart. Returns the ids loaded (new and changed ones included). */
+    Q_SCRIPTABLE QStringList scriptReloadEffects();
     Q_SCRIPTABLE QVariantList scriptGetSelection();
     Q_SCRIPTABLE bool scriptSetSelection(const QList<int> &ids);
     Q_SCRIPTABLE bool scriptAddToSelection(int itemId, bool clear);
