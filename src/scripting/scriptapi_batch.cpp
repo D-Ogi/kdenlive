@@ -51,40 +51,48 @@ bool scriptBatchDeniedInGroup(const QByteArray &name)
     return denied.contains(name);
 }
 
-/** Convert one JSON value to the slot parameter type. Empty error = success. */
+QString scriptBatchText(const QJsonValue &v); // below
+
+/** Convert one JSON value to the slot parameter type. Empty error = success.
+ *  Text is accepted where qdbus accepted it (old clients pass ids as "5", numbers as "0.5", flags as "true");
+ *  a value that cannot be converted is an error. */
 QVariant scriptBatchArg(const QJsonValue &v, QMetaType type, QString &error)
 {
+    const QString text = v.isString() ? v.toString().trimmed() : QString();
     switch (type.id()) {
     case QMetaType::Int: {
-        if (!v.isDouble()) {
-            error = QStringLiteral("expected an integer");
-            return {};
-        }
-        const double d = v.toDouble();
-        if (std::trunc(d) != d || d < INT_MIN || d > INT_MAX) {
-            error = QStringLiteral("expected an integer, got %1").arg(d);
+        bool ok = v.isDouble();
+        double d = v.toDouble();
+        if (v.isString()) d = text.toDouble(&ok);
+        if (!ok || std::trunc(d) != d || d < INT_MIN || d > INT_MAX) {
+            error = QStringLiteral("expected an integer, got %1").arg(scriptBatchText(v));
             return {};
         }
         return QVariant(int(d));
     }
-    case QMetaType::Double:
-        if (!v.isDouble()) {
-            error = QStringLiteral("expected a number");
+    case QMetaType::Double: {
+        bool ok = v.isDouble();
+        double d = v.toDouble();
+        if (v.isString()) d = text.toDouble(&ok);
+        if (!ok || !std::isfinite(d)) {
+            error = QStringLiteral("expected a number, got %1").arg(scriptBatchText(v));
             return {};
         }
-        return QVariant(v.toDouble());
+        return QVariant(d);
+    }
     case QMetaType::Bool:
-        if (!v.isBool()) {
-            error = QStringLiteral("expected true or false");
-            return {};
-        }
-        return QVariant(v.toBool());
+        if (v.isBool()) return QVariant(v.toBool());
+        if (v.isDouble() && (v.toDouble() == 0 || v.toDouble() == 1)) return QVariant(v.toDouble() == 1);
+        if (text == QLatin1String("true") || text == QLatin1String("1")) return QVariant(true);
+        if (text == QLatin1String("false") || text == QLatin1String("0")) return QVariant(false);
+        error = QStringLiteral("expected true or false, got %1").arg(scriptBatchText(v));
+        return {};
     case QMetaType::QString:
-        if (!v.isString()) {
-            error = QStringLiteral("expected a string");
-            return {};
-        }
-        return QVariant(v.toString());
+        if (v.isString()) return QVariant(v.toString());
+        if (v.isDouble()) return QVariant(QString::number(v.toDouble(), 'g', 15));
+        if (v.isBool()) return QVariant(v.toBool() ? QStringLiteral("true") : QStringLiteral("false"));
+        error = QStringLiteral("expected a string, got %1").arg(scriptBatchText(v));
+        return {};
     case QMetaType::QStringList: {
         if (!v.isArray()) {
             error = QStringLiteral("expected an array of strings");
