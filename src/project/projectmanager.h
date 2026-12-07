@@ -49,6 +49,7 @@ class /*KDENLIVECORE_EXPORT*/ ProjectManager : public QObject
 public:
     friend class RenderRequest;
     friend class KdenliveTests;
+    friend class ScriptApi; // scripted open/revert without the questions of the window
     /** @brief Sets up actions to interact for project interaction (undo, redo, open, save, ...) and creates an empty project. */
     explicit ProjectManager(QObject *parent = nullptr);
     ~ProjectManager() override;
@@ -210,6 +211,9 @@ public Q_SLOTS:
     void openFile(const QUrl &url);
     /** @brief Same as openFile(), for the scripting API: never quits the application when the user refuses to open a locked project. */
     void openFileFromScript(const QUrl &url);
+    /** @brief True when the last openFileFromScript found an auto-saved file newer than the project and did not
+     *  recover it (a script never gets the recovery question; the autosave stays for a later open from the window). */
+    bool scriptedOpenSkippedAutosave() const { return m_scriptSkippedAutosave; }
 
     /** @brief Start autosave timer */
     void slotStartAutoSave();
@@ -299,6 +303,7 @@ private:
     QString m_lockedProjectPath;
     /** @brief True while openFileFromScript() runs: a refused open must not quit the application. */
     bool m_scriptedOpen{false};
+    bool m_scriptSkippedAutosave{false};
     int m_autoSaveChangeCount{0};
     QUrl m_startUrl;
     QStringList m_loadClipsOnOpen;

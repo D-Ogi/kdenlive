@@ -1892,6 +1892,7 @@ void RenderWidget::setRenderStatus(const QString &dest, int status, const QStrin
     } else if (status == -2) {
         // Rendering crashed
         item->setStatus(FAILEDJOB);
+        item->setData(1, ErrorRole, error);
         if (dest.isEmpty()) {
             m_view.error_log->append(i18n("<strong>Rendering crashed</strong><br />"));
         } else {
@@ -1908,6 +1909,7 @@ void RenderWidget::setRenderStatus(const QString &dest, int status, const QStrin
         item = nullptr;
     }
     if (item) {
+        item->setData(1, EndTimeRole, QDateTime::currentDateTime());
         if (QFile::exists(dest + ".log")) {
             const QString logFile = dest + QStringLiteral(".log");
             item->setData(1, RenderWidget::LogFileRole, logFile);
@@ -1919,6 +1921,182 @@ void RenderWidget::setRenderStatus(const QString &dest, int status, const QStrin
     m_view.clean_up->setEnabled(true);
     slotCheckJob();
     checkRenderStatus(status);
+}
+
+QVariantMap RenderWidget::scriptStartRender(const QString &presetName, const QString &outputPath, int in, int out, bool overwrite, const QStringList &keys,
+                                            const QStringList &values)
+{
+    QVariantMap r;
+    r[QStringLiteral("ok")] = false;
+    auto fail = [&r](const QString &message) {
+        r[QStringLiteral("error")] = message;
+        return r;
+    };
+    if (!pCore->currentDoc()) {
+        return fail(QStringLiteral("no project is open"));
+    }
+    const int duration = pCore->projectDuration();
+    if (duration < 2) {
+        return fail(QStringLiteral("the timeline is empty: add a clip before rendering"));
+    }
+    if (!QFile::exists(KdenliveSettings::meltpath())) {
+        return fail(QStringLiteral("melt not found at %1").arg(KdenliveSettings::meltpath()));
+    }
+    if (!RenderPresetRepository::get()->presetExists(presetName)) {
+        return fail(QStringLiteral("unknown render preset: %1 (see scriptGetRenderPresets)").arg(presetName));
+    }
+    if (!RenderPresetRepository::get()->getPreset(presetName)->error().isEmpty()) {
+        return fail(QStringLiteral("render preset %1 cannot be used: %2").arg(presetName, RenderPresetRepository::get()->getPreset(presetName)->error()));
+    }
+    if (keys.size() != values.size()) {
+        return fail(QStringLiteral("%1 parameter names but %2 values").arg(keys.size()).arg(values.size()));
+    }
+    if (outputPath.isEmpty() || QFileInfo(outputPath).isRelative()) {
+        return fail(QStringLiteral("the output path must be absolute: %1").arg(outputPath));
+    }
+    const QFileInfo info(outputPath);
+    const QString absPath = info.absoluteFilePath();
+    if (info.isDir()) {
+        return fail(QStringLiteral("the output path is a folder: %1").arg(absPath));
+    }
+    if (!info.dir().exists()) {
+        return fail(QStringLiteral("the output folder does not exist: %1").arg(info.dir().absolutePath()));
+    }
+    RenderJobItem *existing = findJobItem(absPath);
+    if (existing && (existing->status() == RUNNINGJOB || existing->status() == STARTINGJOB || existing->status() == WAITINGJOB)) {
+        return fail(QStringLiteral("a render job already writes %1: abort it first").arg(absPath));
+    }
+    if (info.exists() && !overwrite) {
+        return fail(QStringLiteral("the output file exists (pass overwrite=true to replace it): %1").arg(absPath));
+    }
+    const bool bounded = in >= 0 || out >= 0;
+    const int first = in >= 0 ? in : 0;
+    const int end = out >= 0 ? out : duration;
+    if (bounded && (first >= end || end > duration)) {
+        return fail(QStringLiteral("bad range %1..%2: the project has frames 0..%3").arg(first).arg(end).arg(duration));
+    }
+    // Same preset selection as a click in the preset list: m_params gets the preset and the dialog's options
+    focusItem(presetName);
+    if (m_currentProfile != presetName) {
+        return fail(QStringLiteral("could not select render preset %1").arg(presetName));
+    }
+    refreshParams();
+    RenderPresetParams params = m_params;
+    for (int i = 0; i < keys.size(); ++i) {
+        params.insert(keys.at(i), values.at(i));
+    }
+    QStringList warnings;
+    if (m_view.audio_box->isChecked() && pCore->mixer() && pCore->mixer()->isMasterMute()) {
+        warnings << QStringLiteral("master audio is muted: the file has no audio stream");
+    }
+    if (pCore->bin()->usesVariableFpsClip()) {
+        warnings << QStringLiteral("the project uses variable frame rate clips: audio and video can drift");
+    }
+    RenderRequest request;
+    request.setOutputFile(absPath);
+    request.setPresetParams(params);
+    request.setDelayedRendering(false);
+    request.setProxyRendering(false);
+    request.setEmbedSubtitles(false);
+    request.setTwoPass(false);
+    request.setAudioFilePerTrack(false);
+    request.setGuideParams(m_guidesModel, false, -1);
+    request.setOverlayData(QString());
+    request.setAspectRatio(m_view.aspect_ratio_type->currentData().toString());
+    if (bounded) {
+        request.setBounds(first, end - 1);
+    }
+    std::vector<RenderRequest::RenderJob> jobs = request.process();
+    if (!request.errorMessages().isEmpty()) {
+        return fail(request.errorMessages().join(QLatin1Char('\n')));
+    }
+    if (jobs.empty()) {
+        return fail(QStringLiteral("Kdenlive made no render job for this request"));
+    }
+    RenderJobItem *firstItem = nullptr;
+    for (auto &job : jobs) {
+        RenderJobItem *item = createRenderJob(job);
+        if (item == nullptr) {
+            return fail(QStringLiteral("could not queue the job for %1").arg(job.outputPath));
+        }
+        // A script waits for the file: no file browser, no player, no new bin clip after the render
+        item->setData(1, OpenBrowserRole, false);
+        item->setData(1, PlayAfterRole, false);
+        item->setData(1, AddToBinRole, false);
+        if (!firstItem) {
+            firstItem = item;
+        }
+    }
+    m_view.running_jobs->setCurrentItem(firstItem);
+    m_view.tabWidget->setCurrentIndex(Tabs::JobsTab);
+    checkRenderStatus(-1);
+    r[QStringLiteral("ok")] = true;
+    r[QStringLiteral("output")] = absPath;
+    r[QStringLiteral("warning")] = warnings.join(QStringLiteral("; "));
+    return r;
+}
+
+QVariantList RenderWidget::scriptRenderJobs() const
+{
+    QVariantList list;
+    for (int i = 0; i < m_view.running_jobs->topLevelItemCount(); ++i) {
+        auto *item = static_cast<RenderJobItem *>(m_view.running_jobs->topLevelItem(i));
+        if (!item) {
+            continue;
+        }
+        QString state;
+        switch (item->status()) {
+        case WAITINGJOB:
+            state = QStringLiteral("waiting");
+            break;
+        case STARTINGJOB:
+        case RUNNINGJOB:
+            state = QStringLiteral("running");
+            break;
+        case FINISHEDJOB:
+            state = QStringLiteral("finished");
+            break;
+        case FAILEDJOB:
+            state = QStringLiteral("error");
+            break;
+        default:
+            state = QStringLiteral("aborted");
+            break;
+        }
+        const QDateTime started = item->data(1, StartTimeRole).toDateTime();
+        const QDateTime finished = item->data(1, EndTimeRole).toDateTime();
+        QVariantMap job;
+        job[QStringLiteral("path")] = item->text(1);
+        job[QStringLiteral("state")] = state;
+        job[QStringLiteral("progress")] = item->status() == WAITINGJOB ? 0 : item->data(1, ProgressRole).toInt();
+        job[QStringLiteral("error")] = item->data(1, ErrorRole).toString();
+        job[QStringLiteral("message")] = item->data(1, Qt::UserRole).toString();
+        job[QStringLiteral("started")] = started.isValid() ? started.toString(Qt::ISODate) : QString();
+        job[QStringLiteral("finished")] = finished.isValid() ? finished.toString(Qt::ISODate) : QString();
+        job[QStringLiteral("seconds")] = started.isValid() ? double(started.msecsTo(finished.isValid() ? finished : QDateTime::currentDateTime())) / 1000. : 0.;
+        list << job;
+    }
+    return list;
+}
+
+QString RenderWidget::scriptAbortJob(const QString &outputPath)
+{
+    RenderJobItem *item = outputPath.isEmpty() ? nullptr : findJobItem(QFileInfo(outputPath).absoluteFilePath());
+    if (!item) {
+        return QStringLiteral("no render job writes %1").arg(outputPath);
+    }
+    if (item->status() == RUNNINGJOB || item->status() == STARTINGJOB) {
+        // as slotAbortCurrentJob after its confirmation window
+        Q_EMIT abortProcess(item->data(1, Qt::DisplayRole).toString());
+        return QString();
+    }
+    if (item->status() == WAITINGJOB) {
+        delete item;
+        slotCheckJob();
+        checkRenderStatus(-3);
+        return QString();
+    }
+    return QStringLiteral("the job for %1 is not running or waiting").arg(outputPath);
 }
 
 RenderJobItem *RenderWidget::startingJob()

@@ -472,6 +472,8 @@ private Q_SLOTS:
     void slotShowTimelineTags();
     void slotMouseZoomOnPlayhead();
     void slotRenderProject();
+    /** @brief Create the render dialog (hidden) if it does not exist yet, so its job queue can be used. */
+    void ensureRenderWidget();
     void slotStopRenderProject();
     void slotFullScreen();
     /** @brief Process a few last things as soon as ui is built */

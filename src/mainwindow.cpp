@@ -1310,10 +1310,9 @@ void MainWindow::updateProjectPath(const QString &path)
     }
 }
 
-void MainWindow::slotRenderProject()
+void MainWindow::ensureRenderWidget()
 {
     KdenliveDoc *project = pCore->currentDoc();
-
     if (!m_renderWidget && project) {
         m_renderWidget = new RenderWidget(project->useProxy(), this);
         connect(m_renderWidget, &RenderWidget::shutdown, this, &MainWindow::slotShutdown);
@@ -1327,7 +1326,11 @@ void MainWindow::slotRenderProject()
         m_renderWidget->updateDocumentPath();
         m_renderWidget->setRenderProfile(project->getRenderProperties());
     }
+}
 
+void MainWindow::slotRenderProject()
+{
+    ensureRenderWidget();
     slotCheckRenderStatus();
     if (m_renderWidget) {
         m_renderWidget->showNormal();

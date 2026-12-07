@@ -793,6 +793,13 @@ bool ProjectManager::checkForBackupFile(const QUrl &url, bool newFile)
             }
         }
     }
+    if (orphanedFile && m_scriptedOpen) {
+        // No question for a script: open the saved file; the autosave stays on disk (deleting the object
+        // does not delete the file), so the user can still recover it from the window.
+        m_scriptSkippedAutosave = true;
+        delete orphanedFile;
+        return false;
+    }
     if (orphanedFile) {
         Q_EMIT pCore->GUISetupDone();
         if (KMessageBox::questionTwoActions(nullptr, i18n("Auto-saved file exists. Do you want to recover now?"), i18n("File Recovery"),
@@ -815,6 +822,7 @@ bool ProjectManager::isSupportedArchive(const QUrl &url)
 void ProjectManager::openFileFromScript(const QUrl &url)
 {
     m_scriptedOpen = true;
+    m_scriptSkippedAutosave = false;
     openFile(url);
     m_scriptedOpen = false;
 }

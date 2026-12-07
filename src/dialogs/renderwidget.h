@@ -85,7 +85,9 @@ public:
         LogFileRole,
         PlaylistFileRole,
         PlaylistDisplayRole,
-        TwoPassRole
+        TwoPassRole,
+        ErrorRole,
+        EndTimeRole
     };
 
     explicit RenderWidget(bool enableProxy, QWidget *parent = nullptr);
@@ -103,6 +105,20 @@ public:
     int runningJobsCount() const;
     QString getFreeScriptName(const QUrl &projectName = QUrl(), const QString &prefix = QString());
     bool startWaitingRenderJobs();
+    /** @brief Scripting: put a render job in this widget's queue (the jobs tab), as the Render button does,
+     *  but never open a window: every check that would ask returns an error instead.
+     *  @param in first frame, @param out first frame NOT rendered (as the zone); -1 = project start / end.
+     *  @param overwrite replace an existing output file; without it an existing file is an error.
+     *  @param keys, values override preset parameters (e.g. "crf", "18").
+     *  Changes neither the project nor its undo stack (the render settings are not saved in the project).
+     *  @return {ok, error, output, warning} */
+    QVariantMap scriptStartRender(const QString &presetName, const QString &outputPath, int in, int out, bool overwrite, const QStringList &keys,
+                                  const QStringList &values);
+    /** @brief Scripting: the jobs of the jobs tab: {path, state (waiting/running/finished/error/aborted), progress (%),
+     *  error, message, started, finished (ISO time), seconds} */
+    QVariantList scriptRenderJobs() const;
+    /** @brief Scripting: abort a running job or remove a waiting one, without the confirmation window. Empty = done, else the reason. */
+    QString scriptAbortJob(const QString &outputPath);
     /** @brief Show / hide proxy settings. */
     void updateProxyConfig(bool enable);
 

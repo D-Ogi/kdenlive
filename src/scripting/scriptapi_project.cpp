@@ -5,8 +5,11 @@
 #include "bin/projectfolder.h"
 #include "bin/projectitemmodel.h"
 #include "config-kdenlive.h"
+#include "dialogs/renderwidget.h"
 #include "effects/effectlist/view/effectlistwidget.hpp"
 #include "effects/effectsrepository.hpp"
+#include "renderpresets/renderpresetmodel.hpp"
+#include "renderpresets/renderpresetrepository.hpp"
 #include "scriptapi.h"
 #include "scriptapi_helpers.h"
 #include <QColor>
@@ -60,33 +63,44 @@ void ScriptApi::scriptRender(const QString &url)
 bool ScriptApi::scriptRenderWithParams(const QString &outputFile, const QString &presetName, int inFrame, int outFrame, const QStringList &paramKeys,
                                        const QStringList &paramValues)
 {
-    Q_UNUSED(outputFile)
-    Q_UNUSED(presetName)
-    Q_UNUSED(inFrame)
-    Q_UNUSED(outFrame)
-    Q_UNUSED(paramKeys)
-    Q_UNUSED(paramValues)
-    // TODO: implement when RenderPresetRepository API is public
-    return false;
+    // Older call: no overwrite of an existing file
+    return scriptStartRender(presetName, outputFile, inFrame, outFrame, false, paramKeys, paramValues).value(QStringLiteral("ok")).toBool();
 }
 
-QStringList ScriptApi::scriptGetRenderPresets()
+QVariantMap ScriptApi::scriptStartRender(const QString &presetName, const QString &outputFile, int inFrame, int outFrame, bool overwrite,
+                                         const QStringList &paramKeys, const QStringList &paramValues)
 {
-    // TODO: implement when RenderPresetRepository API is public
-    return {};
+    m_win->ensureRenderWidget();
+    if (!m_win->m_renderWidget) {
+        return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("no project is open")}};
+    }
+    return m_win->m_renderWidget->scriptStartRender(presetName, outputFile, inFrame, outFrame, overwrite, paramKeys, paramValues);
+}
+
+QVariantList ScriptApi::scriptGetRenderPresets()
+{
+    QVariantList list;
+    auto &repo = RenderPresetRepository::get();
+    for (const QString &name : repo->getAllPresets()) {
+        std::unique_ptr<RenderPresetModel> &preset = repo->getPreset(name);
+        list << QVariantMap{{QStringLiteral("name"), name},
+                            {QStringLiteral("group"), preset->groupId()},
+                            {QStringLiteral("extension"), preset->extension()},
+                            {QStringLiteral("editable"), preset->editable()},
+                            {QStringLiteral("error"), preset->error()}};
+    }
+    return list;
 }
 
 QVariantList ScriptApi::scriptGetRenderJobs()
 {
-    // TODO: implement when render job list API is public
-    return {};
+    return m_win->m_renderWidget ? m_win->m_renderWidget->scriptRenderJobs() : QVariantList();
 }
 
-bool ScriptApi::scriptAbortRenderJob(const QString &outputPath)
+QVariantMap ScriptApi::scriptAbortRenderJob(const QString &outputPath)
 {
-    if (outputPath.isEmpty()) return false;
-    Q_EMIT m_win->abortRenderJob(outputPath);
-    return true;
+    const QString error = m_win->m_renderWidget ? m_win->m_renderWidget->scriptAbortJob(outputPath) : QStringLiteral("no render job writes %1").arg(outputPath);
+    return {{QStringLiteral("ok"), error.isEmpty()}, {QStringLiteral("error"), error}};
 }
 
 QString ScriptApi::scriptNewProject(const QString &name)
@@ -105,6 +119,86 @@ bool ScriptApi::scriptOpenProject(const QString &filePath)
     if (filePath.isEmpty()) return false;
     pCore->projectManager()->openFileFromScript(QUrl::fromLocalFile(filePath));
     return pCore->currentDoc() != nullptr;
+}
+
+namespace {
+// The question "save your changes?" of ProjectManager::closeCurrentDocument, answered for a script: refuse, or
+// with discard drop the changes (the document is no longer modified, so nothing asks).
+QString scriptCloseCheck(bool discard)
+{
+    if (pCore->window() && pCore->window()->hasRunningTask()) {
+        return QStringLiteral("refused: a task is running (e.g. a mask)");
+    }
+    KdenliveDoc *doc = pCore->currentDoc();
+    if (doc && doc->isModified()) {
+        if (!discard) {
+            return QStringLiteral("refused: unsaved changes");
+        }
+        doc->setModified(false);
+    }
+    return QString();
+}
+} // namespace
+
+QVariantMap ScriptApi::scriptNewProjectEx(bool discard)
+{
+    const QString refusal = scriptCloseCheck(discard);
+    if (!refusal.isEmpty()) {
+        return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), refusal}};
+    }
+    KdenliveDoc *before = pCore->currentDoc();
+    pCore->projectManager()->newFile(false);
+    KdenliveDoc *doc = pCore->currentDoc();
+    if (!doc || doc == before) {
+        return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("Kdenlive did not create a new project")}};
+    }
+    return {{QStringLiteral("ok"), true}, {QStringLiteral("error"), QString()}, {QStringLiteral("name"), doc->url().fileName()}};
+}
+
+QVariantMap ScriptApi::scriptOpenProjectEx(const QString &filePath, bool discard)
+{
+    auto fail = [](const QString &message) { return QVariantMap{{QStringLiteral("ok"), false}, {QStringLiteral("error"), message}}; };
+    const QFileInfo info(filePath);
+    if (filePath.isEmpty() || !info.isFile()) {
+        return fail(QStringLiteral("file does not exist: %1").arg(filePath));
+    }
+    const QUrl url = QUrl::fromLocalFile(info.absoluteFilePath());
+    if (info.suffix().compare(QLatin1String("kdenlive"), Qt::CaseInsensitive) != 0) {
+        return fail(QStringLiteral("only .kdenlive files open from a script (extract an archive first): %1").arg(filePath));
+    }
+    KdenliveDoc *current = pCore->currentDoc();
+    if (current && current->url() == url) {
+        if (current->isModified() && !discard) {
+            return fail(QStringLiteral("refused: unsaved changes"));
+        }
+        if (!current->isModified()) {
+            return {{QStringLiteral("ok"), true}, {QStringLiteral("error"), QString()}, {QStringLiteral("path"), info.absoluteFilePath()}};
+        }
+        // discard on the open file: Kdenlive's own "Revert" (close without saving, open from disk, keep the lock);
+        // not modified any more, so Revert does not ask
+        current->setModified(false);
+        pCore->projectManager()->slotRevert();
+        KdenliveDoc *doc = pCore->currentDoc();
+        if (!doc || doc->url() != url) {
+            return fail(QStringLiteral("Kdenlive did not reopen %1").arg(filePath));
+        }
+        return {{QStringLiteral("ok"), true}, {QStringLiteral("error"), QString()}, {QStringLiteral("path"), info.absoluteFilePath()}};
+    }
+    const QString refusal = scriptCloseCheck(discard);
+    if (!refusal.isEmpty()) {
+        return fail(refusal);
+    }
+    pCore->projectManager()->openFileFromScript(url);
+    KdenliveDoc *doc = pCore->currentDoc();
+    if (!doc || doc->url() != url) {
+        return fail(QStringLiteral("Kdenlive did not open %1").arg(filePath));
+    }
+    QVariantMap r{{QStringLiteral("ok"), true}, {QStringLiteral("error"), QString()}, {QStringLiteral("path"), info.absoluteFilePath()}};
+    if (pCore->projectManager()->scriptedOpenSkippedAutosave()) {
+        r[QStringLiteral("warning")] =
+            QStringLiteral("an auto-saved version newer than the file exists and was not recovered; open the project from the window to recover it");
+    }
+    return r;
 }
 
 bool ScriptApi::scriptSaveProject()
@@ -200,6 +294,7 @@ QVariantMap ScriptApi::scriptGetUndoIndex()
     v[QStringLiteral("count")] = stack ? stack->count() : 0;
     v[QStringLiteral("clean")] = stack ? stack->isClean() : true;
     v[QStringLiteral("group_open")] = m_undoGroupDepth > 0;
+    v[QStringLiteral("modified")] = pCore->currentDoc() ? pCore->currentDoc()->isModified() : false; // unsaved changes (title bar *)
     return v;
 }
 
@@ -809,6 +904,7 @@ QVariantMap ScriptApi::scriptGetVersion()
     v[QStringLiteral("kdenlive")] = QStringLiteral(KDENLIVE_VERSION);
     v[QStringLiteral("mlt")] = QString::fromLatin1(mlt_version_get_string());
     v[QStringLiteral("qt")] = QString::fromLatin1(qVersion());
-    v[QStringLiteral("scripting")] = 4; // 2: scriptBatch, scriptCreateColorClip, scriptGetVersion; 3: $ref and expect in scriptBatch; 4: scriptGetUndoIndex
+    v[QStringLiteral("scripting")] = 5; // 2: scriptBatch, scriptCreateColorClip, scriptGetVersion; 3: $ref and expect in scriptBatch; 4: scriptGetUndoIndex;
+                                        // 5: render queue (scriptStartRender, jobs, abort, presets as maps), scriptReloadEffects
     return v;
 }

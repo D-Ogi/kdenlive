@@ -31,6 +31,12 @@ public:
 public Q_SLOTS:
     Q_SCRIPTABLE QString scriptNewProject(const QString &name);
     Q_SCRIPTABLE bool scriptOpenProject(const QString &filePath);
+    /** @brief New project without any window. With unsaved changes: refused ("refused: unsaved changes") unless
+     *  discard, which drops the changes without asking. Returns {ok, error, name}. */
+    Q_SCRIPTABLE QVariantMap scriptNewProjectEx(bool discard);
+    /** @brief Open a .kdenlive file without the save question: as scriptNewProjectEx for unsaved changes; a missing
+     *  file or an archive is an error, not a window. Returns {ok, error, path}. */
+    Q_SCRIPTABLE QVariantMap scriptOpenProjectEx(const QString &filePath, bool discard);
     Q_SCRIPTABLE bool scriptSaveProject();
     Q_SCRIPTABLE bool scriptSaveProjectAs(const QString &filePath);
     Q_SCRIPTABLE QString scriptGetProjectName();
@@ -173,9 +179,17 @@ public Q_SLOTS:
     Q_SCRIPTABLE bool scriptDeleteClipMarkersByCategory(const QString &binId, int category);
     Q_SCRIPTABLE bool scriptRenderWithParams(const QString &outputFile, const QString &presetName, int inFrame, int outFrame, const QStringList &paramKeys,
                                              const QStringList &paramValues);
-    Q_SCRIPTABLE QStringList scriptGetRenderPresets();
+    /** @brief Render presets: [{name, group, extension, editable, error}] */
+    Q_SCRIPTABLE QVariantList scriptGetRenderPresets();
+    /** @brief Put a render in Kdenlive's own job queue (Render dialog, jobs tab), without any window.
+     *  in / out: first frame and first frame NOT rendered, -1 = project start / end. An existing output file is refused
+     *  unless overwrite. Returns {ok, error, output, warning}. No undo step, the project stays unmodified. */
+    Q_SCRIPTABLE QVariantMap scriptStartRender(const QString &presetName, const QString &outputFile, int inFrame, int outFrame, bool overwrite,
+                                               const QStringList &paramKeys, const QStringList &paramValues);
+    /** @brief Jobs of the render queue: [{path, state, progress, error, message, started, finished, seconds}] */
     Q_SCRIPTABLE QVariantList scriptGetRenderJobs();
-    Q_SCRIPTABLE bool scriptAbortRenderJob(const QString &outputPath);
+    /** @brief Abort a running job or remove a waiting one, no confirmation window: {ok, error} */
+    Q_SCRIPTABLE QVariantMap scriptAbortRenderJob(const QString &outputPath);
     Q_SCRIPTABLE bool scriptSetProjectProfile(int width, int height, int fpsNum, int fpsDen);
     Q_SCRIPTABLE int scriptCopyClips();
     Q_SCRIPTABLE bool scriptCutClips();
