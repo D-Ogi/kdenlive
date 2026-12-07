@@ -3147,6 +3147,12 @@ void Monitor::requestSeekIfVisible(int pos)
 
 void Monitor::updateTimelineProducer()
 {
+    // refreshMonitorTimer (250 ms) can fire while one project is closed and the next not yet open, when events
+    // run in between (e.g. the "Opening file" status message): there is no document then
+    if (!pCore->currentDoc() || pCore->currentDoc()->closing || !pCore->window() || !pCore->window()->getCurrentTimeline() ||
+        !pCore->window()->getCurrentTimeline()->model()) {
+        return;
+    }
     const QUuid sequenceUuid = pCore->currentTimelineId();
     int position = pCore->currentDoc()->getSequenceProperty(sequenceUuid, QStringLiteral("position"), QString::number(0)).toInt();
     QMetaObject::invokeMethod(this, "setProducer", Q_ARG(QUuid, sequenceUuid),

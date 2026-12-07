@@ -2414,6 +2414,11 @@ std::pair<QString, int> Core::getSelectedClipAndOffset()
 
 int Core::currentTimelineOffset()
 {
+    // The render dialog asks for it from timers (ProjectItemModel::slotUpdateInvalidCount ->
+    // RenderWidget::updateRenderInfoMessage), which can fire between closing one project and opening the next
+    if (!currentDoc() || currentDoc()->closing) {
+        return 0;
+    }
     return currentDoc()->getSequenceProperty(currentDoc()->activeUuid, QStringLiteral("kdenlive:sequenceproperties.timecodeOffset")).toInt();
 }
 
