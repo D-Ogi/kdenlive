@@ -19,6 +19,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "timeline2/model/clipmodel.hpp"
 #include "timeline2/model/groupsmodel.hpp"
 #include "timeline2/view/timelinecontroller.h"
+#include "utils/remaplink.h"
 #include "widgets/timecodedisplay.h"
 
 #include <QFontDatabase>
@@ -1904,6 +1905,7 @@ void TimeRemap::selectedClip(int cid, const QUuid uuid)
                 }
                 QString mapData(fromLink->get("time_map"));
                 m_remapLink.reset(fromChain.link(i));
+                ensureRemapLinkProfile(*m_remapLink);
                 m_view->m_remapProps.inherit(*m_remapLink.get());
                 // This is a fake query to force the animation to be parsed
                 (void)m_view->m_remapProps.anim_get_double("time_map", 0, m_lastLength + prod->get_in());
@@ -1931,6 +1933,7 @@ void TimeRemap::selectedClip(int cid, const QUuid uuid)
                 if (fromLink2 && fromLink2->is_valid() && fromLink2->get("mlt_service")) {
                     if (fromLink2->get("mlt_service") == QLatin1String("timeremap")) {
                         m_splitRemap.reset(fromChain2.link(j));
+                        ensureRemapLinkProfile(*m_splitRemap);
                         break;
                     }
                 }
@@ -2051,6 +2054,7 @@ void TimeRemap::setClip(std::shared_ptr<ProjectClip> clip, int in, int out)
                                     fromLink->set("time_map", fromLink->get("map"));
                                 }
                                 m_remapLink.reset(fromChain.link(j));
+                                ensureRemapLinkProfile(*m_remapLink);
                                 m_view->m_remapProps.inherit(*m_remapLink.get());
                                 // This is a fake query to force the animation to be parsed
                                 (void)m_view->m_remapProps.anim_get_double("time_map", 0);
@@ -2084,6 +2088,7 @@ void TimeRemap::setClip(std::shared_ptr<ProjectClip> clip, int in, int out)
                                             fromLink->set("time_map", fromLink->get("map"));
                                         }
                                         m_remapLink.reset(fromChain.link(j));
+                                        ensureRemapLinkProfile(*m_remapLink);
                                         m_view->m_remapProps.inherit(*m_remapLink.get());
                                         (void)m_view->m_remapProps.anim_get_double("time_map", 0);
                                         QString mapData(fromLink->get("time_map"));

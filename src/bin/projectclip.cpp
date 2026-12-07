@@ -30,6 +30,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "projectitemmodel.h"
 #include "projectsubclip.h"
 #include "timeline2/model/timelineitemmodel.hpp"
+#include "utils/remaplink.h"
 #include "utils/thumbnailcache.hpp"
 #include "utils/timecode.h"
 #include "xml/xml.hpp"
@@ -1127,6 +1128,7 @@ std::shared_ptr<Mlt::Producer> ProjectClip::getTimelineProducer(int trackId, int
         if (timeremapInfo.enableRemap) {
             Mlt::Chain *chain = new Mlt::Chain(pCore->getProjectProfile(), resource.toUtf8().constData());
             Mlt::Link link("timeremap");
+            ensureRemapLinkProfile(link);
             if (!timeremapInfo.timeMapData.isEmpty()) {
                 link.set("time_map", timeremapInfo.timeMapData.toUtf8().constData());
             }

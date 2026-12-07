@@ -9,6 +9,7 @@
 #include "core.h"
 #include "effects/effectstack/model/effectitemmodel.hpp"
 #include "effects/effectstack/model/effectstackmodel.hpp"
+#include "utils/remaplink.h"
 #ifdef CRASH_AUTO_TEST
 #include "logger.hpp"
 #else
@@ -507,6 +508,7 @@ void ClipModel::requestRemapResize(int inPoint, int outPoint, int oldIn, int old
             if (fromLink->get("mlt_service") == QLatin1String("timeremap")) {
                 // Found a timeremap effect, read params
                 std::shared_ptr<Mlt::Link> link = std::make_shared<Mlt::Link>(fromChain.link(ix)->get_link());
+                ensureRemapLinkProfile(*link);
                 if (!link->property_exists("time_map")) {
                     link->set("time_map", fromLink->get("map"));
                 }
@@ -667,6 +669,7 @@ int ClipModel::getRemapInputDuration() const
             if (fromLink->get("mlt_service") == QLatin1String("timeremap")) {
                 // Found a timeremap effect, read params
                 std::shared_ptr<Mlt::Link> link = std::make_shared<Mlt::Link>(fromChain.link(i)->get_link());
+                ensureRemapLinkProfile(*link);
                 if (!link->property_exists("time_map")) {
                     link->set("time_map", fromLink->get("map"));
                 }
@@ -700,6 +703,7 @@ void ClipModel::setRemapValue(const QString &name, const QString &value)
             if (fromLink->get("mlt_service") == QLatin1String("timeremap")) {
                 // Found a timeremap effect, read params
                 std::shared_ptr<Mlt::Link> link = std::make_shared<Mlt::Link>(fromChain.link(i)->get_link());
+                ensureRemapLinkProfile(*link);
                 link->set(name.toUtf8().constData(), value.toUtf8().constData());
                 return;
             }
@@ -721,6 +725,7 @@ QMap<QString, QString> ClipModel::getRemapValues() const
             if (fromLink->get("mlt_service") == QLatin1String("timeremap")) {
                 // Found a timeremap effect, read params
                 std::shared_ptr<Mlt::Link> link = std::make_shared<Mlt::Link>(fromChain.link(i)->get_link());
+                ensureRemapLinkProfile(*link);
                 // Ensure animation uses time not frames
                 if (!link->property_exists("time_map")) {
                     link->set("time_map", link->get("map"));
