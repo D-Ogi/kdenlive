@@ -121,34 +121,94 @@ inline void scriptResyncKeyframes(const std::shared_ptr<AssetParameterModel> &as
     }
 }
 
+/** @brief The names of the animated parameters of an effect (those of its keyframe list). */
+inline QStringList scriptAnimatedNames(const std::shared_ptr<AssetParameterModel> &asset)
+{
+    QStringList names;
+    if (auto list = asset->getKeyframeModel()) {
+        for (const auto &param : list->getAllParameters()) {
+            names << asset->data(param.first, AssetParameterModel::NameRole).toString();
+        }
+    }
+    return names;
+}
+
+/** @brief Keyframes at the same positions in every animated parameter of the effect, as one undo entry, before a call
+ *  that changes keyframes through the keyframe list. An effect keyed one parameter at a time (older builds of this
+ *  API wrote set_clip_transform into rect alone) has gaps, and the list throws on a parameter without the keyframe. */
+inline void scriptAlignKeysUndoable(const std::shared_ptr<KeyframeModelList> &list)
+{
+    if (!list) return;
+    Fun undo = []() { return true; };
+    Fun redo = []() { return true; };
+    if (list->alignKeyframes(undo, redo)) {
+        pCore->pushUndo(undo, redo, i18n("Align keyframes"));
+    }
+}
+
+/** @brief Change parameters the way the UI does: one entry on the undo stack, model and panel notified.
+ *  Extra pairs (name, new value) are changed in the same step (used for "disable"). When an animated parameter is
+ *  written, every animated parameter of the effect gets keyframes at the positions any of them has (Kdenlive keeps
+ *  them equal; a trim takes the positions of one parameter for all), and undo gives all of them back. */
 inline bool scriptSetParamUndoable(const std::shared_ptr<AssetParameterModel> &asset, const QString &name, const QString &rawValue, const QString &label,
-                                   const QStringList &extraNames = {}, const QStringList &extraOld = {}, const QStringList &extraNew = {})
+                                   const QStringList &extraNames = {}, const QStringList &extraNew = {})
 {
     // Works for visible rows and for derived/hidden params (e.g. shader_param.color_r)
-    const QString value = scriptKeyedValue(asset, name, rawValue);
-    const QString old = asset->getParam(name);
-    if (old == value && extraNames.isEmpty()) {
+    QStringList names{name};
+    QStringList values{scriptKeyedValue(asset, name, rawValue)};
+    names += extraNames;
+    values += extraNew;
+    bool keyed = false;
+    for (const QString &n : std::as_const(names)) {
+        keyed = keyed || scriptKeyModel(asset, n) != nullptr;
+    }
+    QStringList touched = names;
+    if (keyed) {
+        const QStringList animated = scriptAnimatedNames(asset);
+        for (const QString &n : animated) {
+            if (!touched.contains(n)) touched << n;
+        }
+    }
+    QStringList before;
+    for (const QString &n : std::as_const(touched)) {
+        before << asset->getParam(n);
+    }
+    auto apply = [asset, touched](const QStringList &vals) {
+        for (int i = 0; i < touched.size(); ++i) {
+            asset->setParameter(touched.at(i), vals.at(i), true);
+            scriptResyncKeyframes(asset, touched.at(i));
+        }
+        return true;
+    };
+    QStringList written = before;
+    for (int i = 0; i < names.size(); ++i) {
+        written[i] = values.at(i);
+    }
+    apply(written);
+    if (keyed) {
+        // Without undo entries: the values before and after carry the changes. The other parameters first lose the
+        // keys that only repeat their value (added earlier to match the positions of the animation now replaced)
+        Fun noUndo = []() { return true; };
+        Fun noRedo = []() { return true; };
+        if (auto list = asset->getKeyframeModel()) {
+            QList<int> writtenRows;
+            for (const QString &n : std::as_const(names)) {
+                if (scriptKeyModel(asset, n)) writtenRows << asset->getParamIndexFromName(n).row();
+            }
+            list->dropRepeatedKeyframes(writtenRows, noUndo, noRedo);
+            list->alignKeyframes(noUndo, noRedo);
+        }
+    }
+    QStringList after;
+    for (const QString &n : std::as_const(touched)) {
+        after << asset->getParam(n);
+    }
+    if (after == before) {
         return true;
     }
-    Fun undo = [asset, name, old, extraNames, extraOld]() {
-        asset->setParameter(name, old, true);
-        scriptResyncKeyframes(asset, name);
-        for (int i = 0; i < extraNames.size(); ++i) {
-            asset->setParameter(extraNames.at(i), extraOld.at(i), true);
-            scriptResyncKeyframes(asset, extraNames.at(i));
-        }
-        return true;
-    };
-    Fun redo = [asset, name, value, extraNames, extraNew]() {
-        asset->setParameter(name, value, true);
-        scriptResyncKeyframes(asset, name);
-        for (int i = 0; i < extraNames.size(); ++i) {
-            asset->setParameter(extraNames.at(i), extraNew.at(i), true);
-            scriptResyncKeyframes(asset, extraNames.at(i));
-        }
-        return true;
-    };
-    redo();
+    apply(after); // the cached values of the aligned parameters follow MLT's
+    Fun undo = [apply, before]() { return apply(before); };
+    Fun redo = [apply, after]() { return apply(after); };
     pCore->pushUndo(undo, redo, label);
     return true;
 }

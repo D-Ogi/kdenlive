@@ -885,6 +885,9 @@ void KeyframeModelList::moveKeyframes(int oldIn, int in, Fun &undo, Fun &redo)
 
 void KeyframeModelList::resizeKeyframes(int oldIn, int oldOut, int in, int out, int offset, bool adjustFromEnd, Fun &undo, Fun &redo)
 {
+    // The positions of the first parameter are used for all of them below. A parameter without a keyframe at such a
+    // position made KeyframeModel::moveKeyframe throw (std::map::at): a trim from the timeline ended the program.
+    alignKeyframes(undo, redo);
     bool ok = false, ok2 = false;
     QList<GenTime> positions;
     if (!adjustFromEnd) {
@@ -1028,6 +1031,94 @@ void KeyframeModelList::checkConsistency()
             }
         }
     }
+}
+
+bool KeyframeModelList::alignKeyframes(Fun &undo, Fun &redo)
+{
+    if (m_parameters.size() < 2) {
+        return false;
+    }
+    // Every position with a keyframe in any parameter, with the type of the first keyframe found there
+    std::map<GenTime, KeyframeType::KeyframeEnum> positions;
+    for (const auto &param : m_parameters) {
+        const QList<GenTime> list = param.second->getKeyframePos();
+        for (const GenTime &pos : list) {
+            if (positions.count(pos) == 0) {
+                bool ok = false;
+                positions[pos] = param.second->getKeyframe(pos, &ok).second;
+            }
+        }
+    }
+    bool added = false;
+    for (const auto &param : m_parameters) {
+        for (const auto &[pos, type] : positions) {
+            if (param.second->hasKeyframe(pos)) {
+                continue;
+            }
+            const QVariant value = param.second->getInterpolatedValue(pos);
+            if (param.second->addKeyframe(pos, type, value, true, undo, redo)) {
+                added = true;
+            }
+        }
+    }
+    return added;
+}
+
+bool KeyframeModelList::dropRepeatedKeyframes(const QList<int> &writtenRows, Fun &undo, Fun &redo)
+{
+    QList<GenTime> keep;
+    for (const auto &param : m_parameters) {
+        if (writtenRows.contains(param.first.row())) {
+            keep << param.second->getKeyframePos();
+        }
+    }
+    bool removed = false;
+    for (const auto &param : m_parameters) {
+        if (writtenRows.contains(param.first.row())) {
+            continue;
+        }
+        QList<GenTime> list = param.second->getKeyframePos();
+        std::sort(list.begin(), list.end());
+        for (int i = 1; i < list.size(); ++i) {
+            const GenTime pos = list.at(i);
+            if (keep.contains(pos)) {
+                continue;
+            }
+            const QVariant value = param.second->getInterpolatedValue(pos);
+            const bool sameBefore = param.second->getInterpolatedValue(list.at(i - 1)) == value;
+            const bool sameAfter = i + 1 == list.size() || param.second->getInterpolatedValue(list.at(i + 1)) == value;
+            if (sameBefore && sameAfter && param.second->removeKeyframe(pos, undo, redo, true, false, true)) {
+                list.removeAt(i);
+                --i;
+                removed = true;
+            }
+        }
+    }
+    return removed;
+}
+
+bool KeyframeModelList::setParameterKeyframe(GenTime pos, const QModelIndex &index, const QVariant &value, KeyframeType::KeyframeEnum type, Fun &undo,
+                                             Fun &redo)
+{
+    std::shared_ptr<KeyframeModel> target;
+    for (const auto &param : m_parameters) {
+        if (param.first.row() == index.row()) {
+            target = param.second;
+            break;
+        }
+    }
+    if (!target) {
+        return false;
+    }
+    alignKeyframes(undo, redo);
+    if (!target->hasKeyframe(pos)) {
+        for (const auto &param : m_parameters) {
+            if (!param.second->addKeyframe(pos, type, param.second->getInterpolatedValue(pos), true, undo, redo)) {
+                return false;
+            }
+        }
+    }
+    return target->updateKeyframe(pos, value, true, undo, redo);
 }
 
 GenTime KeyframeModelList::getPosAtIndex(int ix)

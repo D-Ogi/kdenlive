@@ -7887,18 +7887,18 @@ MixAlignment TimelineModel::getMixAlign(int cid) const
     return MixAlignment::AlignNone;
 }
 
-void TimelineModel::requestResizeMix(int cid, int duration, MixAlignment align, int leftFrames)
+bool TimelineModel::requestResizeMix(int cid, int duration, MixAlignment align, int leftFrames, bool exact)
 {
     QWriteLocker locker(&m_lock);
     Q_ASSERT(isClip(cid));
     const int tid = m_allClips.at(cid)->getCurrentTrackId();
     if (tid < 0) {
-        return;
+        return false;
     }
     auto track = getTrackById(tid);
     const MixInfo mix = track->getMixInfo(cid).first;
     if (mix.firstClipId < 0) {
-        return;
+        return false;
     }
     auto reject = [this, track, cid]() {
         pCore->displayMessage(i18n("Cannot resize mix"), ErrorMessage, 500);
@@ -7906,7 +7906,7 @@ void TimelineModel::requestResizeMix(int cid, int duration, MixAlignment align, 
     };
     if (duration < 1) {
         reject();
-        return;
+        return false;
     }
     const auto secondClip = m_allClips.at(cid);
     const int currentDuration = secondClip->getMixDuration();
@@ -7948,20 +7948,22 @@ void TimelineModel::requestResizeMix(int cid, int duration, MixAlignment align, 
     const std::pair<int, int> limits = getMixSideLimits(cid);
     mixDurations.first = qMin(mixDurations.first, limits.first);
     mixDurations.second = qMin(mixDurations.second, limits.second);
-    if (align == MixAlignment::AlignCenter && qAbs(mixDurations.first - mixDurations.second) > 2) {
+    if ((exact && mixDurations.first + mixDurations.second != duration) ||
+        (align == MixAlignment::AlignCenter && qAbs(mixDurations.first - mixDurations.second) > 2)) {
         reject();
-        return;
+        return false;
     }
     if (mixDurations == std::pair<int, int>{beforeCut, afterCut}) {
-        return;
+        return true;
     }
     Fun undo = []() { return true; };
     Fun redo = []() { return true; };
     if (!track->requestResizeMix(cid, mixDurations, undo, redo)) {
         reject();
-        return;
+        return false;
     }
     pCore->pushUndo(undo, redo, i18n("Resize mix"));
+    return true;
 }
 
 QVariantList TimelineModel::getMasterEffectZones() const

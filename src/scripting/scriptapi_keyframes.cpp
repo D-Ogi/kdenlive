@@ -66,6 +66,8 @@ bool ScriptApi::scriptAddEffectKeyframe(int clipId, int effectIndex, int frame, 
     auto listModel = getEffectKeyframeModelAt(stack, effectIndex);
     if (!listModel) return false;
 
+    ScriptMacro macro(m_win, i18n("Add keyframe"));
+    scriptAlignKeysUndoable(listModel);
     if (keyframeType >= 0) {
         double fps = pCore->getCurrentFps();
         return listModel->addKeyframe(GenTime(frame, fps), static_cast<KeyframeType::KeyframeEnum>(keyframeType));
@@ -83,6 +85,8 @@ bool ScriptApi::scriptRemoveEffectKeyframe(int clipId, int effectIndex, int fram
     auto listModel = getEffectKeyframeModelAt(stack, effectIndex);
     if (!listModel) return false;
 
+    ScriptMacro macro(m_win, i18n("Delete keyframe"));
+    scriptAlignKeysUndoable(listModel);
     double fps = pCore->getCurrentFps();
     return listModel->removeKeyframe(GenTime(frame, fps));
 }
@@ -97,6 +101,8 @@ bool ScriptApi::scriptUpdateEffectKeyframe(int clipId, int effectIndex, int oldF
     auto listModel = getEffectKeyframeModelAt(stack, effectIndex);
     if (!listModel) return false;
 
+    ScriptMacro macro(m_win, i18n("Move keyframe"));
+    scriptAlignKeysUndoable(listModel);
     double fps = pCore->getCurrentFps();
     QVariant val = (normalizedValue >= 0) ? QVariant(normalizedValue) : QVariant();
     return listModel->updateKeyframe(GenTime(oldFrame, fps), GenTime(newFrame, fps), val);
@@ -139,6 +145,7 @@ bool ScriptApi::scriptAddEffectKeyframeByParam(int clipId, const QString &effect
     if (!kfModel || !listModel) return false;
 
     ScriptMacro macro(m_win, i18n("Add keyframe"));
+    scriptAlignKeysUndoable(listModel);
     double fps = pCore->getCurrentFps();
     GenTime pos(frame, fps);
     auto type = (keyframeType >= 0) ? static_cast<KeyframeType::KeyframeEnum>(keyframeType) : KeyframeType::Linear;
@@ -159,6 +166,8 @@ bool ScriptApi::scriptRemoveEffectKeyframeByParam(int clipId, const QString &eff
     auto [listModel, kfModel] = getEffectKeyframeByParam(stack, effectId, paramName);
     if (!kfModel || !listModel) return false;
 
+    ScriptMacro macro(m_win, i18n("Delete keyframe"));
+    scriptAlignKeysUndoable(listModel);
     double fps = pCore->getCurrentFps();
     return listModel->removeKeyframe(GenTime(frame, fps));
 }
@@ -273,51 +282,23 @@ bool ScriptApi::scriptSetClipTransform(int clipId, int frame, int x, int y, int 
     }
     auto asset = stack->getAssetModelById(QStringLiteral("qtblend"));
     if (!asset) return false;
+    auto list = asset->getKeyframeModel();
+    const QModelIndex rectIndex = asset->getParamIndexFromName(QStringLiteral("rect"));
+    if (!list || !rectIndex.isValid()) return false;
 
-    // Build rect value in animation format: "frame=x y w h opacity"
-    // where opacity is 0-100 (percentage)
-    int intOpacity = qBound(0, static_cast<int>(opacity * 100.0), 100);
-    QString newKf = QStringLiteral("%1=%2 %3 %4 %5 %6").arg(frame).arg(x).arg(y).arg(width).arg(height).arg(intOpacity);
-
-    // Read existing rect value and merge keyframes
-    QString existingValue;
-    for (int i = 0; i < asset->rowCount(); ++i) {
-        QModelIndex idx = asset->index(i, 0);
-        QString paramName = asset->data(idx, AssetParameterModel::NameRole).toString();
-        if (paramName == QLatin1String("rect")) {
-            existingValue = asset->data(idx, AssetParameterModel::ValueRole).toString();
-            break;
-        }
+    // The key goes in through the keyframe list, as the transform panel adds one: every animated parameter of the
+    // effect (rect, rotation, rotate_anchor) gets a key at this frame, so a later trim moves them as one set. Writing
+    // rect alone left rotation without the key, and the trim threw. Opacity as the panel writes it, 0 to 1 (qtblend
+    // draws with QPainter::setOpacity, so the 0 to 100 written before showed any value above 1 as opaque).
+    const QString value = QStringLiteral("%1 %2 %3 %4 %5").arg(x).arg(y).arg(width).arg(height).arg(QString::number(qBound(0.0, opacity, 1.0), 'g', 6));
+    Fun undo = []() { return true; };
+    Fun redo = []() { return true; };
+    if (!list->setParameterKeyframe(GenTime(frame, pCore->getCurrentFps()), rectIndex, QVariant(value), KeyframeType::Linear, undo, redo)) {
+        undo();
+        return false;
     }
-
-    // Parse existing keyframes into a map (frame -> "x y w h op")
-    QMap<int, QString> keyframes;
-    if (!existingValue.isEmpty() && existingValue.contains(QLatin1Char('='))) {
-        const QStringList parts = existingValue.split(QLatin1Char(';'), Qt::SkipEmptyParts);
-        for (const QString &part : parts) {
-            int eqPos = part.indexOf(QLatin1Char('='));
-            if (eqPos > 0) {
-                bool ok;
-                int kfFrame = part.left(eqPos).toInt(&ok);
-                if (ok) {
-                    keyframes[kfFrame] = part.mid(eqPos + 1);
-                }
-            }
-        }
-    }
-
-    // Insert/update the new keyframe
-    keyframes[frame] = QStringLiteral("%1 %2 %3 %4 %5").arg(x).arg(y).arg(width).arg(height).arg(intOpacity);
-
-    // Build combined animation string sorted by frame
-    QStringList result;
-    for (auto it = keyframes.constBegin(); it != keyframes.constEnd(); ++it) {
-        result.append(QStringLiteral("%1=%2").arg(it.key()).arg(it.value()));
-    }
-    QString rectValue = result.join(QLatin1Char(';'));
-
-    // Set the combined animation value
-    return scriptSetParamUndoable(asset, QStringLiteral("rect"), rectValue, i18n("Set clip transform"));
+    pCore->pushUndo(undo, redo, i18n("Set clip transform"));
+    return true;
 }
 
 bool ScriptApi::scriptRemoveClipTransformKeyframe(int clipId, int frame)
@@ -334,6 +315,8 @@ bool ScriptApi::scriptRemoveClipTransformKeyframe(int clipId, int frame)
     auto kfModelList = asset->getKeyframeModel();
     if (!kfModelList) return false;
 
+    ScriptMacro macro(m_win, i18n("Delete keyframe"));
+    scriptAlignKeysUndoable(kfModelList);
     GenTime pos(frame, pCore->getCurrentFps());
     return kfModelList->removeKeyframe(pos);
 }

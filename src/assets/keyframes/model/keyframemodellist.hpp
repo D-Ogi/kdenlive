@@ -175,6 +175,23 @@ public:
     /** @brief Check that all keyframable parameters have the same keyframes on loading
      *  (that's how our model works) */
     void checkConsistency();
+    /** @brief Give every parameter a keyframe at each position where another parameter has one, with undo.
+     *  A missing keyframe gets the parameter's own value at that position and the type the others have there.
+     *  checkConsistency() does this once on loading; an animation written into one parameter later (a script, or
+     *  an older project) can leave gaps, and the operations that take the positions of one parameter for all of
+     *  them (resizeKeyframes) then fail on a parameter without the keyframe.
+     *  @return true if a keyframe was added */
+    bool alignKeyframes(Fun &undo, Fun &redo);
+    /** @brief After new animations were written into the parameters at @param writtenRows: remove from the other
+     *  parameters the keyframes that only repeat the value of the keyframes around them, at positions the written
+     *  parameters have no keyframe at, with undo. Such keyframes were added only to keep the positions equal; kept,
+     *  alignKeyframes() would copy the old positions into the new animations and split their eased segments.
+     *  The first keyframe of a parameter stays. @return true if a keyframe was removed */
+    bool dropRepeatedKeyframes(const QList<int> &writtenRows, Fun &undo, Fun &redo);
+    /** @brief Set the value of one parameter at a position, with undo. When that parameter has no keyframe there,
+     *  every parameter gets one (with its own value at that position), so the positions stay the same in all.
+     *  @return false if the parameter is not in this list or a keyframe could not be set */
+    bool setParameterKeyframe(GenTime pos, const QModelIndex &index, const QVariant &value, KeyframeType::KeyframeEnum type, Fun &undo, Fun &redo);
     /** @brief Returns the indexes of all parameters */
     std::vector<QPersistentModelIndex> getIndexes();
     std::unordered_map<QPersistentModelIndex, std::shared_ptr<KeyframeModel>> getAllParameters() { return m_parameters; };
