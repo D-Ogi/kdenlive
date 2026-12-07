@@ -25,11 +25,56 @@
 #include <QVBoxLayout>
 #include <utility>
 
+namespace {
+/** @brief A form layout that lays its rows out again when it was changed while it placed them.
+ *
+ * QFormLayout::setGeometry places the rows from a table of row positions. When a row widget changes the layout while
+ * it is placed, the layout is laid out again at once and then asked for its size, which rebuilds that table without
+ * positions; the rows after that widget then get position 0 and height 0 (labels of height 0, fields on top of each
+ * other) and nothing lays them out again. The keyframe toolbar does this when the effect stack gets narrower (its
+ * scrollbar appears): a QToolBar that changes width invalidates its parent layout.
+ */
+class RelayoutFormLayout : public QFormLayout
+{
+public:
+    using QFormLayout::QFormLayout;
+    void setGeometry(const QRect &rect) override
+    {
+        if (m_placing) {
+            m_changed = true;
+            QFormLayout::setGeometry(rect);
+            return;
+        }
+        m_placing = true;
+        m_changed = false;
+        QFormLayout::setGeometry(rect);
+        if (m_changed) {
+            // Once only: the row widgets now have their new size and do not change the layout again
+            QFormLayout::invalidate();
+            QFormLayout::setGeometry(rect);
+        }
+        m_placing = false;
+        m_changed = false;
+    }
+    void invalidate() override
+    {
+        if (m_placing) {
+            m_changed = true;
+        }
+        QFormLayout::invalidate();
+    }
+
+private:
+    bool m_placing{false};
+    bool m_changed{false};
+};
+} // namespace
+
 AssetParameterView::AssetParameterView(QWidget *parent)
     : QWidget(parent)
 
 {
-    m_lay = new QFormLayout(this);
+    m_lay = new RelayoutFormLayout(this);
     m_lay->setVerticalSpacing(2);
     // Presets Combo
     m_presetMenu = new QMenu(this);
