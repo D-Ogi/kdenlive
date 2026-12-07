@@ -264,10 +264,37 @@ bool ScriptApi::scriptAddClipEffect(int clipId, const QString &effectId, const Q
     // An unknown effect id aborts the application inside the effect stack: refuse it here.
     if (!EffectsRepository::get()->exists(effectId)) return false;
 
+    // Colour parameters: the values go raw into the filter, and the keyframe model then reads only its own form
+    // "0=#AARRGGBB"; "#ff8000" and even "0xff8000ff" became 0=#00000000. Convert every colour form to it:
+    // #RRGGBB, #AARRGGBB (Qt order), 0xRRGGBBAA (Kdenlive/MLT order), colour names.
+    QStringList colourParams;
+    const QDomNodeList xmlParams = EffectsRepository::get()->getXml(effectId).elementsByTagName(QStringLiteral("parameter"));
+    for (int i = 0; i < xmlParams.count(); ++i) {
+        const QDomElement e = xmlParams.at(i).toElement();
+        if (e.attribute(QStringLiteral("type")) == QLatin1String("color")) {
+            colourParams << e.attribute(QStringLiteral("name"));
+        }
+    }
     QMap<QString, QString> params;
     int count = qMin(paramKeys.size(), paramValues.size());
     for (int i = 0; i < count; ++i) {
-        params.insert(paramKeys.at(i), paramValues.at(i));
+        QString value = paramValues.at(i);
+        if (colourParams.contains(paramKeys.at(i)) && !value.contains(QLatin1Char('='))) {
+            QColor colour;
+            if (value.startsWith(QLatin1String("0x"), Qt::CaseInsensitive) && value.size() >= 10) {
+                bool ok = false;
+                const uint rgba = value.mid(2, 8).toUInt(&ok, 16);
+                if (ok) {
+                    colour = QColor((rgba >> 24) & 0xff, (rgba >> 16) & 0xff, (rgba >> 8) & 0xff, rgba & 0xff);
+                }
+            } else {
+                colour = QColor::fromString(value);
+            }
+            if (colour.isValid()) {
+                value = QStringLiteral("0=") + colour.name(QColor::HexArgb);
+            }
+        }
+        params.insert(paramKeys.at(i), value);
     }
 
     auto stack = timeline->model()->getClipEffectStackModel(clipId);
