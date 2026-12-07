@@ -389,6 +389,8 @@ bool ClipModel::requestSlip(int offset, Fun &undo, Fun &redo, bool logUndo)
         setInOut(inPoint, outPoint);
         if (m_currentTrackId > -1) {
             if (auto ptr = m_parent.lock()) {
+                // Keep the playlist entry in step, else the next move/mix/speed change restores the old in/out
+                ptr->getTrackById(m_currentTrackId)->syncClipInOut(m_id, m_position, inPoint, outPoint);
                 QModelIndex ix = ptr->makeClipIndexFromID(m_id);
                 ptr->notifyChange(ix, ix, roles);
                 pCore->refreshProjectMonitorOnce();
@@ -415,6 +417,7 @@ bool ClipModel::requestSlip(int offset, Fun &undo, Fun &redo, bool logUndo)
             setInOut(old_in, old_out);
             if (m_currentTrackId > -1) {
                 if (auto ptr = m_parent.lock()) {
+                    ptr->getTrackById(m_currentTrackId)->syncClipInOut(m_id, m_position, old_in, old_out);
                     QModelIndex ix = ptr->makeClipIndexFromID(m_id);
                     ptr->notifyChange(ix, ix, roles);
                     pCore->refreshProjectMonitorOnce();

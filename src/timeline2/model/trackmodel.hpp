@@ -321,6 +321,10 @@ protected:
      * This is used when some properties of the clip have changed, and we need this to refresh it */
     void replugClip(int clipId);
     void temporaryReplugClip(int cid);
+    /** @brief Write the clip's current in/out to its playlist entry.
+     *  Needed after the in/out of the clip's cut was set directly (slip): the playlist keeps its own copy
+     *  of in/out per entry, and replace_with_blank() (every move, mix, speed change) restores the cut from that copy. */
+    void syncClipInOut(int clipId, int position, int in, int out);
     void temporaryUnplugClip(int clipId);
 
     int trackDuration() const;

@@ -371,6 +371,24 @@ void TrackModel::temporaryUnplugClip(int clipId)
     m_playlists[target_track].unlock();
 }
 
+void TrackModel::syncClipInOut(int clipId, int position, int in, int out)
+{
+    QWriteLocker locker(&m_lock);
+    if (m_allClips.count(clipId) == 0) {
+        return;
+    }
+    auto clip = m_allClips[clipId];
+    int target_track = clip->getSubPlaylistIndex();
+    // position/in/out come from the caller, which is in the middle of changing them
+    auto clip_loc = getClipIndexAt(position, target_track);
+    int target_clip = clip_loc.second;
+    if (target_clip < 0 || target_clip >= m_playlists[target_track].count() || m_playlists[target_track].is_blank(target_clip)) {
+        return;
+    }
+    // resize_clip with the cut's own in/out keeps the length and refreshes the entry
+    m_playlists[target_track].resize_clip(target_clip, in, out);
+}
+
 void TrackModel::temporaryReplugClip(int cid)
 {
     QWriteLocker locker(&m_lock);
