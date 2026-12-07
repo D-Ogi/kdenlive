@@ -27,3 +27,10 @@ bool ScriptApi::registerOnBus()
     return false;
 #endif
 }
+
+#ifndef NODBUS
+void ScriptApi::exitApp()
+{
+    m_win->exitApp();
+}
+#endif

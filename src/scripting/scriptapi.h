@@ -86,6 +86,7 @@ public Q_SLOTS:
     Q_SCRIPTABLE QVariantList scriptGetCompositionTypes();
     Q_SCRIPTABLE bool scriptSetCompositionParam(int compoId, const QString &paramName, const QString &paramValue);
     Q_SCRIPTABLE QString scriptGetCompositionParam(int compoId, const QString &paramName);
+    Q_SCRIPTABLE Q_NOREPLY void exitApp();
     Q_SCRIPTABLE QVariantList scriptGetAvailableEffects();
     Q_SCRIPTABLE bool scriptAddClipEffect(int clipId, const QString &effectId, const QStringList &paramKeys, const QStringList &paramValues);
     Q_SCRIPTABLE bool scriptRemoveClipEffect(int clipId, const QString &effectId);
