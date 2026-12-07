@@ -904,7 +904,8 @@ QVariantMap ScriptApi::scriptGetVersion()
     v[QStringLiteral("kdenlive")] = QStringLiteral(KDENLIVE_VERSION);
     v[QStringLiteral("mlt")] = QString::fromLatin1(mlt_version_get_string());
     v[QStringLiteral("qt")] = QString::fromLatin1(qVersion());
-    v[QStringLiteral("scripting")] = 5; // 2: scriptBatch, scriptCreateColorClip, scriptGetVersion; 3: $ref and expect in scriptBatch; 4: scriptGetUndoIndex;
-                                        // 5: render queue (scriptStartRender, jobs, abort, presets as maps), scriptReloadEffects
+    v[QStringLiteral("scripting")] = 6; // 2: scriptBatch, scriptCreateColorClip, scriptGetVersion; 3: $ref and expect in scriptBatch; 4: scriptGetUndoIndex;
+                                        // 5: render queue (scriptStartRender, jobs, abort, presets as maps), scriptReloadEffects;
+                                        // 6: scriptShowItemAssets, scriptUi* (UI parity), animated params set as keys and shown in the panel
     return v;
 }

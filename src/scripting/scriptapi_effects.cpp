@@ -718,6 +718,25 @@ double ScriptApi::scriptGetPlaybackSpeed()
     return proxy->property("speed").toDouble();
 }
 
+bool ScriptApi::scriptShowItemAssets(int itemId, bool mix)
+{
+    auto timeline = m_win->getCurrentTimeline();
+    if (!timeline || !timeline->model() || !timeline->controller()) return false;
+    auto model = timeline->model();
+    // A click in the timeline makes the project monitor active; with the clip monitor active, the next change
+    // activates it again and the panel jumps to the bin clip's effects (MonitorManager::activateMonitor -> focusBinView).
+    pCore->monitorManager()->activateMonitor(Kdenlive::ProjectMonitor);
+    if (mix) {
+        if (!model->isClip(itemId) || model->getMixDuration(itemId) <= 0) return false; // the mix is kept on the clip after the cut
+        model->requestMixSelection(itemId);
+        return true;
+    }
+    if (!model->isClip(itemId) && !model->isComposition(itemId) && !model->isSubTitle(itemId)) return false;
+    timeline->controller()->selectItems({itemId});
+    timeline->controller()->showAsset(itemId);
+    return true;
+}
+
 QString ScriptApi::scriptGetPanelGeometries()
 {
     QJsonArray panels;

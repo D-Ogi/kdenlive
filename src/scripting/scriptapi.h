@@ -221,6 +221,29 @@ public Q_SLOTS:
     Q_SCRIPTABLE QString scriptRenderTimelineFrame(int frame, int width, int height, const QString &outputPath);
     Q_SCRIPTABLE QString scriptCaptureWindow(int maxSize, const QString &outputPath);
     Q_SCRIPTABLE QString scriptGetPanelGeometries();
+    /** @brief Show an item's settings in the Effect/Composition Stack panel, as a click on it does: the effects of
+     * a clip, a composition's parameters, or with mix=true the mix at the start of this clip. Selects the item. */
+    Q_SCRIPTABLE bool scriptShowItemAssets(int itemId, bool mix);
+    /** @name UI parity (scripting 6): read a panel's widgets and drive them like a person, with Qt events sent to the
+     * widget (the system cursor and keyboard are not used). panel is a dock's objectName as in scriptGetPanelGeometries
+     * ("effect_stack", "timeremap", "mixer", ...) or "main_window". A path is the list of child indexes from the
+     * panel, "0/2/1", as scriptUiTree gives it; only visible widgets are listed, the indexes count hidden ones too. */
+    ///@{
+    /** @brief JSON array of the panel's visible widgets: path, class, name, text (field, label, button, list), tip,
+     * checked, enabled, x/y/w/h in panel coordinates. */
+    Q_SCRIPTABLE QString scriptUiTree(const QString &panel);
+    /** @brief Type text into the field at path (or the first visible field inside it, e.g. a DragValue): select all,
+     * key events per character, then Return when enter. Numbers in the locale's form, as the field shows them. */
+    Q_SCRIPTABLE QVariantMap scriptUiType(const QString &panel, const QString &path, const QString &text, bool enter);
+    /** @brief A left-button press and release at the widget's centre, sent after this call returns (a click may
+     * open a modal dialog). */
+    Q_SCRIPTABLE QVariantMap scriptUiClick(const QString &panel, const QString &path);
+    /** @brief Trigger an action of the widget or of its menu (also sub-menus) by its text without '&', or its
+     * objectName, after this call returns; the error lists the actions there are. */
+    Q_SCRIPTABLE QVariantMap scriptUiTriggerAction(const QString &panel, const QString &path, const QString &actionText);
+    /** @brief Open the panel and bring its tab to the front, as a click on the tab does. False when there is no such panel. */
+    Q_SCRIPTABLE bool scriptUiShowPanel(const QString &panel);
+    ///@}
     Q_SCRIPTABLE QVariantList scriptGetSubtitles();
     Q_SCRIPTABLE int scriptAddSubtitle(int startFrame, int endFrame, const QString &text, int layer = 0);
     Q_SCRIPTABLE bool scriptEditSubtitle(int subtitleId, const QString &newText);
@@ -266,6 +289,8 @@ public Q_SLOTS:
     Q_SCRIPTABLE void scriptRender(const QString &url);
 
 private:
+    /** @brief The widget a scriptUi* panel name means: a dock, or the main window. */
+    QWidget *scriptUiRoot(const QString &panel) const;
     MainWindow *m_win;
     int m_undoGroupDepth{0};
     /// Clip buffer of scriptCopyClips/scriptCutClips: the system clipboard is never touched.
