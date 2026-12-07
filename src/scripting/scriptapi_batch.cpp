@@ -127,6 +127,127 @@ QVariant scriptBatchArg(const QJsonValue &v, QMetaType type, QString &error)
 
 } // namespace
 
+namespace {
+
+/** A JSON value as compact text, for error messages. */
+QString scriptBatchText(const QJsonValue &v)
+{
+    const QByteArray a = QJsonDocument(QJsonArray{v}).toJson(QJsonDocument::Compact);
+    return QString::fromUtf8(a.mid(1, a.size() - 2));
+}
+
+/** True when the argument is (or holds) {"$ref": i}: its value then may change between int and string. */
+bool scriptBatchHasRef(const QJsonValue &v)
+{
+    if (v.isObject()) return v.toObject().contains(QStringLiteral("$ref"));
+    if (v.isArray()) {
+        for (const QJsonValue &item : v.toArray())
+            if (scriptBatchHasRef(item)) return true;
+    }
+    return false;
+}
+
+/** Replace {"$ref": i, "index": k} / {"$ref": i, "key": "..."} (also inside arrays) by the value of earlier call i. */
+QJsonValue scriptBatchResolve(const QJsonValue &v, const QJsonArray &results, int current, QString &error)
+{
+    if (v.isArray()) {
+        QJsonArray out;
+        for (const QJsonValue &item : v.toArray()) {
+            out.append(scriptBatchResolve(item, results, current, error));
+            if (!error.isEmpty()) return {};
+        }
+        return out;
+    }
+    if (!v.isObject() || !v.toObject().contains(QStringLiteral("$ref"))) return v;
+    const QJsonObject o = v.toObject();
+    const QJsonValue r = o.value(QStringLiteral("$ref"));
+    const double d = r.toDouble(-1);
+    if (!r.isDouble() || std::trunc(d) != d || d < 0 || d >= current || int(d) >= results.size()) {
+        error = QStringLiteral("$ref %1 does not name an earlier call").arg(scriptBatchText(r));
+        return {};
+    }
+    const int i = int(d);
+    const QJsonObject res = results.at(i).toObject();
+    if (!res.value(QStringLiteral("ok")).toBool()) {
+        error = QStringLiteral("$ref %1: call %1 (%2) failed: %3")
+                    .arg(i)
+                    .arg(res.value(QStringLiteral("method")).toString(), res.value(QStringLiteral("error")).toString());
+        return {};
+    }
+    QJsonValue value = res.value(QStringLiteral("value"));
+    if (o.contains(QStringLiteral("index"))) {
+        const QJsonArray arr = value.toArray();
+        int k = o.value(QStringLiteral("index")).toInt(INT_MIN);
+        if (k < 0 && k != INT_MIN) k += arr.size(); // -1 = last
+        if (!value.isArray() || k < 0 || k >= arr.size()) {
+            error = QStringLiteral("$ref %1: index %2 is not in the result %3")
+                        .arg(i)
+                        .arg(scriptBatchText(o.value(QStringLiteral("index"))), scriptBatchText(value));
+            return {};
+        }
+        value = arr.at(k);
+    }
+    if (o.contains(QStringLiteral("key"))) {
+        const QString key = o.value(QStringLiteral("key")).toString();
+        if (!value.isObject() || !value.toObject().contains(key)) {
+            error = QStringLiteral("$ref %1: no key \"%2\" in the result %3").arg(i).arg(key, scriptBatchText(value));
+            return {};
+        }
+        value = value.toObject().value(key);
+    }
+    return value;
+}
+
+/** Equality that accepts "25" == 25, "true" == true; an object "want" matches when its keys match (subset). */
+bool scriptBatchMatches(const QJsonValue &got, const QJsonValue &want)
+{
+    if (got == want) return true;
+    if (want.isObject() && got.isObject()) {
+        const QJsonObject w = want.toObject(), g = got.toObject();
+        for (auto it = w.constBegin(); it != w.constEnd(); ++it) {
+            if (!g.contains(it.key()) || !scriptBatchMatches(g.value(it.key()), it.value())) return false;
+        }
+        return true;
+    }
+    if (want.isArray() && got.isArray()) {
+        const QJsonArray w = want.toArray(), g = got.toArray();
+        if (w.size() != g.size()) return false;
+        for (int i = 0; i < w.size(); ++i)
+            if (!scriptBatchMatches(g.at(i), w.at(i))) return false;
+        return true;
+    }
+    auto asText = [](const QJsonValue &x) -> QString {
+        if (x.isString()) return x.toString();
+        if (x.isBool()) return x.toBool() ? QStringLiteral("true") : QStringLiteral("false");
+        if (x.isDouble()) return QString::number(x.toDouble(), 'g', 15);
+        return QStringLiteral("\x01"); // null, object, array: no loose match
+    };
+    if (got.isDouble() || want.isDouble()) {
+        bool a = false, b = false;
+        const double x = asText(got).toDouble(&a), y = asText(want).toDouble(&b);
+        return a && b && x == y;
+    }
+    return asText(got) == asText(want) && asText(got) != QStringLiteral("\x01");
+}
+
+/** Check a call's "expect": {"key"|"index" to pick a part, "equals": v, "not": [v, ...]}. Empty = passed. */
+QString scriptBatchExpect(const QJsonObject &e, QJsonValue value)
+{
+    if (e.contains(QStringLiteral("index"))) value = value.toArray().at(e.value(QStringLiteral("index")).toInt());
+    if (e.contains(QStringLiteral("key"))) value = value.toObject().value(e.value(QStringLiteral("key")).toString());
+    if (e.contains(QStringLiteral("not"))) {
+        for (const QJsonValue &bad : e.value(QStringLiteral("not")).toArray()) {
+            if (scriptBatchMatches(value, bad)) return QStringLiteral("expect failed: got %1").arg(scriptBatchText(value));
+        }
+    }
+    if (e.contains(QStringLiteral("equals")) && !scriptBatchMatches(value, e.value(QStringLiteral("equals")))) {
+        return QStringLiteral("expect failed: wanted %1, got %2").arg(scriptBatchText(e.value(QStringLiteral("equals"))), scriptBatchText(value));
+    }
+    return {};
+}
+
+} // namespace
+
 QString ScriptApi::scriptBatch(const QString &request)
 {
     QJsonObject out;
@@ -210,7 +331,22 @@ QString ScriptApi::scriptBatch(const QString &request)
             QString why;
             int bad = -1;
             for (int a = 0; a < args.size(); ++a) {
-                values << scriptBatchArg(args.at(a), method.parameterMetaType(a), why);
+                const bool fromRef = scriptBatchHasRef(args.at(a));
+                QJsonValue arg = scriptBatchResolve(args.at(a), results, n, why);
+                if (!why.isEmpty()) {
+                    bad = a;
+                    break;
+                }
+                // A result reused as an argument may be an id as text ("5") where an int is wanted, or the other way
+                const QMetaType type = method.parameterMetaType(a);
+                if (fromRef && type.id() == QMetaType::Int && arg.isString()) {
+                    bool ok = false;
+                    const int x = arg.toString().toInt(&ok);
+                    if (ok) arg = x;
+                } else if (fromRef && type.id() == QMetaType::QString && arg.isDouble()) {
+                    arg = QString::number(arg.toDouble(), 'g', 15);
+                }
+                values << scriptBatchArg(arg, type, why);
                 if (!why.isEmpty()) {
                     bad = a;
                     break;
@@ -228,6 +364,11 @@ QString ScriptApi::scriptBatch(const QString &request)
                     QMetaObject::metacall(this, QMetaObject::InvokeMetaMethod, method.methodIndex(), argv);
                     res[QStringLiteral("ok")] = true;
                     res[QStringLiteral("value")] = isVoid ? QJsonValue() : QJsonValue::fromVariant(ret);
+                    // "expect": the caller's check of the result; a failed check is a failed call (stops and rolls back)
+                    if (call.contains(QStringLiteral("expect"))) {
+                        const QString failed = scriptBatchExpect(call.value(QStringLiteral("expect")).toObject(), res.value(QStringLiteral("value")));
+                        if (!failed.isEmpty()) callError(failed);
+                    }
                 } catch (const std::exception &e) {
                     callError(QStringLiteral("exception: %1").arg(QString::fromUtf8(e.what())));
                 } catch (...) {

@@ -106,15 +106,16 @@ bool ScriptApi::scriptOpenProject(const QString &filePath)
 bool ScriptApi::scriptSaveProject()
 {
     if (!pCore->currentDoc()) return false;
-    pCore->projectManager()->saveFile();
-    return true;
+    // An untitled project would open the "Save As" file dialog, which blocks every D-Bus call.
+    // Refuse instead: the caller gives a path with scriptSaveProjectAs.
+    if (!pCore->currentDoc()->url().isValid() || pCore->currentDoc()->url().isEmpty()) return false;
+    return pCore->projectManager()->saveFile();
 }
 
 bool ScriptApi::scriptSaveProjectAs(const QString &filePath)
 {
     if (!pCore->currentDoc() || filePath.isEmpty()) return false;
-    pCore->projectManager()->saveFileAs(filePath);
-    return true;
+    return pCore->projectManager()->saveFileAs(filePath);
 }
 
 bool ScriptApi::scriptBeginUndoGroup(const QString &label)
@@ -777,6 +778,6 @@ QVariantMap ScriptApi::scriptGetVersion()
     v[QStringLiteral("kdenlive")] = QStringLiteral(KDENLIVE_VERSION);
     v[QStringLiteral("mlt")] = QString::fromLatin1(mlt_version_get_string());
     v[QStringLiteral("qt")] = QString::fromLatin1(qVersion());
-    v[QStringLiteral("scripting")] = 2; // 2: scriptBatch, scriptCreateColorClip, scriptGetVersion
+    v[QStringLiteral("scripting")] = 3; // 2: scriptBatch, scriptCreateColorClip, scriptGetVersion; 3: $ref and expect in scriptBatch
     return v;
 }
