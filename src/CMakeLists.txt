@@ -47,6 +47,7 @@ add_subdirectory(capture)
 add_subdirectory(dialogs)
 add_subdirectory(doc)
 add_subdirectory(effects)
+add_subdirectory(expressions)
 add_subdirectory(jobs)
 add_subdirectory(lib)
 add_subdirectory(library)
@@ -300,6 +301,8 @@ target_link_libraries(kdenliveLib PUBLIC
     ${CMAKE_THREAD_LIBS_INIT}
     kiss_fft
     )
+# Expression engine (src/expressions/quickjs, vendored quickjs-ng)
+target_link_libraries(kdenliveLib PUBLIC quickjs_lib)
 
 if(KF6_VERSION VERSION_GREATER_EQUAL "6.8.0")
   target_link_libraries(kdenliveLib PUBLIC KF${KF_MAJOR}::I18nQml)
