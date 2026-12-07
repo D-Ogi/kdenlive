@@ -136,6 +136,7 @@ bool ScriptApi::scriptAddEffectKeyframeByParam(int clipId, const QString &effect
     auto [listModel, kfModel] = getEffectKeyframeByParam(stack, effectId, paramName);
     if (!kfModel || !listModel) return false;
 
+    ScriptMacro macro(m_win, i18n("Add keyframe"));
     double fps = pCore->getCurrentFps();
     GenTime pos(frame, fps);
     auto type = (keyframeType >= 0) ? static_cast<KeyframeType::KeyframeEnum>(keyframeType) : KeyframeType::Linear;
@@ -244,6 +245,7 @@ bool ScriptApi::scriptSetClipTransform(int clipId, int frame, int x, int y, int 
 
     auto stack = timeline->model()->getClipEffectStackModel(clipId);
     if (!stack) return false;
+    ScriptMacro macro(m_win, i18n("Set clip transform"));
     // Ensure qtblend effect exists
     if (!stack->hasFilter(QStringLiteral("qtblend"))) {
         stack->appendEffect(QStringLiteral("qtblend"), false);
@@ -294,8 +296,7 @@ bool ScriptApi::scriptSetClipTransform(int clipId, int frame, int x, int y, int 
     QString rectValue = result.join(QLatin1Char(';'));
 
     // Set the combined animation value
-    asset->setParameter(QStringLiteral("rect"), rectValue, true);
-    return true;
+    return scriptSetParamUndoable(asset, QStringLiteral("rect"), rectValue, i18n("Set clip transform"));
 }
 
 bool ScriptApi::scriptRemoveClipTransformKeyframe(int clipId, int frame)

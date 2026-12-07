@@ -48,6 +48,8 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QUndoGroup>
+#include <QUndoStack>
 #ifndef NODBUS
 #include <QDBusConnectionInterface>
 #include <QDBusInterface>
@@ -58,6 +60,35 @@
 #include "dialogs/timeremap.h"
 #include "effects/effectsrepository.hpp"
 #include "filefilter.h"
+
+/**
+ * @brief Change a parameter the way the UI does: one entry on the undo stack, model and panel notified.
+ *  * Extra pairs (name, old value, new value) are changed in the same step (used for "disable").
+ */
+inline bool scriptSetParamUndoable(const std::shared_ptr<AssetParameterModel> &asset, const QString &name, const QString &value, const QString &label,
+                                   const QStringList &extraNames = {}, const QStringList &extraOld = {}, const QStringList &extraNew = {})
+{
+    // Works for visible rows and for derived/hidden params (e.g. shader_param.color_r)
+    const QString old = asset->getParam(name);
+    if (old == value && extraNames.isEmpty()) {
+        return true;
+    }
+    Fun undo = [asset, name, old, extraNames, extraOld]() {
+        asset->setParameter(name, old, true);
+        for (int i = 0; i < extraNames.size(); ++i)
+            asset->setParameter(extraNames.at(i), extraOld.at(i), true);
+        return true;
+    };
+    Fun redo = [asset, name, value, extraNames, extraNew]() {
+        asset->setParameter(name, value, true);
+        for (int i = 0; i < extraNames.size(); ++i)
+            asset->setParameter(extraNames.at(i), extraNew.at(i), true);
+        return true;
+    };
+    redo();
+    pCore->pushUndo(undo, redo, label);
+    return true;
+}
 #include "lib/localeHandling.h"
 #include "mltconnection.h"
 #include "mltcontroller/clipcontroller.h"
@@ -278,3 +309,23 @@ static inline void applyStyleOverrides(SubtitleStyle &style, const QStringList &
             style.setMarginV(v.toInt());
     }
 }
+
+/** @brief Several undo entries made by one script call become one step (RAII). */
+class ScriptMacro
+{
+public:
+    ScriptMacro(MainWindow *win, const QString &label)
+    {
+        if (win && win->m_commandStack && win->m_commandStack->activeStack()) {
+            m_stack = win->m_commandStack->activeStack();
+            m_stack->beginMacro(label);
+        }
+    }
+    ~ScriptMacro()
+    {
+        if (m_stack) m_stack->endMacro();
+    }
+
+private:
+    QUndoStack *m_stack{nullptr};
+};

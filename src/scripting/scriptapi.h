@@ -78,6 +78,10 @@ public Q_SLOTS:
     Q_SCRIPTABLE bool scriptRollEdit(int clipId, int delta);
     Q_SCRIPTABLE bool scriptSlideEdit(int clipId, int delta);
     Q_SCRIPTABLE bool scriptAddMix(int clipIdA, int clipIdB, int durationFrames);
+    /** Mix of a given type (transition id from scriptGetAvailableTransitions, e.g. luma, mix, wipe). */
+    Q_SCRIPTABLE bool scriptAddMixOfType(int clipIdA, int clipIdB, int durationFrames, const QString &transitionId);
+    /** Parameter of the mix that ends at clipId (second clip of the mix), same path as the mix panel. */
+    Q_SCRIPTABLE bool scriptSetMixParam(int clipId, const QString &paramName, const QString &value);
     Q_SCRIPTABLE int scriptAddComposition(const QString &transitionId, int trackId, int position, int duration);
     Q_SCRIPTABLE bool scriptRemoveMix(int clipId);
     Q_SCRIPTABLE QVariantList scriptGetAvailableTransitions();

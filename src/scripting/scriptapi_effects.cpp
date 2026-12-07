@@ -7,7 +7,25 @@
 
 bool ScriptApi::scriptAddMix(int clipIdA, int clipIdB, int durationFrames)
 {
-    Q_UNUSED(clipIdA)
+    return scriptAddMixOfType(clipIdA, clipIdB, durationFrames, QStringLiteral("luma"));
+}
+
+bool ScriptApi::scriptSetMixParam(int clipId, const QString &paramName, const QString &value)
+{
+    auto timeline = m_win->getCurrentTimeline();
+    if (!timeline || !timeline->model()) return false;
+    auto model = timeline->model();
+    if (!model->isClip(clipId) || model->getMixDuration(clipId) <= 0) return false;
+    auto track = model->getTrackById(model->getClipTrackId(clipId));
+    if (!track) return false;
+    auto mix = track->mixModel(clipId);
+    if (!mix) return false;
+    return scriptSetParamUndoable(mix, paramName, value, i18n("Edit mix"));
+}
+
+bool ScriptApi::scriptAddMixOfType(int clipIdA, int clipIdB, int durationFrames, const QString &transitionId)
+{
+    if (!TransitionsRepository::get()->exists(transitionId)) return false;
     auto timeline = m_win->getCurrentTimeline();
     if (!timeline || !timeline->model()) return false;
 
@@ -19,7 +37,7 @@ bool ScriptApi::scriptAddMix(int clipIdA, int clipIdB, int durationFrames)
 
     Fun undo = []() { return true; };
     Fun redo = []() { return true; };
-    bool success = timeline->model()->requestClipMix(QStringLiteral("luma"), clipIds, mixDurations, trackId, posB, true, true, true, undo, redo, false);
+    bool success = timeline->model()->requestClipMix(transitionId, clipIds, mixDurations, trackId, posB, true, true, true, undo, redo, false);
     if (success) {
         pCore->pushUndo(undo, redo, i18n("Add mix"));
     }
@@ -41,7 +59,10 @@ bool ScriptApi::scriptRemoveMix(int clipId)
     auto timeline = m_win->getCurrentTimeline();
     if (!timeline || !timeline->model()) return false;
 
-    return timeline->model()->requestItemDeletion(clipId, true);
+    auto model = timeline->model();
+    if (!model->isClip(clipId) || model->getMixDuration(clipId) <= 0) return false; // no mix ends here
+    // Removes only the mix (both clips stay, durations restored), pushes "Remove mix" on the undo stack
+    return model->removeMix(clipId);
 }
 
 QVariantList ScriptApi::scriptGetAvailableTransitions()
@@ -189,8 +210,7 @@ bool ScriptApi::scriptSetCompositionParam(int compoId, const QString &paramName,
 
     auto paramModel = timeline->model()->getCompositionParameterModel(compoId);
     if (!paramModel) return false;
-    paramModel->setParameter(paramName, paramValue, true);
-    return true;
+    return scriptSetParamUndoable(paramModel, paramName, paramValue, i18n("Edit composition"));
 }
 
 QString ScriptApi::scriptGetCompositionParam(int compoId, const QString &paramName)
@@ -249,7 +269,9 @@ bool ScriptApi::scriptRemoveClipEffect(int clipId, const QString &effectId)
     Fun redo = []() { return true; };
     QString effectName;
     stack->removeEffectWithUndo(effectId, effectName, -1, undo, redo);
-    return !effectName.isEmpty();
+    if (effectName.isEmpty()) return false;
+    pCore->pushUndo(undo, redo, i18n("Remove effect %1", effectName));
+    return true;
 }
 
 QString ScriptApi::scriptGetClipEffects(int clipId)
@@ -288,6 +310,7 @@ QString ScriptApi::scriptGetClipNote(int clipId)
     return note ? QString::fromUtf8(note) : QString();
 }
 
+// The note is metadata for tools (not an edit): it is not on the undo stack, on purpose.
 bool ScriptApi::scriptSetClipNote(int clipId, const QString &text)
 {
     auto timeline = m_win->getCurrentTimeline();
@@ -309,8 +332,7 @@ bool ScriptApi::scriptSetEffectParam(int clipId, const QString &effectId, const 
     if (!stack) return false;
     auto asset = stack->getAssetModelById(effectId);
     if (!asset) return false;
-    asset->setParameter(paramName, paramValue, true);
-    return true;
+    return scriptSetParamUndoable(asset, paramName, paramValue, i18n("Edit %1", EffectsRepository::get()->getName(effectId)));
 }
 
 QString ScriptApi::scriptGetEffectParam(int clipId, const QString &effectId, const QString &paramName)
@@ -408,8 +430,7 @@ bool ScriptApi::scriptSetClipOpacity(int clipId, double opacity)
         auto effect = std::static_pointer_cast<EffectItemModel>(stack->getEffectStackRow(i));
         if (effect && effect->getAssetId() == QLatin1String("qtblend")) {
             int intOpacity = qBound(0, static_cast<int>(opacity * 100.0), 100);
-            effect->filter().set("opacity", intOpacity);
-            return true;
+            return scriptSetParamUndoable(effect, QStringLiteral("opacity"), QString::number(intOpacity), i18n("Set clip opacity"));
         }
     }
     // No qtblend found — add one with opacity param
@@ -498,9 +519,9 @@ bool ScriptApi::scriptSetClipVolume(int clipId, double dB)
     for (int i = 0; i < stack->rowCount(); ++i) {
         auto effect = std::static_pointer_cast<EffectItemModel>(stack->getEffectStackRow(i));
         if (effect && effect->getAssetId() == QLatin1String("volume") && effect->isBuiltIn()) {
-            effect->filter().set("level", dB);
-            effect->filter().set("disable", 0); // enable it
-            return true;
+            const QString oldDisable = QString::number(effect->filter().get_int("disable"));
+            return scriptSetParamUndoable(effect, QStringLiteral("level"), QString::number(dB), i18n("Set clip volume"), {QStringLiteral("disable")},
+                                          {oldDisable}, {QStringLiteral("0")});
         }
     }
     // No built-in volume found — add a regular volume effect
@@ -555,6 +576,7 @@ bool ScriptApi::scriptSetClipPan(int clipId, double pan)
 
     auto stack = timeline->model()->getClipEffectStackModel(clipId);
     if (!stack) return false;
+    ScriptMacro macro(m_win, i18n("Set clip pan"));
 
     // Ensure audiopan effect exists
     if (!stack->hasFilter(QStringLiteral("audiopan"))) {
@@ -565,8 +587,7 @@ bool ScriptApi::scriptSetClipPan(int clipId, double pan)
 
     // Pan value: 0.0 = full left, 0.5 = center, 1.0 = full right
     double normalized = qBound(0.0, (pan + 100.0) / 200.0, 1.0);
-    asset->setParameter(QStringLiteral("start"), QString::number(normalized, 'f', 3), true);
-    return true;
+    return scriptSetParamUndoable(asset, QStringLiteral("start"), QString::number(normalized, 'f', 3), i18n("Set clip pan"));
 }
 
 double ScriptApi::scriptGetClipPan(int clipId)
