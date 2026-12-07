@@ -96,6 +96,15 @@ public Q_SLOTS:
     Q_SCRIPTABLE bool scriptAddClipEffect(int clipId, const QString &effectId, const QStringList &paramKeys, const QStringList &paramValues);
     Q_SCRIPTABLE bool scriptRemoveClipEffect(int clipId, const QString &effectId);
     Q_SCRIPTABLE QString scriptGetClipEffects(int clipId);
+    /** @brief Asset ids of the effects on a timeline clip (e.g. "qtblend", "ae.fill"), in stack order. Names from scriptGetClipEffects are translated. */
+    Q_SCRIPTABLE QStringList scriptGetClipEffectIds(int clipId);
+    /** @brief Free text note stored on a timeline clip (producer property kdenlive:agent_note, saved with the project). Empty when none. */
+    Q_SCRIPTABLE QString scriptGetClipNote(int clipId);
+    Q_SCRIPTABLE bool scriptSetClipNote(int clipId, const QString &text);
+    /** @brief Open an undo group: every undoable change until scriptEndUndoGroup becomes one undo step named label. Groups nest. */
+    Q_SCRIPTABLE bool scriptBeginUndoGroup(const QString &label);
+    /** @brief Close the innermost undo group. False when no group is open. */
+    Q_SCRIPTABLE bool scriptEndUndoGroup();
     Q_SCRIPTABLE bool scriptSetEffectParam(int clipId, const QString &effectId, const QString &paramName, const QString &paramValue);
     Q_SCRIPTABLE QString scriptGetEffectParam(int clipId, const QString &effectId, const QString &paramName);
     Q_SCRIPTABLE bool scriptSetEffectExpression(int clipId, const QString &effectId, const QString &paramName, const QString &expression, double baseValue);
@@ -221,4 +230,5 @@ public Q_SLOTS:
 
 private:
     MainWindow *m_win;
+    int m_undoGroupDepth{0};
 };

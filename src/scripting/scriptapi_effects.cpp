@@ -263,6 +263,42 @@ QString ScriptApi::scriptGetClipEffects(int clipId)
     return stack->effectNames();
 }
 
+QStringList ScriptApi::scriptGetClipEffectIds(int clipId)
+{
+    QStringList ids;
+    auto timeline = m_win->getCurrentTimeline();
+    if (!timeline || !timeline->model()) return ids;
+    if (!timeline->model()->isClip(clipId)) return ids;
+    auto stack = timeline->model()->getClipEffectStackModel(clipId);
+    if (!stack) return ids;
+    for (int i = 0; i < stack->rowCount(); ++i) {
+        const auto effect = std::dynamic_pointer_cast<EffectItemModel>(stack->getEffectStackRow(i));
+        if (effect) ids << effect->getAssetId();
+    }
+    return ids;
+}
+
+QString ScriptApi::scriptGetClipNote(int clipId)
+{
+    auto timeline = m_win->getCurrentTimeline();
+    if (!timeline || !timeline->model() || !timeline->model()->isClip(clipId)) return QString();
+    auto producer = timeline->model()->getClipPtr(clipId)->getProducer();
+    if (!producer || !producer->is_valid()) return QString();
+    const char *note = producer->get("kdenlive:agent_note");
+    return note ? QString::fromUtf8(note) : QString();
+}
+
+bool ScriptApi::scriptSetClipNote(int clipId, const QString &text)
+{
+    auto timeline = m_win->getCurrentTimeline();
+    if (!timeline || !timeline->model() || !timeline->model()->isClip(clipId)) return false;
+    auto producer = timeline->model()->getClipPtr(clipId)->getProducer();
+    if (!producer) return false;
+    producer->set("kdenlive:agent_note", text.toUtf8().constData());
+    if (pCore->currentDoc()) pCore->currentDoc()->setModified(true);
+    return true;
+}
+
 bool ScriptApi::scriptSetEffectParam(int clipId, const QString &effectId, const QString &paramName, const QString &paramValue)
 {
     auto timeline = m_win->getCurrentTimeline();

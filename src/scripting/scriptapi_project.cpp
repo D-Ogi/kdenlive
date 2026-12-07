@@ -110,8 +110,26 @@ bool ScriptApi::scriptSaveProjectAs(const QString &filePath)
     return true;
 }
 
+bool ScriptApi::scriptBeginUndoGroup(const QString &label)
+{
+    if (!m_win->m_commandStack || !m_win->m_commandStack->activeStack()) return false;
+    m_win->m_commandStack->activeStack()->beginMacro(label);
+    ++m_undoGroupDepth;
+    return true;
+}
+
+bool ScriptApi::scriptEndUndoGroup()
+{
+    if (m_undoGroupDepth <= 0 || !m_win->m_commandStack || !m_win->m_commandStack->activeStack()) return false;
+    m_win->m_commandStack->activeStack()->endMacro();
+    --m_undoGroupDepth;
+    return true;
+}
+
 bool ScriptApi::scriptUndo(int steps)
 {
+    // QUndoStack must not undo while a macro is being recorded
+    if (m_undoGroupDepth > 0) return false;
     if (!m_win->m_commandStack || !m_win->m_commandStack->activeStack()) return false;
     int done = 0;
     for (int i = 0; i < steps; ++i) {
@@ -124,6 +142,7 @@ bool ScriptApi::scriptUndo(int steps)
 
 bool ScriptApi::scriptRedo(int steps)
 {
+    if (m_undoGroupDepth > 0) return false;
     if (!m_win->m_commandStack || !m_win->m_commandStack->activeStack()) return false;
     int done = 0;
     for (int i = 0; i < steps; ++i) {

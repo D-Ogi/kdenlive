@@ -189,6 +189,7 @@ public:
     friend class TimelineModel;
     friend class TimelineItemModel;
     friend class TimelineController;
+    friend class ScriptApi;
     friend struct TimelineFunctions;
     friend class OtioExport;
     friend class OtioImport;

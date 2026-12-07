@@ -19,8 +19,8 @@
 #include "trackmodel.hpp"
 #include <QDebug>
 #include <effects/effectsrepository.hpp>
-#include <mlt++/MltProducer.h>
 #include <limits>
+#include <mlt++/MltProducer.h>
 #include <utility>
 
 ClipModel::ClipModel(const std::shared_ptr<TimelineModel> &parent, std::shared_ptr<Mlt::Producer> prod, const QString &binClipId, int id,
@@ -139,6 +139,10 @@ int ClipModel::construct(const std::shared_ptr<TimelineModel> &parent, const QSt
     }
     clip->m_effectStack->importEffects(producer, state, result.second, originalDecimalPoint);
     clip->m_clipMarkerModel->setReferenceModel(binClip->getMarkerModel(), speed);
+    // Free text note set through the scripting API: it lives on the playlist entry, restore it on load
+    if (producer->property_exists("kdenlive:agent_note")) {
+        clip->m_producer->set("kdenlive:agent_note", producer->get("kdenlive:agent_note"));
+    }
     return id;
 }
 
@@ -916,8 +920,7 @@ void ClipModel::refreshProducerFromBin(int trackId, PlaylistState::ClipState sta
         in = int(clampedIn);
         out = int(clampedOut);
         // Prevent going out of the clip's range.
-        const qint64 maxOut64 = qBound<qint64>(qint64(0), qRound64(double(m_producer->get_length()) * speedRatio) - 1,
-                               qint64(std::numeric_limits<int>::max()));
+        const qint64 maxOut64 = qBound<qint64>(qint64(0), qRound64(double(m_producer->get_length()) * speedRatio) - 1, qint64(std::numeric_limits<int>::max()));
         out = qMin(out, int(maxOut64));
         m_speed = speed;
     }
@@ -959,7 +962,13 @@ void ClipModel::refreshProducerFromBin(int trackId, PlaylistState::ClipState sta
     // Q_ASSERT(binClip->statusReady());
     std::shared_ptr<Mlt::Producer> binProducer = binClip->getTimelineProducer(trackId, m_id, state, stream, m_speed, secondPlaylist, remapInfo);
     int length = m_producer->get_int("length");
+    // The note set through the scripting API lives on the timeline producer: carry it over
+    const bool hasAgentNote = m_producer->property_exists("kdenlive:agent_note");
+    const QByteArray agentNote = hasAgentNote ? QByteArray(m_producer->get("kdenlive:agent_note")) : QByteArray();
     m_producer = std::move(binProducer);
+    if (hasAgentNote) {
+        m_producer->set("kdenlive:agent_note", agentNote.constData());
+    }
     if (m_endlessResize && m_producer->parent().get_length() < length) {
         // if endless resize is enabled, we have to carry the length over from
         // the other instance, as we might have extended it in a previous
@@ -1383,7 +1392,7 @@ void ClipModel::passTimelineProperties(const std::shared_ptr<ClipModel> &other)
     READ_LOCK();
     Mlt::Properties source(m_producer->get_properties());
     Mlt::Properties dest(other->service()->get_properties());
-    dest.pass_list(source, "kdenlive:hide_keyframes,kdenlive:activeeffect");
+    dest.pass_list(source, "kdenlive:hide_keyframes,kdenlive:activeeffect,kdenlive:agent_note");
 }
 
 bool ClipModel::canBeVideo() const
