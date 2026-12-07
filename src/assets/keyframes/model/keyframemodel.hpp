@@ -190,6 +190,10 @@ public:
     static const QMap<KeyframeType::KeyframeEnum, QString> getKeyframeTypes();
     /** @brief Used for testing */
     int keyframesCount() const;
+    /** @brief Rebuild all keyframes from the parameter's current value in the asset model (no undo entry).
+     * refresh() only updates and adds keyframes; this also drops the ones the new value no longer has.
+     * Used after a script sets the parameter directly, so the panel shows what MLT renders. */
+    void resyncFromAsset();
     QList<QVariant> testSerializeKeyframes() const;
 
 protected:

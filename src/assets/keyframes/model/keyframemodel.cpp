@@ -1319,8 +1319,15 @@ void KeyframeModel::parseAnimProperty(const QString &prop, int in, int out, Fun 
                 // Always add a keyframe at start pos
                 addKeyframe(GenTime(in, pCore->getCurrentFps()), convertFromMltType(type), value, false, undo, redo);
             } else if (frame == in && hasKeyframe(GenTime(in))) {
-                // First keyframe already exists, adjust its value
-                updateKeyframe(GenTime(frame, pCore->getCurrentFps()), value, false, undo, redo, false);
+                // First keyframe already exists, adjust its value and its type. Updating only the value wrote the
+                // keyframe back to MLT with the old type, so a re-parse lost the first keyframe's interpolation.
+                const GenTime firstPos(frame, pCore->getCurrentFps());
+                const auto old = m_keyframeList[firstPos];
+                auto operation = updateKeyframe_lambda(firstPos, convertFromMltType(type), value, false, false);
+                auto reverse = updateKeyframe_lambda(firstPos, old.first, old.second, false, false);
+                if (operation()) {
+                    UPDATE_UNDO_REDO(operation, reverse, undo, redo);
+                }
                 continue;
             }
             addKeyframe(GenTime(frame, pCore->getCurrentFps()), convertFromMltType(type), value, false, undo, redo);
@@ -1585,6 +1592,25 @@ void KeyframeModel::refresh(int in, int out)
         qDebug() << "WARNING : unable to access keyframe's model";
         return;
     }
+}
+
+void KeyframeModel::resyncFromAsset()
+{
+    Q_ASSERT(m_index.isValid());
+    auto ptr = m_model.lock();
+    if (!ptr) {
+        return;
+    }
+    const QString animData = ptr->data(m_index, AssetParameterModel::ValueRole).toString();
+    if (m_paramType == ParamType::Roto_spline || !AssetParameterModel::isAnimated(m_paramType) || animData.isEmpty()) {
+        refresh();
+        return;
+    }
+    Fun undo = []() { return true; };
+    Fun redo = []() { return true; };
+    parseAnimProperty(animData, -1, -1, undo, redo);
+    Q_EMIT dataChanged(index(0), index(int(m_keyframeList.size())), {});
+    Q_EMIT modelChanged();
 }
 
 void KeyframeModel::reset()

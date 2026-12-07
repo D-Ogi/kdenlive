@@ -80,24 +80,60 @@ inline bool scriptIsItemId(const std::shared_ptr<TimelineItemModel> &m, int id)
  * @brief Change a parameter the way the UI does: one entry on the undo stack, model and panel notified.
  *  * Extra pairs (name, old value, new value) are changed in the same step (used for "disable").
  */
-inline bool scriptSetParamUndoable(const std::shared_ptr<AssetParameterModel> &asset, const QString &name, const QString &value, const QString &label,
+/** @brief The keyframe model of an animated parameter, or nullptr (not animated, or no such parameter). */
+inline KeyframeModel *scriptKeyModel(const std::shared_ptr<AssetParameterModel> &asset, const QString &name)
+{
+    auto list = asset->getKeyframeModel();
+    const QModelIndex ix = asset->getParamIndexFromName(name);
+    return list && ix.isValid() ? list->getKeyModel(QPersistentModelIndex(ix)) : nullptr;
+}
+
+/** @brief A plain value for an animated parameter in Kdenlive's own form, "<first frame>=value".
+ * A plain number goes into MLT as a double and the keyframe model (what the effect panel draws) never sees it;
+ * the panel itself always writes keyframes. Other values are returned unchanged. */
+inline QString scriptKeyedValue(const std::shared_ptr<AssetParameterModel> &asset, const QString &name, const QString &value)
+{
+    if (value.isEmpty() || value.contains(QLatin1Char('=')) || !scriptKeyModel(asset, name)) {
+        return value;
+    }
+    const QModelIndex ix = asset->getParamIndexFromName(name);
+    const int in = asset->data(ix, AssetParameterModel::RelativePosRole).toBool() ? 0 : asset->data(ix, AssetParameterModel::ParentInRole).toInt();
+    return QStringLiteral("%1=%2").arg(in).arg(value);
+}
+
+/** @brief After a direct set, rebuild the parameter's keyframes from its value so the panel shows it. */
+inline void scriptResyncKeyframes(const std::shared_ptr<AssetParameterModel> &asset, const QString &name)
+{
+    if (KeyframeModel *km = scriptKeyModel(asset, name)) {
+        km->resyncFromAsset();
+    }
+}
+
+inline bool scriptSetParamUndoable(const std::shared_ptr<AssetParameterModel> &asset, const QString &name, const QString &rawValue, const QString &label,
                                    const QStringList &extraNames = {}, const QStringList &extraOld = {}, const QStringList &extraNew = {})
 {
     // Works for visible rows and for derived/hidden params (e.g. shader_param.color_r)
+    const QString value = scriptKeyedValue(asset, name, rawValue);
     const QString old = asset->getParam(name);
     if (old == value && extraNames.isEmpty()) {
         return true;
     }
     Fun undo = [asset, name, old, extraNames, extraOld]() {
         asset->setParameter(name, old, true);
-        for (int i = 0; i < extraNames.size(); ++i)
+        scriptResyncKeyframes(asset, name);
+        for (int i = 0; i < extraNames.size(); ++i) {
             asset->setParameter(extraNames.at(i), extraOld.at(i), true);
+            scriptResyncKeyframes(asset, extraNames.at(i));
+        }
         return true;
     };
     Fun redo = [asset, name, value, extraNames, extraNew]() {
         asset->setParameter(name, value, true);
-        for (int i = 0; i < extraNames.size(); ++i)
+        scriptResyncKeyframes(asset, name);
+        for (int i = 0; i < extraNames.size(); ++i) {
             asset->setParameter(extraNames.at(i), extraNew.at(i), true);
+            scriptResyncKeyframes(asset, extraNames.at(i));
+        }
         return true;
     };
     redo();
