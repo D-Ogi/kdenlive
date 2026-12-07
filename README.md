@@ -22,7 +22,10 @@ The fork was first made on an earlier Kdenlive. That line is on `master`, at com
 
 - the expression engine (QuickJS): expressions on effect parameters, the expression editor and its templates (`src/expressions/`);
 - the shader editor in the effect panel, and the parameters it reads from the shader source (`shadereditorwidget`, `shaderparamparser`);
-- the roto brush: brush strokes, live preview and overlay modes for the object mask (automask).
+- the roto brush: brush strokes, live preview and overlay modes for the object mask (automask);
+- the map widget in the effect panel of the map clip, to drag and zoom the map (the map clip's parameters are set as numbers);
+- the variable font axes in the Titler (weight, width, slant, optical size) and its filter of variable fonts;
+- the menu entry that imports an After Effects preset (the script call `scriptImportAepPreset` does it).
 
 ## Building
 
