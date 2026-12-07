@@ -11,6 +11,7 @@ DESTINATION ${KDE_INSTALL_DATADIR}${DATA_INSTALL_PREFIX}/effects)
 INSTALL (FILES
 
 ae_gaussian_blur.json
+ae_hue_saturation.json
 ae_glow.json
 ae_optics_compensation.json
 ae_noise_hls.json

@@ -3,6 +3,9 @@
 
 #include "scriptapi.h"
 #include "scriptapi_helpers.h"
+#include <QCoreApplication>
+#include <QElapsedTimer>
+#include <QEventLoop>
 
 QString ScriptApi::scriptImportAepPreset(const QString &aepFilePath, const QString &presetName)
 {
@@ -232,8 +235,14 @@ QStringList ScriptApi::scriptImportMedia(const QStringList &filePaths, const QSt
         }
         // Import new clip
         ClipCreator::createClipFromFile(path, folder, model);
-        // Retrieve the newly created bin ID
+        // Clip creation is asynchronous: pump the event loop until the clip shows up (max 10 s).
         QStringList newIds = model->getClipByUrl(QFileInfo(path));
+        QElapsedTimer waited;
+        waited.start();
+        while (newIds.isEmpty() && waited.elapsed() < 10000) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+            newIds = model->getClipByUrl(QFileInfo(path));
+        }
         if (!newIds.isEmpty()) {
             binIds.append(newIds.first());
         }
