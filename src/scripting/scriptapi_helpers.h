@@ -91,6 +91,18 @@ inline KeyframeModel *scriptKeyModel(const std::shared_ptr<AssetParameterModel> 
 /** @brief A plain value for an animated parameter in Kdenlive's own form, "<first frame>=value".
  * A plain number goes into MLT as a double and the keyframe model (what the effect panel draws) never sees it;
  * the panel itself always writes keyframes. Other values are returned unchanged. */
+/** @brief The number a parameter holds at its first key: "0.5", "0=0.5" and "12~=0.5;40=1" all give 0.5.
+ *  Animated parameters are stored as keys: Kdenlive's panel and scriptSetParamUndoable write "in=value". */
+inline double scriptFirstNumber(const QString &value, double fallback = 0.0)
+{
+    QString v = value.section(QLatin1Char(';'), 0, 0).trimmed();
+    const int eq = v.indexOf(QLatin1Char('='));
+    if (eq >= 0) v = v.mid(eq + 1).trimmed();
+    bool ok = false;
+    const double d = v.toDouble(&ok);
+    return ok ? d : fallback;
+}
+
 inline QString scriptKeyedValue(const std::shared_ptr<AssetParameterModel> &asset, const QString &name, const QString &value)
 {
     if (value.isEmpty() || value.contains(QLatin1Char('=')) || !scriptKeyModel(asset, name)) {

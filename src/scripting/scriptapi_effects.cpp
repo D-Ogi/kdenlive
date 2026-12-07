@@ -480,7 +480,7 @@ double ScriptApi::scriptGetClipOpacity(int clipId)
         auto effect = std::static_pointer_cast<EffectItemModel>(stack->getEffectStackRow(i));
         if (effect && effect->getAssetId() == QLatin1String("qtblend")) {
             QString val = effect->filter().get("opacity");
-            return val.isEmpty() ? 1.0 : val.toDouble() / 100.0;
+            return val.isEmpty() ? 1.0 : scriptFirstNumber(val, 100.0) / 100.0;
         }
     }
     return 1.0;
@@ -625,8 +625,8 @@ double ScriptApi::scriptGetClipVolume(int clipId)
     if (!stack) return 0.0;
 
     auto effect = scriptVolumeEffect(stack).first;
-    if (!effect || effect->filter().get_int("disable") == 1) return 0.0; // none or disabled = unity gain
-    return effect->filter().get_double("level");
+    if (!effect || effect->filter().get_int("disable") == 1) return 0.0;             // none or disabled = unity gain
+    return scriptFirstNumber(QString::fromUtf8(effect->filter().get("level")), 0.0); // "0=-6" when keyed
 }
 
 bool ScriptApi::scriptSetAudioFade(int clipId, int fadeInFrames, int fadeOutFrames)
@@ -692,7 +692,7 @@ double ScriptApi::scriptGetClipPan(int clipId)
     QString val = asset->getParam(QStringLiteral("start"));
     if (val.isEmpty()) return 0.0;
     // Convert 0.0-1.0 back to -100..+100
-    return (val.toDouble() * 200.0) - 100.0;
+    return (scriptFirstNumber(val, 0.5) * 200.0) - 100.0;
 }
 
 bool ScriptApi::scriptSetPlaybackSpeed(double speed)
