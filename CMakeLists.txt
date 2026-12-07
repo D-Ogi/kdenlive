@@ -34,6 +34,13 @@ if(UNIX AND NOT APPLE AND NOT ANDROID AND NOT HAIKU)
 endif()
 option(USE_DBUS "Build components using DBus" ${USE_DBUS_DEFAULT})
 
+# The scripting API (ScriptApi, org.kde.kdenlive.scripting) lives on D-Bus. Craft passes
+# -DUSE_DBUS=OFF on Windows (blueprint), so force it on unless explicitly disabled.
+option(KDENLIVE_SCRIPT_API "Build the D-Bus scripting API (forces USE_DBUS=ON)" ON)
+if(KDENLIVE_SCRIPT_API)
+    set(USE_DBUS ON CACHE BOOL "Build components using DBus" FORCE)
+endif()
+
 option(BUILD_DESIGNERPLUGIN "Build plugin for Qt Designer" OFF)
 
 # Minimum versions of main dependencies.
