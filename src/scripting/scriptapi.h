@@ -3,6 +3,11 @@
 
 #pragma once
 
+#ifndef NODBUS
+#include <QtDBus/qtdbusglobal.h>
+#else
+#define Q_NOREPLY
+#endif
 #include <QList>
 #include <QObject>
 #include <QString>
