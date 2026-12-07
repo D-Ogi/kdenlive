@@ -26,11 +26,6 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 
 #include <mlt++/Mlt.h>
 
-#include <locale>
-#ifdef Q_OS_MAC
-#include <xlocale.h>
-#endif
-
 #include <QStandardPaths>
 #include <lib/localeHandling.h>
 #include <utility>
@@ -42,10 +37,14 @@ DocumentValidator::DocumentValidator(const QDomDocument &doc, QUrl documentUrl)
 {
 }
 
-QPair<bool, QString> DocumentValidator::validate(const double currentVersion)
+QPair<bool, QString> DocumentValidator::validate(const double currentVersion, const int currentPatchVersion)
 {
     Q_EMIT pCore->loadingMessageNewStage(i18n("Validating project…"), 0);
     QDomElement mlt = m_doc.firstChildElement(QStringLiteral("mlt"));
+    if (mlt.isNull()) {
+        mlt = m_doc.firstChildElement(QStringLiteral("westley"));
+    }
+
     // At least the root element must be there
     if (mlt.isNull()) {
         return QPair<bool, QString>(false, QString());
@@ -59,16 +58,14 @@ QPair<bool, QString> DocumentValidator::validate(const double currentVersion)
         m_doc.setContent(playlist);
         mlt = m_doc.firstChildElement(QStringLiteral("mlt"));
         kdenliveDoc = mlt.firstChildElement(QStringLiteral("kdenlivedoc"));
-    } else if (rootDir.isEmpty()) {
-        mlt.setAttribute(QStringLiteral("root"), m_url.adjusted(QUrl::RemoveFilename | QUrl::StripTrailingSlash).toLocalFile());
     }
 
     QLocale documentLocale = QLocale::c(); // Document locale for conversion. Previous MLT / Kdenlive versions used C locale by default
     QDomElement main_playlist;
     QDomNodeList playlists = m_doc.elementsByTagName(QStringLiteral("playlist"));
     for (int i = 0; i < playlists.count(); i++) {
-        if (playlists.at(i).toElement().attribute(QStringLiteral("id")) == QLatin1String("main bin") ||
-            playlists.at(i).toElement().attribute(QStringLiteral("id")) == QLatin1String("main_bin")) {
+        if (playlists.at(i).toElement().attribute(QStringLiteral("id")) == QLatin1String("main_bin") ||
+            playlists.at(i).toElement().attribute(QStringLiteral("id")) == QLatin1String("main bin")) {
             main_playlist = playlists.at(i).toElement();
             break;
         }
@@ -96,9 +93,11 @@ QPair<bool, QString> DocumentValidator::validate(const double currentVersion)
     }
 
     double version = -1;
+    int patchVersion = 0;
     if (kdenliveDoc.isNull() || !kdenliveDoc.hasAttribute(QStringLiteral("version"))) {
         // Newer Kdenlive document version
         version = Xml::getXmlProperty(main_playlist, QStringLiteral("kdenlive:docproperties.version")).toDouble();
+        patchVersion = Xml::getXmlProperty(main_playlist, QStringLiteral("kdenlive:docproperties.patchversion")).toInt();
     } else {
         bool ok;
         version = documentLocale.toDouble(kdenliveDoc.attribute(QStringLiteral("version")), &ok);
@@ -156,7 +155,7 @@ QPair<bool, QString> DocumentValidator::validate(const double currentVersion)
     }
 
     // Upgrade the document to the latest version
-    if (!upgrade(version, currentVersion)) {
+    if (!upgrade(version, patchVersion, currentVersion, currentPatchVersion)) {
         return QPair<bool, QString>(false, QString());
     }
 
@@ -175,12 +174,42 @@ QPair<bool, QString> DocumentValidator::validate(const double currentVersion)
     return QPair<bool, QString>(true, changedDecimalPoint);
 }
 
-bool DocumentValidator::upgrade(double version, const double currentVersion)
+bool DocumentValidator::upgradePatchVersion(double version, int patchVersion)
+{
+    if (version == 1.1) {
+        if (patchVersion < 1) {
+            // Kdenlive document 1.1 patch level 0
+            // MLT introduced an anchor_point parameter in filter_qtblend.
+            // By default, the new rotation point is at center (0.5, 0.5)
+            // That breaks compatibility with older projects not having the
+            // rotate_center property set, where top-left rotation is expected.
+            QDomNodeList filters = m_doc.elementsByTagName(QStringLiteral("filter"));
+            for (int i = 0; i < filters.count(); ++i) {
+                QDomElement filter = filters.at(i).toElement();
+                if (Xml::getXmlProperty(filter, QStringLiteral("kdenlive_id")) == QLatin1String("qtblend")) {
+                    // Found a qtblend filter
+                    if (Xml::getXmlProperty(filter, QStringLiteral("rotate_center")) != QLatin1String("1") &&
+                        !Xml::hasXmlProperty(filter, QStringLiteral("rotate_anchor"))) {
+                        // Requires adjusting
+                        Xml::setXmlProperty(filter, QStringLiteral("rotate_anchor"), QStringLiteral("0 0"));
+                        m_modified = true;
+                    }
+                }
+            }
+        }
+    }
+    return true;
+}
+
+bool DocumentValidator::upgrade(double version, int patchVersion, const double currentVersion, int currentPatchVersion)
 {
     qCDebug(KDENLIVE_LOG) << "Opening a document with version " << version << " / " << currentVersion;
 
     // No conversion needed
     if (qFuzzyCompare(version, currentVersion)) {
+        if (patchVersion < currentPatchVersion) {
+            return upgradePatchVersion(version, patchVersion);
+        }
         return true;
     }
 
@@ -223,6 +252,7 @@ bool DocumentValidator::upgrade(double version, const double currentVersion)
         QDomNode tractor = m_doc.elementsByTagName(QStringLiteral("tractor")).at(0);
         QDomNode multitrack = m_doc.elementsByTagName(QStringLiteral("multitrack")).at(0);
         QDomNodeList playlists = m_doc.elementsByTagName(QStringLiteral("playlist"));
+        QDomNodeList transitions = m_doc.elementsByTagName(QStringLiteral("transition"));
 
         QDomNode props = m_doc.elementsByTagName(QStringLiteral("properties")).at(0).toElement();
         QString profile = props.toElement().attribute(QStringLiteral("videoprofile"));
@@ -260,7 +290,9 @@ bool DocumentValidator::upgrade(double version, const double currentVersion)
                     blank_track.setAttribute(QStringLiteral("hide"), QStringLiteral("video"));
                 }
             }
-        } else
+        } else {
+            QMap<int, int> updatedTrackOrder;
+            int playlistPosition = 0;
             for (int i = 0; i < max; ++i) {
                 QDomNode n = playlists.at(i);
                 westley.insertBefore(n, QDomNode());
@@ -274,16 +306,24 @@ bool DocumentValidator::upgrade(double version, const double currentVersion)
                 if (playlist_id.isEmpty()) {
                     playlist_id = QStringLiteral("black_track");
                     pl.setAttribute(QStringLiteral("id"), playlist_id);
+                } else {
+                    bool ok = false;
+                    if (playlist_id.length() > 8) {
+                        QString tmp = playlist_id;
+                        playlistPosition = tmp.remove(0, 8).toInt(&ok) + 1;
+                    }
+                    if (!ok) {
+                        qDebug() << "::: Unexpected playlist id: " << playlist_id;
+                        playlistPosition++;
+                        const QList<int> existingPositions = updatedTrackOrder.values();
+                        while (existingPositions.contains(playlistPosition)) {
+                            playlistPosition++;
+                        }
+                    }
                 }
+                updatedTrackOrder.insert(i, playlistPosition);
                 track.setAttribute(QStringLiteral("producer"), playlist_id);
-// tractor.appendChild(track);
-#define KEEP_TRACK_ORDER 1
-#ifdef KEEP_TRACK_ORDER
-                tractor.insertAfter(track, QDomNode());
-#else
-                // Insert the new track in an order that hopefully matches the 3 video, then 2 audio tracks of Kdenlive 0.7.0
-                // insertion sort - O( tracks*tracks )
-                // Note, this breaks _all_ transitions - but you can move them up and down afterwards.
+                // Insert the new track in an order that matches the 3 video, then 2 audio tracks of Kdenlive 0.7.0
                 QDomElement tractor_elem = tractor.toElement();
                 if (!tractor_elem.isNull()) {
                     QDomNodeList tracks = tractor_elem.elementsByTagName("track");
@@ -292,14 +332,19 @@ bool DocumentValidator::upgrade(double version, const double currentVersion)
                         tractor.insertAfter(track, QDomNode());
                     } else {
                         bool inserted = false;
-                        for (int i = 0; i < size; ++i) {
-                            QDomElement track_elem = tracks.at(i).toElement();
+                        for (int j = 0; j < size; ++j) {
+                            QDomElement track_elem = tracks.at(j).toElement();
                             if (track_elem.isNull()) {
                                 tractor.insertAfter(track, QDomNode());
                                 inserted = true;
                                 break;
                             } else {
-                                if (playlist_id < track_elem.attribute("producer")) {
+                                QString currentPlaylistId = track_elem.attribute("producer");
+                                int currentPlaylistIndex = 0;
+                                if (currentPlaylistId.startsWith(QLatin1String("playlist"))) {
+                                    currentPlaylistIndex = currentPlaylistId.remove(0, 8).toInt() + 1;
+                                }
+                                if (playlistPosition < currentPlaylistIndex) {
                                     tractor.insertBefore(track, track_elem);
                                     inserted = true;
                                     break;
@@ -315,12 +360,31 @@ bool DocumentValidator::upgrade(double version, const double currentVersion)
                     qCWarning(KDENLIVE_LOG) << "tractor was not a QDomElement";
                     tractor.insertAfter(track, QDomNode());
                 }
-#endif
             }
+            // Now fix transitions tracks
+            for (int i = 0; i < transitions.count(); ++i) {
+                QDomElement tr = transitions.at(i).toElement();
+                if (tr.hasAttribute(QStringLiteral("a_track"))) {
+                    int a_track = tr.attribute(QStringLiteral("a_track")).toInt();
+                    if (updatedTrackOrder.contains(a_track)) {
+                        tr.setAttribute(QStringLiteral("a_track"), updatedTrackOrder.value(a_track));
+                    } else {
+                        qCWarning(KDENLIVE_LOG) << "Unexpected transition a_track: " << a_track << ", Current map: " << updatedTrackOrder;
+                    }
+                }
+                if (tr.hasAttribute(QStringLiteral("b_track"))) {
+                    int b_track = tr.attribute(QStringLiteral("b_track")).toInt();
+                    if (updatedTrackOrder.contains(b_track)) {
+                        tr.setAttribute(QStringLiteral("b_track"), updatedTrackOrder.value(b_track));
+                    } else {
+                        qCWarning(KDENLIVE_LOG) << "Unexpected transition b_track: " << b_track << ", Current map: " << updatedTrackOrder;
+                    }
+                }
+            }
+        }
         tractor.removeChild(multitrack);
 
         // audio track mixing transitions should not be added to track view, so add required attribute
-        QDomNodeList transitions = m_doc.elementsByTagName(QStringLiteral("transition"));
         max = transitions.count();
         for (int i = 0; i < max; ++i) {
             QDomElement tr = transitions.at(i).toElement();
@@ -548,8 +612,25 @@ bool DocumentValidator::upgrade(double version, const double currentVersion)
                     if (!wproducer.attribute(QStringLiteral("description")).isEmpty()) {
                         kproducer.setAttribute(QStringLiteral("description"), wproducer.attribute(QStringLiteral("description")));
                     }
-                    kproducer.setAttribute(QStringLiteral("resource"), wproducer.attribute(QStringLiteral("resource")));
+                    const QString resource = wproducer.attribute(QStringLiteral("resource"));
+                    kproducer.setAttribute(QStringLiteral("resource"), resource);
+                    if (!resource.isEmpty()) {
+                        Xml::setXmlProperty(wproducer, QStringLiteral("resource"), resource);
+                    }
+                    const QString length = wproducer.attribute(QStringLiteral("duration"));
+                    if (!length.isEmpty()) {
+                        Xml::setXmlProperty(wproducer, QStringLiteral("length"), length);
+                    }
                     kproducer.setAttribute(QStringLiteral("type"), wproducer.attribute(QStringLiteral("type")));
+                    bool ok;
+                    int type = wproducer.attribute(QStringLiteral("type")).toInt(&ok);
+                    if (ok) {
+                        if (type == ClipType::AV || type == ClipType::Audio || type == ClipType::Video) {
+                            Xml::setXmlProperty(wproducer, QStringLiteral("mlt_service"), QStringLiteral("avformat"));
+                        } else if (type == ClipType::Image) {
+                            Xml::setXmlProperty(wproducer, QStringLiteral("mlt_service"), QStringLiteral("qimage"));
+                        }
+                    }
                     // Testing fix for 358
                     if (!wproducer.attribute(QStringLiteral("aspect_ratio")).isEmpty()) {
                         kproducer.setAttribute(QStringLiteral("aspect_ratio"), wproducer.attribute(QStringLiteral("aspect_ratio")));
@@ -630,7 +711,7 @@ bool DocumentValidator::upgrade(double version, const double currentVersion)
             if (avfile.isNull()) {
                 qCWarning(KDENLIVE_LOG) << "found an <avfile /> that is not a QDomElement";
             } else {
-                QString id = avfile.attribute(QStringLiteral("id"));
+                const QString id = avfile.attribute(QStringLiteral("id"));
                 // this is horrible, must be rewritten, it's just for test
                 for (int j = 0; j < kproducers.count(); ++j) {
                     if (kproducers.at(j).toElement().attribute(QStringLiteral("id")) == id) {
@@ -867,38 +948,20 @@ bool DocumentValidator::upgrade(double version, const double currentVersion)
                 mlt.insertBefore(pr, firstProd);
             }
         }
-        // TODO MLT7: port?
-        /*int profileWidth;
-        int profileHeight;
-        if (profile.isNull()) {
-            // could not find profile info, set PAL
-            profileWidth = 720;
-            profileHeight = 576;
-        } else {
-            profileWidth = profile.attribute(QStringLiteral("width")).toInt();
-            profileHeight = profile.attribute(QStringLiteral("height")).toInt();
-        }
+
+        // Audio tracks were above video tracks at that time, move them below
+
+        // Composite transitions need a geometry parameter otherwise they are created with opacity = 0
         QDomNodeList transitions = m_doc.elementsByTagName(QStringLiteral("transition"));
         max = transitions.count();
         for (int i = 0; i < max; ++i) {
-
             QDomElement trans = transitions.at(i).toElement();
-            int out = trans.attribute(QStringLiteral("out")).toInt() - trans.attribute(QStringLiteral("in")).toInt();
-            QString geom = Xml::getXmlProperty(trans, QStringLiteral("geometry"));
-            Mlt::Geometry *g = new Mlt::Geometry(geom.toUtf8().data(), out, profileWidth, profileHeight);
-            Mlt::GeometryItem item;
-            if (g->next_key(&item, out) == 0) {
-                // We have a keyframe just after last frame, try to move it to last frame
-                if (item.frame() == out + 1) {
-                    item.frame(out);
-                    g->insert(item);
-                    g->remove(out + 1);
-                    Xml::setXmlProperty(trans, QStringLiteral("geometry"), QString::fromLatin1(g->serialise()));
+            if (trans.attribute(QStringLiteral("mlt_service")) == QLatin1String("composite")) {
+                if (!trans.hasAttribute(QStringLiteral("geometry"))) {
+                    trans.setAttribute(QStringLiteral("geometry"), QStringLiteral("0 0 100% 100% 1"));
                 }
             }
-            delete g;
-
-        }*/
+        }
     }
 
     if (version <= 0.87) {
@@ -1434,7 +1497,7 @@ bool DocumentValidator::upgrade(double version, const double currentVersion)
                     prod.setAttribute(QStringLiteral("id"), id + QStringLiteral(":1"));
                     slowmoIds << id;
                     Xml::setXmlProperty(prod, QStringLiteral("mlt_service"), QStringLiteral("timewarp"));
-                    QString resource = Xml::getXmlProperty(prod, QStringLiteral("resource"));
+                    QString resource = QDir::cleanPath(Xml::getXmlProperty(prod, QStringLiteral("resource")));
                     Xml::setXmlProperty(prod, QStringLiteral("warp_resource"), resource.section(QLatin1Char('?'), 0, 0));
                     Xml::setXmlProperty(prod, QStringLiteral("warp_speed"), resource.section(QLatin1Char('?'), 1).section(QLatin1Char(':'), 0, 0));
                     Xml::setXmlProperty(prod, QStringLiteral("resource"),
@@ -1936,13 +1999,15 @@ bool DocumentValidator::upgrade(double version, const double currentVersion)
             }
         }
     }*/
+
+    upgradePatchVersion(currentVersion, 0);
     m_modified = true;
     return true;
 }
 
 void DocumentValidator::convertSubtitles()
 {
-    const QSize frameSize = pCore->getCurrentFrameDisplaySize();
+    QSize frameSize;
 
     // Subtitles: use .ass format store subtitles instead of .srt
     QDomNodeList tractors = m_doc.firstChildElement("mlt").elementsByTagName("tractor");
@@ -1953,6 +2018,16 @@ void DocumentValidator::convertSubtitles()
         oldSubData = Xml::getXmlProperty(tractors.at(i).toElement(), QStringLiteral("kdenlive:sequenceproperties.subtitlesList"));
         if (oldSubData.isEmpty() || processedSubtitleFiles.contains(oldSubData)) {
             continue;
+        }
+        if (frameSize.isNull()) {
+            QDomElement profile = m_doc.firstChildElement("mlt").firstChildElement("profile");
+            if (!profile.isNull()) {
+                frameSize = QSize(profile.attribute(QStringLiteral("width")).toInt(), profile.attribute(QStringLiteral("height")).toInt());
+            }
+            if (!frameSize.isValid() || frameSize.width() <= 10 || frameSize.width() > 8000 || frameSize.height() <= 10 || frameSize.height() > 8000) {
+                // Invalid profile, reset to pal
+                frameSize = QSize(720, 576);
+            }
         }
         processedSubtitleFiles << oldSubData;
         tractor = tractors.at(i).toElement();
@@ -1967,7 +2042,7 @@ void DocumentValidator::convertSubtitles()
             if (effect.isNull()) {
                 continue;
             }
-            QString service = Xml::getXmlProperty(effect, QStringLiteral("mlt_service"));
+            const QString service = Xml::getXmlProperty(effect, QStringLiteral("mlt_service"));
             if (service == QLatin1String("avfilter.subtitles")) {
                 if (Xml::getXmlProperty(effect, QStringLiteral("av.filename")).endsWith(QLatin1String(".ass"))) {
                     // Already in the new format, abort
@@ -2081,6 +2156,7 @@ void DocumentValidator::convertSubtitles()
         }
 
         auto json = QJsonDocument::fromJson(oldSubData.toUtf8());
+        bool subtitlesFound = false;
         if (json.isArray()) {
             QJsonArray subtitlesList(json.array());
             QJsonArray newSubtitlesList;
@@ -2088,8 +2164,16 @@ void DocumentValidator::convertSubtitles()
             for (int i = 0; i < subtitlesList.size(); i++) {
                 QJsonObject sub = subtitlesList.at(i).toObject();
                 QString path = sub[QLatin1String("file")].toString();
-                sub.insert("file", path.replace(path.lastIndexOf(".srt"), 4, ".ass"));
-                newSubtitlesList.push_back(sub);
+                if (path.endsWith(QLatin1String(".srt"))) {
+                    sub.insert("file", path.replace(path.lastIndexOf(".srt"), 4, ".ass"));
+                    newSubtitlesList.push_back(sub);
+                    subtitlesFound = true;
+                } else {
+                    // Nothing to do
+                }
+            }
+            if (!subtitlesFound) {
+                return;
             }
             QJsonDocument newJson(newSubtitlesList);
             QString newSubData = QString::fromUtf8(newJson.toJson());
@@ -2208,7 +2292,9 @@ void DocumentValidator::convertSubtitles()
                 }
             }
         }
-        m_modified = true;
+        if (subtitlesFound) {
+            m_modified = true;
+        }
     }
 }
 
@@ -2481,7 +2567,7 @@ QString DocumentValidator::colorToString(const QColor &c)
 
 bool DocumentValidator::isProject() const
 {
-    return m_doc.documentElement().tagName() == QLatin1String("mlt");
+    return m_doc.documentElement().tagName() == QLatin1String("mlt") || m_doc.documentElement().tagName() == QLatin1String("westley");
 }
 
 bool DocumentValidator::isModified() const

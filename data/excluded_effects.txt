@@ -1,43 +1,43 @@
+#####################
 # CRASHING EFFECTS
-# frei0r.transparency
+#####################
 frei0r.water
 
+#####################
 # WORKING BUT NOT USEFUL OR DUPLICATE EFFECTS
-# avfilter.datascope
+#####################
 avfilter.pixscope
-# avfilter.zoompan
-# avfilter.hflip
-# avfilter.vflip
-# frei0r.bluescreen0r
-# frei0r.bw0r
-# frei0r.gamma
-# frei0r.invert0r
 burningtv
 grayscale
 
+#####################
 # UNUSABLE EFFECTS
+#####################
 frei0r.3dflippo
 frei0r.perspective
 
-#EFFECTS NOT USABLE WITH A SIMPLE GUI OR INTERNAL TO MLT
-# ladspa
-jackrack
-# luma
+#####################
+# EFFECTS NOT USABLE WITH A SIMPLE GUI OR INTERNAL TO MLT
+#####################
 data_show
-# gtkrescale
+# ONLY MLT-INTERNAL TO NORMALIZE PRODUCER LOADER
+gtkrescale
+jackrack
 watermark
-# region
 resize
 rescale
 resample
-# mono
 transition
 
+#####################
 # DEPRECATED
+#####################
 videostab
 videostab2
 
+#####################
 # UNIMPLEMENTED/UNUSABLE AVFILTER EFFECTS
+#####################
 avfilter.abench
 avfilter.adelay
 avfilter.aemphasis
@@ -58,15 +58,14 @@ avfilter.sr_amf
 avfilter.tiltandshift
 avfilter.vpp_amf
 
+#####################
 # NOT WORKING AUDIO AVIFILTER
+#####################
 #audiolevel (it has not to show up in the effects list) 
 avfilter.acue
 avfilter.adeclick
 avfilter.adeclip
-#avfilter.aderivative
 avfilter.afftdn
-#avfilter.aintegral
-#avfilter.allpass
 avfilter.aloop
 avfilter.anlmdn
 avfilter.asidedata
@@ -82,15 +81,16 @@ avfilter.mcompand
 avfilter.rubberband
 avfilter.silencedetect
 avfilter.superequalizer
-#avfilter.sofalizer
 avfilter.tremolo
 fft
-#ladspa
+ladspa
 loudness_meter
 sox_pitch
 sox_reverb
 
+#####################
 # NOT WORKING AUDIO MLT LADSPA
+#####################
 ladspa
 vinyl
 declipper
@@ -104,8 +104,30 @@ reverb
 room_reverb
 pitch_shift
 
+###################
+# NOT NEEDED LADSPA FILTERS
+###################
+# 1914 : Reports its delay value as systemic latency. Does nothing else, *this is not a delay*.
+# 1915 : Controls the degree to which the inputs are mixed into the output. Kdenlive doesn't support that (yet).
+# 1186 : Reduces the period of the signal by the factor given, and makes it a square wave in the process. Has some amplitude tracking capability, but not really useful on complex signals. Not usable in my tests.
+# 1909 : This plugin add an output DC offset at the given amplitude to the input signal. It has no real use other than for debugging and in modular synths.
+# 1437 : This is a fairly normal flanger but with excessivly long delay times. To cut down the memory requirements the internal delay buffer noly has 15bits or resolution, so there is no headroom, if you feed in signals over 0dB it will clip the output. There is code to soften the effect of the clipping, but beware of it. There are other flangers available: 1438, 1191, 1208
+# 1426 : A compressor with sidechain. Based on the code for SC1 (1425). Not usable in my tests.
+# 1427 : A stereo compressor with sidechain input. Based on the code for SC1 (1425). Produces audio only in the left channel.
+# 1212 : Inputs up to 8 signals and switches between them on the output when then signal on the clock input goes high.This plugin is untested, and may not work. No audio in my tests.
+ladspa.1914
+ladspa.1915
+ladspa.1186
+ladspa.1909
+ladspa.1437
+ladspa.1426
+ladspa.1427
+ladspa.1212
 
+
+#####################
 # CRASHING AVFILTERS (WOULD REQUIRE AN XML FILE TO CORRECTLY DEFINE PARAMETERS)
+#####################
 avfilter.acompressor
 avfilter.aecho
 avfilter.agate
@@ -123,16 +145,22 @@ avfilter.thumbnail_cuda
 avfilter.volume
 avfilter.volumedetect
 
-
-
+#####################
 # REMOVED FOR 19.04 RELEASE as a result of systematic testing of all the available effects
+#####################
 avfilter.tonemap
 sox.pad
 text
 
-# NEED A GPU OPENCL VAAPI SUPPORT
+#####################
+# NEED A GPU OPENCL VAAPI VULKAN SUPPORT
+#####################
 avfilter.avgblur_opencl
 avfilter.boxblur_opencl
+avfilter.boxblur_vulkan
+avfilter.blackdetect_vulkan
+avfilter.bwdif_vulkan
+avfilter.chromaber_vulkan
 avfilter.colorkey_opencl
 avfilter.convolution_opencl
 avfilter.deinterlace_qsv
@@ -142,30 +170,43 @@ avfilter.deshake_opencl
 avfilter.dilation_opencl
 avfilter.dnn_processing
 avfilter.erosion_opencl
+avfilter.flip_vulkan
+avfilter.gblur_vulkan
+avfilter.hflip_vulkan
+avfilter.interlace_vulkan
 avfilter.hwupload_cuda
 avfilter.nlmeans_opencl
+avfilter.nlmeans_vulkan
 avfilter.pad_opencl
+avfilter.pad_cuda
 avfilter.prewitt_opencl
 avfilter.procamp_vaapi
 avfilter.roberts_opencl
 avfilter.scale_cuda
 avfilter.scale_vaapi
+avfilter.scale_vulkan
 avfilter.scale_qsv
+avfilter.scdet_vulkan
 avfilter.sharpness_vaapi
 avfilter.shuffleplanes
 avfilter.sobel_opencl
 avfilter.tonemap
 avfilter.tonemap_opencl
 avfilter.tonemap_vaapi
+avfilter.transpose_cuda
 avfilter.transpose_opencl
 avfilter.transpose_vaapi
+avfilter.transpose_vulkan
 avfilter.unsharp_opencl
+avfilter.v360_vulkan
+avfilter.vflip_vulkan
 avfilter.vpp_qsv
 avfilter.yadif_cuda
 avfilter.zmq
 
-
+#####################
 # WORKING BUT WARNING OR PARTIALLY WORKING
+#####################
 avfilter.atadenoise
 avfilter.dedot
 avfilter.deflicker
@@ -182,7 +223,9 @@ avfilter.w3fdif
 avfilter.weave
 avfilter.yadif
 
+#####################
 # WORKING BUT NEED CHECKS
+#####################
 avfilter.amplify
 avfilter.bwdif
 avfilter.deblock
@@ -200,60 +243,21 @@ fieldorder
 frei0r.bgsubtract0r
 frei0r.colorhalftone
 frei0r.delaygrab
-frei0r.lightgraffiti
-frei0r.bigsh0t_zenith_correction
-# frei0r.premultiply
 gtkrescale
 region
 resize
 
-# WORKING
-# avfilter.boxblur
-# avfilter.chromashift
-# avfilter.colormatrix
-# avfilter.colorspace
-# avfilter.deband
-# avfilter.dilation
-# avfilter.erosion
-# avfilter.fftfilt
-# avfilter.fieldorder
-# avfilter.kerndeint
-# avfilter.il
-# avfilter.mcdeint
-# avfilter.negate
-# avfilter.stereo3d
-# avfilter.swapuv
-# avfilter.vectorscope
-# avfilter.avgblur
-# avfilter.despill
-# avfilter.drawbox
-# avfilter.drawgrid
-# avfilter.elbg
+#####################
+# NOT NEEDED BY USER
+#####################
+glsl.manager
+avfilter.colordetect
+avfilter.dctdnoiz
 avfilter.fspp
-# avfilter.gblur
-# avfilter.hqdn3d
-# avfilter.hqx
-# avfilter.lenscorrection
-# avfilter.limiter
-# avfilter.phase
-# avfilter.prewitt
-# avfilter.setrange
-# avfilter.super2xsai
-# avfilter.xbr
-# avfilter.roberts
-# avfilter.sab
-# avfilter.sobel
-# avfilter.transpose
-# avfilter.unsharp
-# dynamictext
-# frei0r.rgbsplit0r
-# frei0r.vertigo
-# rescale
-# spot_remover
-# timer
-# typewriter #don't blacklist (this is independent from the titler's build in typewriter effect)
 
-# NOT WORKING, OR  NOT USEFUL ON THE TIMELINE OR HEAVY
+#####################
+# NOT WORKING, OR NOT USEFUL ON THE TIMELINE OR HEAVY
+#####################
 avfilter.ass
 avfilter.bbox
 avfilter.bench
@@ -301,11 +305,12 @@ motion_est
 vismv
 watermark
 
+#####################
 # COMPLEX UI
+#####################
 avfilter.addroi
 avfilter.crop
 avfilter.cue
-avfilter.curves
 avfilter.drawgraph
 avfilter.find_rect
 avfilter.geq
@@ -317,9 +322,7 @@ avfilter.lutyuv
 avfilter.nnedi
 avfilter.pad
 avfilter.perspective
-avfilter.pseudocolor
 avfilter.rotate
-avfilter.shuffleframes
 avfilter.swaprect
 avfilter.tlut2
 avfilter.vignette
@@ -327,29 +330,16 @@ avfilter.zscale
 qtext
 rgblut
 
+#####################
 # PRODUCE CRASH OR FREEZE
+#####################
 avfilter.convolution
 
 # RESOLUTION ISSUES
-# avfilter.dctdnoiz
-# avfilter.delogo
-# avfilter.pixscope
-# avfilter.vaguedenoiser
-# BurningTV
-# frei0r.cluster
-# frei0r.dither
-# frei0r.IIRblur
-# frei0r.medians
-# frei0r.rgbnoise
-# frei0r.sharpness
-# grain
-# wave
 
+#####################
 # FRAME BUFFER ISSUES
-avfilter.hqdn3d
-avfilter.lagfun
-frei0r.baltan
+#####################
 frei0r.bgsubtract0r
-frei0r.lightgraffiti
 frei0r.tehroxx0r
 frei0r.tehRoxx0r

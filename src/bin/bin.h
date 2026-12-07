@@ -10,7 +10,6 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 
 #include "abstractprojectitem.h"
 #include "project/transcodeseek.h"
-#include "utils/timecode.h"
 
 #include <KMessageWidget>
 #include <kddockwidgets/DockWidget.h>
@@ -117,6 +116,7 @@ protected:
     void leaveEvent(QEvent *event) override;
     void dropEvent(QDropEvent *event) override;
     void paintEvent(QPaintEvent *event) override;
+    bool eventFilter(QObject *obj, QEvent *event) override;
 
 protected Q_SLOTS:
     void closeEditor(QWidget *editor, QAbstractItemDelegate::EndEditHint hint) override;
@@ -128,7 +128,10 @@ private:
     QModelIndex m_lastHoveredItem;
     QModelIndexList m_clickedIndexes;
     bool m_editing;
+    int m_resizeColumn{-1};
     bool isEditing() const;
+    int resizeHandleAt(int x) const;
+    void resizeColumnByDelta(int delta);
 
 Q_SIGNALS:
     void focusView();
@@ -155,7 +158,7 @@ public:
 private:
     enum ItemRole { NameRole = Qt::UserRole, DurationRole, UsageRole };
 
-    QTimeLine *m_timeLine;
+    QTimeLine *m_timeLine{nullptr};
     QAction *m_action{nullptr};
     QMutex m_locker;
 
@@ -184,6 +187,14 @@ Q_SIGNALS:
     void clearSearchLine();
     void showClearButton(bool);
 };
+
+namespace BinColumns {
+inline constexpr int Name = 0;
+inline constexpr int Date = 1;
+inline constexpr int Description = 2;
+inline constexpr int Rating = 7;
+inline constexpr int FPS = 9;
+} // namespace BinColumns
 
 /**
  * @class Bin
@@ -231,8 +242,6 @@ public:
     size_t getClipDuration(int itemId) const;
     /** @brief Returns the frame size of a given clip. */
     QSize getFrameSize(int itemId) const;
-    /** @brief Returns the state of a given clip: AudioOnly, VideoOnly, Disabled (Disabled means it has audio and video capabilities */
-    std::pair<PlaylistState::ClipState, ClipType::ProducerType> getClipState(int itemId) const;
 
     /** @brief Add markers on clip \@param binId at \@param markersData with @comments text if given */
     void addClipMarker(const QString &binId, const QMap<int, QString> &markersData);
@@ -248,8 +257,8 @@ public:
      */
     std::vector<QString> selectedClipsIds(bool allowSubClips = false, bool allowFolders = false);
 
-    // Returns the selected clips
-    QList<std::shared_ptr<ProjectClip>> selectedClips();
+    /** @brief Selected source clips, resolving subclips to unique masters and ignoring folders. */
+    QList<std::shared_ptr<ProjectClip>> selectedSourceClips();
 
     /** @brief Current producer has changed, refresh monitor and timeline*/
     void refreshClip(const QString &id);
@@ -314,6 +323,8 @@ public:
     void emitRefreshPanel(const QString &id);
     /** @brief Returns true if there is a clip in bin. Timeline clips are ignored. */
     bool hasUserClip() const;
+    /** @brief Returns true if there is any another item in bin than main sequence. */
+    bool isEmpty() const;
     /** @brief Trigger reload of all clips. */
     void reloadAllProducers(bool reloadThumbs = true);
     /** @brief Ensure all audio thumbs have been created */
@@ -331,6 +342,10 @@ public:
     void saveZone(const QStringList &info, const QDir &dir);
     /** @brief A bin clip changed (its effects), invalidate preview */
     void invalidateClip(const QString &binId);
+    /** @brief A bin clip changed (its effects), invalidate audio preview */
+    void invalidateClipAudio(const QString &binId);
+    /** @brief Update sequence audio thumb if necessary */
+    void rebuildAudioThumb(const QString &binId);
     /** @brief Recreate missing proxies on document opening */
     void checkMissingProxies();
     /** @brief Save folder state (expanded or not) */
@@ -357,7 +372,7 @@ public:
      * @param createNew if true, the playlist will be added as a new clip in project binId */
     void savePlaylist(const QString &binId, const QString &savePath, const QVector<QPoint> &zones, const QMap<QString, QString> &properties, bool createNew);
     /** @brief Do some checks on the profile */
-    static void checkProfile(const std::shared_ptr<Mlt::Producer> &producer);
+    static void checkProfile(const std::shared_ptr<Mlt::Producer> &producer, bool force = false);
     /** @brief Should we process a profile check for added clips */
     std::atomic<bool> shouldCheckProfile;
     /** @brief Set the message for key binding info. */
@@ -410,12 +425,20 @@ public:
     bool isMainBin() const;
     void buildPropertiesDock(KDDockWidgets::QtWidgets::DockWidget *parentDock);
     const QString slotAddClipToProject(const QUrl &url);
+    /** @brief Save all sequence audio thumbnails to disk */
+    void saveSequenceAudioThumb();
+    /** @brief Generate or load all sequence audio thumbnails from disk */
+    void loadSequenceAudioThumb();
 
 public Q_SLOTS:
     const QString slotUrlsDropped(const QList<QUrl> urls, const QModelIndex parent);
+
+private Q_SLOTS:
     void slotAddClip();
     /** @brief Reload clip from disk */
     void slotReloadClip();
+    /** @brief Insert Clip at metadata Timecode */
+    void slotInsertAtTimecode();
     /** @brief Replace clip with another file */
     void slotReplaceClip();
     /** @brief Replace audio or video component in timeline with another file */
@@ -463,11 +486,11 @@ public Q_SLOTS:
     void switchTag(const QString &tag, bool add);
     /** @brief Update project tags
      */
-    void updateTags(const QMap <int, QStringList> &previousTags, const QMap <int, QStringList> &tags);
+    void updateTags(const QMap<int, QStringList> &previousTags, const QMap<int, QStringList> &tags);
     void rebuildFilters(int tagsCount);
     /** @brief Switch a tag on  a clip list
      */
-    void editTags(const QList <QString> &allClips, const QString &tag, bool add);
+    void editTags(const QList<QString> &allClips, const QString &tag, bool add);
     /** @brief Update the string description of the clips count, like: 123 clips (3 selected). */
     void updateClipsCount();
     /** @brief Update the menu entry listing the occurrences of a clip in timeline. */
@@ -517,7 +540,8 @@ public Q_SLOTS:
     /** @brief Abort all ongoing operations to prepare close. */
     void abortOperations();
     void doDisplaySimpleMessage(const QString &text, KMessageWidget::MessageType type);
-    void doDisplayMessage(const QString &text, KMessageWidget::MessageType type, const QList<QAction *> &actions = QList<QAction *>(), bool showCloseButton = false, BinMessage::BinCategory messageCategory = BinMessage::BinCategory::NoMessage);
+    void doDisplayMessage(const QString &text, KMessageWidget::MessageType type, const QList<QAction *> &actions = QList<QAction *>(),
+                          bool showCloseButton = false, BinMessage::BinCategory messageCategory = BinMessage::BinCategory::NoMessage);
     void doDisplayMessage(const QString &text, KMessageWidget::MessageType type, const QString logInfo);
     /** @brief Select a clip in the Bin from its id. */
     void selectClipById(const QString &id, int frame = -1, const QPoint &zone = QPoint(), bool activateMonitor = true);
@@ -529,13 +553,13 @@ public Q_SLOTS:
      * @param minimumTracksCount the number of active streams for this clip
      */
     void checkProjectAudioTracks(QString clipId, int minimumTracksCount);
-    void showTitleWidget(const std::shared_ptr<ProjectClip> &clip);
+    void showTitleWidget(const std::shared_ptr<ProjectClip> &clip, int timelineClipId = -1, const QUuid &sequenceUuid = QUuid());
     /** @brief Add a clip in a specially named folder */
     bool addProjectClipInFolder(const QString &path, const QString &sourceClipId, const QString &sourceFolder, const QString &jobId);
     /** @brief Add a filter with some presets to a clip */
     void addFilterToClip(const QString &sourceClipId, const QString &filterId, stringMap params);
     /** @brief Check if a clip profile matches project, propose switch otherwise */
-    void slotCheckProfile(const QString &binId);
+    void slotCheckProfile(const QString &binId, bool force = false);
     /** @brief A non seekable clip was added to project, propose transcoding */
     void requestTranscoding(const QString &id, TranscodeSeek::TranscodeInfo info, bool checkProfile, const QString &suffix = QString(),
                             const QString &message = QString());
@@ -577,6 +601,7 @@ private:
     QAction *m_showDate{nullptr};
     QAction *m_showDesc{nullptr};
     QAction *m_showRating{nullptr};
+    QAction *m_showFPS{nullptr};
     QAction *m_sortDescend{nullptr};
     /** @brief Default view type (icon, tree, ...) */
     BinViewType m_listType;
@@ -590,9 +615,11 @@ private:
     QSlider *m_slider;
     QIcon m_blankThumb;
     QMenu *m_menu{nullptr};
+    QMenu *m_folderContextMenu{nullptr};
     QAction *m_openAction{nullptr};
     QAction *m_editAction{nullptr};
     QAction *m_reloadAction{nullptr};
+    QAction *m_insertAtTimecodeAction{nullptr};
     QAction *m_replaceAction{nullptr};
     QAction *m_replaceInTimelineAction{nullptr};
     QAction *m_duplicateAction{nullptr};
@@ -615,6 +642,7 @@ private:
     SmallJobLabel *m_infoLabel{nullptr};
     TagWidget *m_tagsWidget;
     QMenu *m_filterMenu{nullptr};
+    int m_minimumHeaderWidth{100};
     QActionGroup m_filterTagGroup;
     QActionGroup m_filterRateGroup;
     QActionGroup m_filterUsageGroup;
@@ -643,7 +671,7 @@ private:
     long m_processedAudio;
     /** @brief Indicates whether audio thumbnail creation is running. */
     QFuture<void> m_audioThumbsThread;
-    std::function<void(const QString &)> m_readyCallBack;
+    std::function<void(const QString &)> m_readyCallBack = [](const QString &) {};
     int m_suggestedDuration{-1};
     QAction *addBinAction(const QString &name, const QString &text, const QIcon &icon, const QString &category = {});
     void setupAddClipAction(QMenu *addClipMenu, ClipType::ProducerType type, const QString &name, const QString &text, const QIcon &icon);
@@ -662,6 +690,10 @@ private:
     const QList<QString> getAllClipsWithTag(const QString &tag);
     /** @brief Paste effect on a list of clips. */
     bool doPasteEffect(std::vector<QString> ids, const QStringList &effectData);
+
+    QString generateDuplicateName(const QString &originalName, const QList<std::shared_ptr<AbstractProjectItem>> &existingItems);
+    /** @brief Ensure tree view first column is large enough. */
+    void adjustHeaderSize();
 
 Q_SIGNALS:
     void itemUpdated(std::shared_ptr<AbstractProjectItem>);
@@ -685,9 +717,10 @@ Q_SIGNALS:
     /** @brief Upon selection, activate timeline target tracks. */
     void setupTargets(bool hasVideo, QMap<int, QString> audioStreams);
     void requestBinClose();
+    /** @brief Request any secondary bin rooted on the folder should close. */
+    void requestBinCloseForFolder(const QString &folderId);
     /** @brief Update a timeline tab name on clip rename. */
     void updateTabName(const QUuid &, const QString &);
-    void requestAddClipReset();
     /** @brief Some timeline sequence producers have been updated, refresh their occurrences. */
     void requestUpdateSequences(QMap<QUuid, std::pair<int, int>> seqs);
 };

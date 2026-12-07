@@ -12,9 +12,6 @@
 
 bool ProfileInfo::operator==(const ProfileInfo &other) const
 {
-    if (!description().isEmpty() && other.description() == description()) {
-        return true;
-    }
     int fps = frame_rate_num() * 100 / frame_rate_den();
     int sar = sample_aspect_num() * 100 / sample_aspect_den();
     int dar = display_aspect_num() * 100 / display_aspect_den();
@@ -61,21 +58,6 @@ bool ProfileInfo::hasValidFps() const
     return true;
 }
 
-QString ProfileInfo::colorspaceDescription() const
-{
-    // TODO: should the descriptions be translated?
-    switch (colorspace()) {
-    case 601:
-        return QStringLiteral("ITU-R 601");
-    case 709:
-        return QStringLiteral("ITU-R 709");
-    case 240:
-        return QStringLiteral("SMPTE240M");
-    default:
-        return i18n("Unknown");
-    }
-}
-
 const QString ProfileInfo::descriptiveString() const
 {
     QString data = description();
@@ -105,4 +87,9 @@ const QString ProfileInfo::dialogDescriptiveString() const
         text.append(i18n(" interlaced"));
     }
     return text;
+}
+
+const QString ProfileInfo::profileKey() const
+{
+    return QStringLiteral("%1x%2_%3_%4").arg(width()).arg(height()).arg(frame_rate_num()).arg(frame_rate_den());
 }

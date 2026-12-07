@@ -214,8 +214,12 @@ Fun TrackModel::requestClipInsertion_lambda(int clipId, int position, bool updat
                     // only refresh monitor if not an audio track and not hidden
                     ptr->checkRefresh(new_in, new_out);
                 }
-                if (!audioOnly && finalMove && !isAudioTrack()) {
-                    Q_EMIT ptr->invalidateZone(new_in, new_out);
+                if (finalMove) {
+                    if (!audioOnly && !isAudioTrack()) {
+                        Q_EMIT ptr->invalidateZone(new_in, new_out);
+                    } else {
+                        Q_EMIT ptr->invalidateAudioZone(new_in, new_out);
+                    }
                 }
             }
             return true;
@@ -223,7 +227,8 @@ Fun TrackModel::requestClipInsertion_lambda(int clipId, int position, bool updat
         qDebug() << "Error : Clip Insertion failed because timeline is not available anymore";
         return false;
     };
-    if (!finalMove && !hasMix(clipId)) {
+    // A final insertion on the second playlist restores a clip whose mix is recreated right after (project loading, undo)
+    if (!hasMix(clipId) && (!finalMove || target_playlist == 0)) {
         if (allowedClipMixes.isEmpty()) {
             if (!m_playlists[0].is_blank_at(position) || !m_playlists[1].is_blank_at(position)) {
                 // Track is not empty
@@ -366,6 +371,24 @@ void TrackModel::temporaryUnplugClip(int clipId)
     m_playlists[target_track].unlock();
 }
 
+void TrackModel::syncClipInOut(int clipId, int position, int in, int out)
+{
+    QWriteLocker locker(&m_lock);
+    if (m_allClips.count(clipId) == 0) {
+        return;
+    }
+    auto clip = m_allClips[clipId];
+    int target_track = clip->getSubPlaylistIndex();
+    // position/in/out come from the caller, which is in the middle of changing them
+    auto clip_loc = getClipIndexAt(position, target_track);
+    int target_clip = clip_loc.second;
+    if (target_clip < 0 || target_clip >= m_playlists[target_track].count() || m_playlists[target_track].is_blank(target_clip)) {
+        return;
+    }
+    // resize_clip with the cut's own in/out keeps the length and refreshes the entry
+    m_playlists[target_track].resize_clip(target_clip, in, out);
+}
+
 void TrackModel::temporaryReplugClip(int cid)
 {
     QWriteLocker locker(&m_lock);
@@ -394,12 +417,15 @@ void TrackModel::replugClip(int clipId)
     if (auto ptr = m_parent.lock()) {
         std::shared_ptr<ClipModel> clip = ptr->getClipPtr(clipId);
         m_playlists[target_track].insert_at(clip_position, *clip, 1);
+        ItemInfo info = clip->getItemInfo();
         if (!clip->isAudioOnly() && !isAudioTrack()) {
-            Q_EMIT ptr->invalidateZone(clip->getIn(), clip->getOut());
+            Q_EMIT ptr->invalidateZone(info.position, info.position + info.playTime);
+        } else {
+            Q_EMIT ptr->invalidateAudioZone(info.position, info.position + info.playTime);
         }
         if (!clip->isAudioOnly() && !isHidden() && !isAudioTrack()) {
             // only refresh monitor if not an audio track and not hidden
-            ptr->checkRefresh(clip->getIn(), clip->getOut());
+            ptr->checkRefresh(info.position, info.position + info.playTime);
         }
     }
     m_playlists[target_track].consolidate_blanks();
@@ -431,10 +457,10 @@ Fun TrackModel::requestClipDeletion_lambda(int clipId, bool updateView, bool fin
             ptr->_endRemoveRows();
         }
         int target_clip = clip_loc.second;
-        // lock MLT playlist so that we don't end up with invalid frames in monitor
-        m_playlists[target_track].lock();
         std::unique_ptr<Mlt::Field> field(m_track->field());
         field->block();
+        // lock MLT playlist so that we don't end up with invalid frames in monitor
+        m_playlists[target_track].lock();
         Q_ASSERT(target_clip < m_playlists[target_track].count());
         Q_ASSERT(!m_playlists[target_track].is_blank(target_clip));
         auto prod = m_playlists[target_track].replace_with_blank(target_clip);
@@ -444,14 +470,16 @@ Fun TrackModel::requestClipDeletion_lambda(int clipId, bool updateView, bool fin
             // m_allClips[clipId]->setSubPlaylistIndex(-1);
             m_allClips.erase(clipId);
             delete prod;
-            field->unblock();
             m_playlists[target_track].unlock();
+            field->unblock();
             if (auto ptr = m_parent.lock()) {
                 ptr->m_snaps->removePoint(old_in);
                 ptr->m_snaps->removePoint(old_out);
                 if (finalMove && !ptr->m_closing) {
                     if (!audioOnly && !isAudioTrack()) {
                         Q_EMIT ptr->invalidateZone(old_in, old_out);
+                    } else {
+                        Q_EMIT ptr->invalidateAudioZone(old_in, old_out);
                     }
                     if (!groupMove && target_clip >= m_playlists[target_track].count()) {
                         // deleted last clip in playlist
@@ -465,8 +493,8 @@ Fun TrackModel::requestClipDeletion_lambda(int clipId, bool updateView, bool fin
             }
             return true;
         }
-        field->unblock();
         m_playlists[target_track].unlock();
+        field->unblock();
         return false;
     };
 }
@@ -847,6 +875,9 @@ int TrackModel::getClipByStartPosition(int position) const
 int TrackModel::getClipByPosition(int position, int playlist)
 {
     READ_LOCK();
+    if (position < 0) {
+        return -1;
+    }
     QSharedPointer<Mlt::Producer> prod(nullptr);
     if ((playlist == 0 || playlist == -1) && m_playlists[0].count() > 0) {
         prod = QSharedPointer<Mlt::Producer>(m_playlists[0].get_clip_at(position));
@@ -988,6 +1019,19 @@ bool TrackModel::checkConsistency()
     if (!ptr) {
         return false;
     }
+    if (m_mixList.size() != int(m_sameCompositions.size())) {
+        qDebug() << "ERROR: inconsistent mix registrations";
+        return false;
+    }
+    QSet<int> incomingClips;
+    for (auto it = m_mixList.cbegin(); it != m_mixList.cend(); ++it) {
+        if (m_allClips.count(it.key()) == 0 || m_allClips.count(it.value()) == 0 || m_sameCompositions.count(it.value()) == 0 ||
+            incomingClips.contains(it.value()) || m_allClips.at(it.key())->getSubPlaylistIndex() == m_allClips.at(it.value())->getSubPlaylistIndex()) {
+            qDebug() << "ERROR: invalid mix participants" << it.key() << it.value();
+            return false;
+        }
+        incomingClips.insert(it.value());
+    }
     auto check_blank_zone = [&](int playlist, int in, int out) {
         if (in >= m_playlists[playlist].get_playtime()) {
             return true;
@@ -1015,6 +1059,10 @@ bool TrackModel::checkConsistency()
     int last_out = 0;
     for (size_t i = 0; i < clips.size(); ++i) {
         auto cur_clip = m_allClips[clips[i].second];
+        if (hasStartMix(cur_clip->getId()) != (cur_clip->getMixDuration() > 0)) {
+            qDebug() << "ERROR: clip mix duration does not match its registered mixes" << cur_clip->getId();
+            return false;
+        }
         if (last_out < clips[i].first) {
             // we have some blank space before this clip, check it
             for (int pl = 0; pl <= 1; ++pl) {
@@ -1099,11 +1147,24 @@ bool TrackModel::checkConsistency()
             return false;
         }
 
-        last_out = clips[i].first + cur_clip->getPlaytime();
+        // Clips of a mix can start at the same position, keep the furthest end
+        last_out = std::max(last_out, clips[i].first + cur_clip->getPlaytime());
+    }
+    // Clips of different playlists can only overlap when they are mixed together
+    for (size_t i = 0; i < clips.size(); ++i) {
+        const int idA = clips[i].second;
+        const int endA = clips[i].first + m_allClips[idA]->getPlaytime();
+        for (size_t j = i + 1; j < clips.size() && clips[j].first < endA; ++j) {
+            const int idB = clips[j].second;
+            if (m_mixList.value(idA, -1) != idB && m_mixList.value(idB, -1) != idA) {
+                qDebug() << "ERROR: clips " << idA << " and " << idB << " overlap without a mix";
+                return false;
+            }
+        }
     }
     int playtime = std::max(m_playlists[0].get_playtime(), m_playlists[1].get_playtime());
-    if (!clips.empty() && playtime != clips.back().first + m_allClips[clips.back().second]->getPlaytime()) {
-        qDebug() << "Error: playtime is " << playtime << " but was expected to be" << clips.back().first + m_allClips[clips.back().second]->getPlaytime();
+    if (!clips.empty() && playtime != last_out) {
+        qDebug() << "Error: playtime is " << playtime << " but was expected to be" << last_out;
         return false;
     }
 
@@ -1171,6 +1232,24 @@ bool TrackModel::checkConsistency()
             if (t.get_out() != m_allClips[secondClipId]->getPosition() + m_allClips[secondClipId]->getPlaytime()) {
                 qDebug() << "=== Mix not aligned with its second clip: " << secondClipId
                          << ", end at: " << m_allClips[secondClipId]->getPosition() + m_allClips[secondClipId]->getPlaytime() << ", MIX at: " << t.get_out();
+                return false;
+            }
+            if (secondClipId == mainId || m_allClips[secondClipId]->getSubPlaylistIndex() == m_allClips[mainId]->getSubPlaylistIndex()) {
+                qDebug() << "=== Mix clips must be distinct and on different playlists: " << secondClipId << " / " << mainId;
+                return false;
+            }
+            const int mixDuration = t.get_out() - mixIn;
+            if (mixDuration <= 0 || m_allClips[mainId]->getMixDuration() != mixDuration || m_allClips[mainId]->getMixCutPosition() < 0 ||
+                m_allClips[mainId]->getMixCutPosition() > mixDuration) {
+                qDebug() << "=== Inconsistent mix duration or cut offset for clip: " << mainId;
+                return false;
+            }
+            if (mixIn < m_allClips[secondClipId]->getPosition()) {
+                qDebug() << "=== Mix starts before clip: " << secondClipId;
+                return false;
+            }
+            if (t.get_out() > m_allClips[mainId]->getPosition() + m_allClips[mainId]->getPlaytime()) {
+                qDebug() << "=== Mix ends after clip: " << mainId;
                 return false;
             }
             mixCount++;
@@ -1426,6 +1505,10 @@ bool TrackModel::requestCompositionInsertion(int compoId, int position, bool upd
 {
     QWriteLocker locker(&m_lock);
     if (isLocked()) {
+        return false;
+    }
+    if (position < 0) {
+        // Like clips, compositions cannot start before the timeline start
         return false;
     }
     auto operation = requestCompositionInsertion_lambda(compoId, position, updateView, finalMove);
@@ -2106,12 +2189,24 @@ bool TrackModel::requestClipMix(const QString &mixId, std::pair<int, int> clipId
                 }
                 m_track->plant_transition(*t.get(), 0, 1);
             } else {
-                assetName = mixId.isEmpty() || mixId == QLatin1String("mix") ? QStringLiteral("luma") : mixId;
+                bool isLuma = TransitionsRepository::get()->isLuma(mixId);
+                if (isLuma) {
+                    assetName = QStringLiteral("dissolve");
+                } else {
+                    assetName = mixId.isEmpty() || isLuma || mixId == QLatin1String("mix") ? QStringLiteral("luma") : mixId;
+                }
                 t = TransitionsRepository::get()->getTransition(assetName);
                 t->set_in_and_out(mixPosition, mixPosition + mixDurations.first + mixDurations.second);
                 xml = TransitionsRepository::get()->getXml(assetName);
+                QDomDocument doc;
+                doc.importNode(xml, true);
                 t->set("kdenlive:mixcut", secondClipCut);
                 t->set("kdenlive_id", assetName.toUtf8().constData());
+                if (isLuma) {
+                    QString res = mixId;
+                    t->set("resource", res.toUtf8().constData());
+                    Xml::setXmlParameter(xml, QStringLiteral("resource"), res);
+                }
                 if (dest_track == 0) {
                     t->set_tracks(1, 0);
                     m_track->plant_transition(*t.get(), 1, 0);
@@ -2464,6 +2559,61 @@ bool TrackModel::createMix(std::pair<int, int> clipIds, std::pair<int, int> mixD
     return false;
 }
 
+bool TrackModel::requestResizeMix(int secondClipId, std::pair<int, int> mixDurations, Fun &undo, Fun &redo)
+{
+    QWriteLocker locker(&m_lock);
+    auto timeline = m_parent.lock();
+    if (!timeline || isLocked() || !hasStartMix(secondClipId) || mixDurations.first < 0 || mixDurations.second < 0 ||
+        (mixDurations.first == 0 && mixDurations.second == 0)) {
+        return false;
+    }
+    const MixInfo mix = getMixInfo(secondClipId).first;
+    const auto firstClip = m_allClips.at(mix.firstClipId);
+    const auto secondClip = m_allClips.at(secondClipId);
+    const int oldDuration = secondClip->getMixDuration();
+    const int oldCut = secondClip->getMixCutPosition();
+    const int cutPosition = mix.firstClipInOut.second - oldCut;
+    // Each participant must keep a positive length and stay within its partner's outer edge.
+    if (mixDurations.first > cutPosition - mix.firstClipInOut.first || mixDurations.second > mix.secondClipInOut.second - cutPosition) {
+        return false;
+    }
+    const int mixIn = cutPosition - mixDurations.first;
+    const int mixOut = cutPosition + mixDurations.second;
+    const int firstSize = mixOut - mix.firstClipInOut.first;
+    const int secondSize = mix.secondClipInOut.second - mixIn;
+    if (firstSize <= 0 || secondSize <= 0) {
+        return false;
+    }
+    if (mixIn == mix.secondClipInOut.first && mixOut == mix.firstClipInOut.second) {
+        return true;
+    }
+
+    Fun localUndo = []() { return true; };
+    Fun localRedo = []() { return true; };
+    if (!firstClip->requestResize(firstSize, true, localUndo, localRedo, true, true) ||
+        !secondClip->requestResize(secondSize, false, localUndo, localRedo, true, true)) {
+        const bool undone = localUndo();
+        Q_ASSERT(undone);
+        return false;
+    }
+    auto updateMix = [this, timeline, firstId = mix.firstClipId, secondClipId](int duration, int cut) {
+        setMixDuration(secondClipId, duration, cut);
+        QModelIndex ix = timeline->makeClipIndexFromID(secondClipId);
+        Q_EMIT timeline->dataChanged(ix, ix, {TimelineModel::MixRole, TimelineModel::MixCutRole});
+        ix = timeline->makeClipIndexFromID(firstId);
+        Q_EMIT timeline->dataChanged(ix, ix, {TimelineModel::MixEndDurationRole});
+        return true;
+    };
+    Fun adjust = [updateMix, mixDurations]() { return updateMix(mixDurations.first + mixDurations.second, mixDurations.second); };
+    Fun restore = [updateMix, oldDuration, oldCut]() { return updateMix(oldDuration, oldCut); };
+    adjust();
+    // Transition bounds depend on clip positions: restore the geometry first on undo as well.
+    PUSH_LAMBDA(restore, localUndo);
+    PUSH_LAMBDA(adjust, localRedo);
+    UPDATE_UNDO_REDO(localRedo, localUndo, undo, redo);
+    return true;
+}
+
 void TrackModel::setMixDuration(int cid, int mixDuration, int mixCut)
 {
     m_allClips[cid]->setMixDuration(mixDuration, mixCut);
@@ -2575,8 +2725,8 @@ int TrackModel::isOnCut(int cid)
     if (auto ptr = m_parent.lock()) {
         std::shared_ptr<CompositionModel> composition = ptr->getCompositionPtr(cid);
         // Start and end pos are incremented by 1 to account snapping
-        int startPos = composition->getPosition() - 1;
-        int endPos = startPos + composition->getPlaytime() + 1;
+        int startPos = qMax(0, composition->getPosition() - 1);
+        int endPos = composition->getPosition() + composition->getPlaytime();
         int cid1 = getClipByPosition(startPos);
         int cid2 = getClipByPosition(endPos);
         if (cid1 == -1 || cid2 == -1 || cid1 == cid2) {

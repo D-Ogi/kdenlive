@@ -1,0 +1,16 @@
+<?xml version="1.0"?>
+<!DOCTYPE kpartgui>
+<transition tag="compound_blur" id="compound_blur">
+    <name>Compound Blur</name>
+    <description>Blur pixels using a luminance map from another track</description>
+    <author>D-Ogi</author>
+    <parameter type="animated" name="maximum_blur" default="20" min="0" max="500">
+        <name>Maximum Blur</name>
+    </parameter>
+    <parameter type="bool" name="invert_blur" default="0">
+        <name>Invert Blur</name>
+    </parameter>
+    <parameter type="bool" name="stretch_map" default="1">
+        <name>Stretch Map to Fit</name>
+    </parameter>
+</transition>

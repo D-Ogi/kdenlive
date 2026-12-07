@@ -12,7 +12,8 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 
 #include <core.h>
 #include <utility>
-KeyframeMonitorHelper::KeyframeMonitorHelper(Monitor *monitor, std::shared_ptr<AssetParameterModel> model, MonitorSceneType sceneType, QObject *parent)
+KeyframeMonitorHelper::KeyframeMonitorHelper(Monitor *monitor, std::shared_ptr<AssetParameterModel> model, SceneType::MonitorSceneType sceneType,
+                                             QObject *parent)
     : QObject(parent)
     , m_monitor(monitor)
     , m_model(std::move(model))
@@ -61,7 +62,7 @@ void KeyframeMonitorHelper::refreshParamsWhenReady(int pos)
         refreshParams(pos);
     } else {
         // Scene is not ready yet
-        connect(m_monitor, &Monitor::sceneChanged, this, [this, pos](MonitorSceneType sceneType) {
+        connect(m_monitor, &Monitor::sceneChanged, this, [this, pos](SceneType::MonitorSceneType sceneType) {
             if (sceneType == m_requestedSceneType) {
                 refreshParams(pos);
             }
@@ -130,8 +131,8 @@ void KeyframeMonitorHelper::slotUpdateFromMonitorData(const QVariantList &center
         Keyframe kf = kfr->getNextKeyframe(GenTime(-1), &ok);
         int i = 0;
         while (ok) {
-            QString rectData = kfr->getInterpolatedValue(kf.first).toString();
-            QStringList data = rectData.split(QLatin1Char(' '));
+            const QString rectData = kfr->getInterpolatedValue(kf.first).toString();
+            const QStringList data = rectData.split(QLatin1Char(' '));
             if (data.size() > 3) {
                 QRectF r(data.at(0).toInt(), data.at(1).toInt(), data.at(2).toInt(), data.at(3).toInt());
                 QPointF pt(r.center());
@@ -144,7 +145,7 @@ void KeyframeMonitorHelper::slotUpdateFromMonitorData(const QVariantList &center
                     if (data.size() > 4) {
                         res.append(QStringLiteral(" %1").arg(data.at(4)));
                     }
-                    kfr->updateKeyframe(kf.first, res);
+                    kfr->updateKeyframe(kf.first, res, true);
                 }
             }
             kf = kfr->getNextKeyframe(kf.first, &ok);

@@ -263,17 +263,8 @@ void EffectStackView::paintEvent(QPaintEvent *event)
     }
 }
 
-bool EffectStackView::isLocked() const
-{
-    return pCore->getMonitor(Kdenlive::ClipMonitor)->maskMode() == MaskModeType::MaskInput;
-}
-
 void EffectStackView::setModel(std::shared_ptr<EffectStackModel> model, const QSize frameSize)
 {
-    if (isLocked()) {
-        // Don't switch while building a mask
-        return;
-    }
     m_mutex.lock();
     QItemSelectionModel *m = m_effectsTree->selectionModel();
     std::pair<PlaylistState::ClipState, ClipType::ProducerType> currentState = {PlaylistState::Unknown, ClipType::Unknown};
@@ -402,7 +393,7 @@ void EffectStackView::loadEffects()
         lock.unlock();
         ObjectId item = m_model->getOwnerId();
         pCore->getMonitor(item.type == KdenliveObjectType::BinClip ? Kdenlive::ClipMonitor : Kdenlive::ProjectMonitor)
-            ->slotShowEffectScene(MonitorSceneDefault);
+            ->slotShowEffectScene(SceneType::MonitorSceneDefault);
         updateTreeHeight();
         Q_EMIT effectsCountChanged();
         return;
@@ -442,9 +433,9 @@ void EffectStackView::loadEffects()
         connect(view, &CollapsibleEffectView::reloadEffect, this, &EffectStackView::reloadEffect);
         connect(view, &CollapsibleEffectView::switchHeight, this, &EffectStackView::slotAdjustDelegate, Qt::DirectConnection);
         connect(view, &CollapsibleEffectView::collapseAllEffects, this, &EffectStackView::slotCollapseAllEffects);
-        connect(view, &CollapsibleEffectView::activateEffect, this, [=](int row) { m_model->setActiveEffect(row); });
+        connect(view, &CollapsibleEffectView::activateEffect, this, [this](int row) { m_model->setActiveEffect(row); });
         connect(view, &CollapsibleEffectView::effectNamesUpdated, this,
-                [=]() { Q_EMIT m_model->customDataChanged(QModelIndex(), QModelIndex(), {TimelineModel::EffectNamesRole}); });
+                [this]() { Q_EMIT m_model->customDataChanged(QModelIndex(), QModelIndex(), {TimelineModel::EffectNamesRole}); });
         connect(view, &CollapsibleEffectView::createGroup, m_model.get(), &EffectStackModel::slotCreateGroup);
         connect(view, &CollapsibleEffectView::showEffectZone, pCore.get(), &Core::showEffectZone);
         connect(this, &EffectStackView::blockWheelEvent, view, &CollapsibleEffectView::blockWheelEvent);
@@ -458,7 +449,7 @@ void EffectStackView::loadEffects()
         // Install event filter to manage drag and drop from the stack view
         view->installEventFilter(this);
 
-        connect(pCore.get(), &Core::updateEffectZone, view, [=](const QPoint p, bool withUndo) {
+        connect(pCore.get(), &Core::updateEffectZone, view, [view](const QPoint p, bool withUndo) {
             // Update current effect zone
             if (view->isActive()) {
                 view->updateInOut({p.x(), p.y()}, withUndo);
@@ -525,7 +516,7 @@ void EffectStackView::updateTreeHeight()
     }
 }
 
-void EffectStackView::startDrag(const QPixmap pix, const QString assetId, ObjectId sourceObject, int row, bool singleTarget)
+void EffectStackView::startDrag(const QPixmap pix, const QString assetId, ObjectId sourceObject, int row, Qt::KeyboardModifiers modifiers)
 {
     auto *drag = new QDrag(this);
     drag->setPixmap(pix);
@@ -538,11 +529,15 @@ void EffectStackView::startDrag(const QPixmap pix, const QString assetId, Object
         // Keep a reference to the timeline model
         dragData << pCore->currentTimelineId().toString();
     }
-    if (singleTarget) {
-        dragData << QStringLiteral("1");
-    } else {
-        dragData << QStringLiteral("0");
+    // Modifier param. 1 means single target, 2 means focus target clip, 3 means both, 0 means none
+    int dropParam = 0;
+    if (modifiers & Qt::AltModifier) {
+        dropParam = 1;
     }
+    if (modifiers & Qt::ShiftModifier) {
+        dropParam += 2;
+    }
+    dragData << QString::number(dropParam);
 
     const QByteArray effectSource = dragData.join(QLatin1Char(',')).toLatin1();
     mime->setData(QStringLiteral("kdenlive/effectsource"), effectSource);
@@ -554,11 +549,25 @@ void EffectStackView::startDrag(const QPixmap pix, const QString assetId, Object
 
 void EffectStackView::slotSwitchCollapseAll()
 {
-    QModelIndex ix = m_filter->mapFromSource(m_model->index(0, 0, QModelIndex()));
-    CollapsibleEffectView *w = static_cast<CollapsibleEffectView *>(m_effectsTree->indexWidget(ix));
+    int active = m_model->getActiveEffect();
+    CollapsibleEffectView *w = nullptr;
+    if (active > -1 && active < m_model->rowCount()) {
+        // First check active effect
+        QModelIndex ix = m_filter->mapFromSource(m_model->index(active, 0, QModelIndex()));
+        w = qobject_cast<CollapsibleEffectView *>(m_effectsTree->indexWidget(ix));
+    }
+    if (w == nullptr) {
+        // Loop to find first collapsible effect
+        for (int i = 0; i < m_model->rowCount(); ++i) {
+            QModelIndex ix = m_filter->mapFromSource(m_model->index(i, 0, QModelIndex()));
+            w = qobject_cast<CollapsibleEffectView *>(m_effectsTree->indexWidget(ix));
+            if (w) {
+                break;
+            }
+        }
+    }
     if (w) {
-        bool collapsed = w->isCollapsed();
-        slotCollapseAllEffects(!collapsed);
+        slotCollapseAllEffects(!w->isCollapsed());
     }
 }
 
@@ -566,7 +575,7 @@ void EffectStackView::slotCollapseAllEffects(bool collapse)
 {
     for (int i = 0; i < m_model->rowCount(); ++i) {
         QModelIndex ix = m_filter->mapFromSource(m_model->index(i, 0, QModelIndex()));
-        CollapsibleEffectView *w = static_cast<CollapsibleEffectView *>(m_effectsTree->indexWidget(ix));
+        CollapsibleEffectView *w = qobject_cast<CollapsibleEffectView *>(m_effectsTree->indexWidget(ix));
         if (w) {
             w->collapseEffect(collapse);
         } else {
@@ -620,10 +629,6 @@ void EffectStackView::refresh(const QModelIndex &topL, const QModelIndex &bottom
 
 void EffectStackView::unsetModel(bool reset)
 {
-    if (isLocked()) {
-        // Don't switch while building a mask
-        return;
-    }
     // Release ownership of smart pointer
     Kdenlive::MonitorId id = Kdenlive::NoMonitor;
     if (m_model) {
@@ -648,7 +653,7 @@ void EffectStackView::unsetModel(bool reset)
         if (!KdenliveSettings::enableBuiltInEffects()) {
             destroyBuildinWidget();
         }
-        pCore->getMonitor(id)->slotShowEffectScene(MonitorSceneDefault);
+        pCore->getMonitor(id)->slotShowEffectScene(SceneType::MonitorSceneDefault);
     }
 }
 
@@ -881,7 +886,7 @@ bool EffectStackView::eventFilter(QObject *o, QEvent *e)
                 auto coll = static_cast<CollapsibleEffectView *>(o);
                 if (coll && !coll->isBuiltIn()) {
                     ObjectId item = m_model->getOwnerId();
-                    startDrag(coll->getDragPixmap(), coll->getAssetId(), item, coll->getEffectRow(), me->modifiers() & Qt::AltModifier);
+                    startDrag(coll->getDragPixmap(), coll->getAssetId(), item, coll->getEffectRow(), me->modifiers());
                 }
             }
         }

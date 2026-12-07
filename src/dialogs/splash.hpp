@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <QFuture>
 #include <QQmlApplicationEngine>
 
 class QQmlComponent;
@@ -16,6 +17,7 @@ class Splash : public QObject
 public:
     Splash(const QString version, const QStringList urls, const QStringList profileIds, const QStringList profileNames, bool showWelcome, bool firstRun,
            bool showCrashRecovery, bool wasUpgraded, QObject *parent = Q_NULLPTR);
+    ~Splash() override;
     bool welcomeDisplayed() const;
     bool hasCrashRecovery() const;
     bool wasUpgraded() const;
@@ -28,14 +30,22 @@ private:
     bool m_showWelcome;
     bool m_hasCrashRecovery;
     bool m_wasUpgraded;
+    QFuture<void> m_datesCheck;
 
 public Q_SLOTS:
     void fadeOut();
+    void hideSplash();
     void fadeOutAndDelete();
     void showProgressMessage(const QString &message, int max = -1);
 
 private Q_SLOTS:
     void updateWelcomeDisplay(bool show);
+    void switchPalette(bool dark);
+    void clearHistory();
+    void forgetFile(const QString &path);
+    void clearProfiles();
+    void forgetProfile(const QString &path);
+    void calculateDates(QPromise<int> &promise, const QStringList filesList) const;
 
 Q_SIGNALS:
     void openBlank();
@@ -44,12 +54,7 @@ Q_SIGNALS:
     void openFile(QString);
     void openLink(QString);
     void openTemplate(QString);
-    void switchPalette(bool);
     void firstStart(QString resolution, QString fps, bool interlaced, int vTracks, int aTracks);
     void resetConfig();
     void releaseLock();
-    void clearHistory();
-    void clearProfiles();
-    void forgetFile(QString url);
-    void forgetProfile(QString id);
 };

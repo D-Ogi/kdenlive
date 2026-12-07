@@ -5,24 +5,19 @@
 
 #pragma once
 
-#include "bin/bin.h"
 #include "definitions.h"
 #include "undohelper.hpp"
-#include "utils/gentime.h"
 
 #include <QAbstractListModel>
 #include <QReadWriteLock>
 
-#include <array>
 #include <map>
 #include <memory>
-#include <mlt++/Mlt.h>
-#include <mlt++/MltProperties.h>
+#include <mlt++/MltFilter.h>
 #include <unordered_set>
 
 class DocUndoStack;
 class SnapInterface;
-class AssetParameterModel;
 class TimelineItemModel;
 
 /** @class SubtitleModel
@@ -31,8 +26,12 @@ class TimelineItemModel;
 class SubtitleModel : public QAbstractListModel
 {
     Q_OBJECT
+    QML_ELEMENT
+    QML_UNCREATABLE("SubtitleModel is owned by TimelineItemModel; obtained via setInitialProperties()")
 
 public:
+    /** @brief Timeline whose subtitles this model edits. */
+    std::shared_ptr<TimelineItemModel> timeline() const;
     static const int RAZOR_MODE_DUPLICATE = 0;
     static const int RAZOR_MODE_AFTER_FIRST_LINE = 1;
 
@@ -137,7 +136,7 @@ public:
     /** @brief Cut a subtitle */
     bool cutSubtitle(int layer, int position);
     /** @brief Cut a subtitle, return the id of newly created subtitle */
-    int cutSubtitle(int layer, int position, Fun &undo, Fun &redo);
+    int cutSubtitle(int layer, int position, Fun &undo, Fun &redo, bool ignoreCutMode = false);
     QString getText(int id) const;
     int getRowForId(int id) const;
     int getLayerForId(int id) const;
@@ -318,10 +317,6 @@ private:
     std::map<QString, QString> m_scriptInfo;
     QString fontSection;
 
-    // To get subtitle file from effects parameter:
-    // std::unique_ptr<Mlt::Properties> m_asset;
-    // std::shared_ptr<AssetParameterModel> m_model;
-
     std::vector<std::weak_ptr<SnapInterface>> m_regSnaps;
     mutable QReadWriteLock m_lock;
     std::unique_ptr<Mlt::Filter> m_subtitleFilter;
@@ -348,4 +343,3 @@ protected:
      */
     int positionForIndex(int id) const;
 };
-Q_DECLARE_METATYPE(SubtitleModel *)

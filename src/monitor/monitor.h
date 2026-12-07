@@ -19,7 +19,6 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <QWidgetAction>
 
 #include <memory>
-#include <unordered_set>
 
 class SnapModel;
 class ProjectClip;
@@ -42,6 +41,7 @@ class MarkerSortModel;
 namespace Mlt {
 class Profile;
 class Filter;
+class Transition;
 } // namespace Mlt
 
 class VolumeAction : public QWidgetAction
@@ -81,8 +81,7 @@ public:
     void resetProfile();
     /** @brief Rebuild consumers after a property change */
     void resetConsumer(bool fullReset);
-    void setupMenu(QMenu *goMenu, QMenu *overlayMenu, QAction *playZone, QAction *playZoneFromCursor, QAction *loopZone, QMenu *markerMenu = nullptr,
-                   QAction *loopClip = nullptr);
+    void setupMenu(QMenu *goMenu, QMenu *overlayMenu, QAction *playZone, QAction *playZoneFromCursor, QAction *loopZone, QAction *loopClip = nullptr);
     const QString activeClipId(bool withSequence = false);
     int position();
     void updateTimecodeFormat();
@@ -152,10 +151,10 @@ public:
     /** @brief Update active track in multitrack view */
     void updateMultiTrackView(int tid);
     /** @brief Returns true if monitor is currently fullscreen */
-    bool monitorIsFullScreen() const;
+    bool monitorIsFullScreen(bool considerMirror = true) const;
     void reloadActiveStream();
     /** @brief Returns true if monitor is playing */
-    bool isPlaying() const;
+    bool isPlaying() const override;
     /** @brief Enables / disables effect scene*/
     void enableEffectScene(bool enable);
     /** @brief Update the document's uuid - used for qml thumb cache*/
@@ -195,6 +194,8 @@ public:
     void applyTimecodeDisplayStyling();
     /** @brief Audio thumbnail is outdated, inform view */
     void markAudioDirty(bool dirty);
+    /** @brief Register an audio track for monitoring */
+    void registerAudioTrack(int tid, bool addTrack);
 
 protected:
     void mousePressEvent(QMouseEvent *event) override;
@@ -212,6 +213,12 @@ protected:
     void updateBgColor();
 
 private:
+    const QScreen *getScreenForFullscreen(bool *multipleScreens);
+
+    // Fullscreen mirror helpers
+    void createFullscreenMirror();
+    void destroyFullscreenMirror();
+
     std::shared_ptr<ProjectClip> m_controller;
     /** @brief The QQuickView that handles our monitor display (video and qml overlay) **/
     VideoWidget *m_glMonitor;
@@ -261,17 +268,21 @@ private:
     QAction *m_fiveLess;
     QAction *m_fiveMore;
     QLabel *m_trimmingOffset;
-    QAction *m_editMarker;
     KMessageWidget *m_infoMessage;
     int m_forceSizeFactor;
-    MonitorSceneType m_lastMonitorSceneType;
-    MonitorSceneType m_nextSceneType{MonitorSceneType::MonitorSceneNone};
+    SceneType::MonitorSceneType m_lastMonitorSceneType;
+    SceneType::MonitorSceneType m_nextSceneType{SceneType::MonitorSceneNone};
     MonitorAudioLevel *m_audioMeterWidget;
     QTimer m_droppedTimer;
     double m_displayedFps;
     int m_speedIndex;
+    int m_startPlaybackPos{0};
     QMetaObject::Connection m_switchConnection;
     QMetaObject::Connection m_captureConnection;
+
+    // Fullscreen mirror window & widget.
+    QWidget *m_fullscreenWindow{nullptr};
+    VideoWidget *m_monitorMirror{nullptr};
 
     void adjustScrollBars(float horizontal, float vertical);
     void updateQmlDisplay(int currentOverlay);
@@ -279,6 +290,8 @@ private:
     void buildSplitEffect(Mlt::Producer *original);
     /** @brief Returns true if monitor is currently visible (not in a tab or hidden)*/
     bool monitorVisible() const;
+    /** @brief Returns a filter with requested name if it already exists on the producer, nullptr otherwise */
+    Mlt::Filter *getFilter(const QString &name, std::shared_ptr<Mlt::Producer> producer);
     /** To easily get them when creating the right click menu */
     QAction *m_markIn;
     QAction *m_markOut;
@@ -289,7 +302,7 @@ private:
     QTimer m_preventSleepTimer;
 
 protected:
-    void loadQmlScene(MonitorSceneType type, const QVariant &sceneData = QVariant(), bool resetProperties = false);
+    void loadQmlScene(SceneType::MonitorSceneType type, const QVariant &sceneData = QVariant(), bool resetProperties = false);
 
 private Q_SLOTS:
     void slotSetThumbFrame();
@@ -297,7 +310,6 @@ private Q_SLOTS:
     void updateClipZone(const QPoint zone);
     void slotGoToMarker(QAction *action);
     void slotSetVolume(int volume);
-    void slotEditMarker();
     void slotExtractCurrentZone();
     void onFrameDisplayed(const SharedFrame &frame);
     void slotStartDrag();
@@ -327,8 +339,6 @@ private Q_SLOTS:
     void addControlPoint(double x, double y, bool extend, bool exclude);
     void moveControlPoint(int ix, double x, double y);
     void addControlRect(double x, double y, double width, double height, bool extend);
-    /** @brief Process a brush stroke from the QML overlay. Points are normalized (0..1). */
-    void addControlStroke(const QVariant &points, bool isExclude);
     /** @brief Check if powermanagement sleep should be inhibited*/
     void updatePowerManagement();
     /** @brief Trigger a rebuild of the audio thumbnail */
@@ -388,8 +398,8 @@ public Q_SLOTS:
     void adjustRulerSize(int length, const std::shared_ptr<MarkerSortModel> &markerModel = nullptr);
     void setTimePos(const QString &pos);
     /** @brief Display the on monitor effect scene (to adjust geometry over monitor). */
-    void slotShowEffectScene(MonitorSceneType sceneType, bool temporary = false, const QVariant &sceneData = QVariant());
-    bool effectSceneDisplayed(MonitorSceneType effectType);
+    void slotShowEffectScene(SceneType::MonitorSceneType sceneType, bool temporary = false, const QVariant &sceneData = QVariant());
+    bool effectSceneDisplayed(SceneType::MonitorSceneType effectType);
     /** @brief split screen to compare clip with and without effect */
     void slotSwitchCompare(bool enable);
     void slotMouseSeek(int eventDelta, uint modifiers) override;
@@ -424,6 +434,7 @@ Q_SIGNALS:
     void seekRemap(int pos);
     void updateScene();
     void durationChanged(int);
+    void playbackChanged(bool isPlaying);
     void zoneUpdated(const QPoint &);
     void zoneUpdatedWithUndo(const QPoint &, const QPoint &);
     void effectChanged(const QRectF &);
@@ -455,14 +466,10 @@ Q_SIGNALS:
     void addMonitorControlPoint(int position, const QSize frameSize, int xPos, int yPos, bool extend, bool exclude);
     void moveMonitorControlPoint(int ix, int position, const QSize frameSize, int xPos, int yPos);
     void addMonitorControlRect(int position, const QSize frameSize, const QRect rect, bool extend);
-    /** @brief A brush stroke was drawn. Points are pixel coordinates sampled at regular intervals. */
-    void addMonitorControlStroke(int position, const QSize frameSize, const QList<QPoint> &points, bool isExclude);
     void generateMask();
-    /** @brief Undo the last mask editing action (Ctrl+Z in mask mode) */
-    void maskUndoAction();
-    /** @brief Redo the last undone mask editing action (Ctrl+Shift+Z in mask mode) */
-    void maskRedoAction();
     void disablePreviewMask();
-    void sceneChanged(MonitorSceneType sceneType);
+    void sceneChanged(SceneType::MonitorSceneType sceneType);
     void effectRotationChanged(double rotation);
+    void profileUpdated();
+    void activeClipIdChanged();
 };

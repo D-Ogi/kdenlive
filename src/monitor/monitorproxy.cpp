@@ -13,8 +13,11 @@
 #include "doc/kdenlivedoc.h"
 #include "doc/kthumb.h"
 #include "kdenlivesettings.h"
+#include "mainwindow.h"
+#include "markersortmodel.h"
 #include "monitormanager.h"
 #include "profiles/profilemodel.hpp"
+#include "timeline2/view/timelinewidget.h"
 
 #include <QUuid>
 
@@ -47,6 +50,17 @@ MonitorProxy::MonitorProxy(VideoWidget *parent)
 void MonitorProxy::switchGrid()
 {
     KdenliveSettings::setShowMonitorGrid(!KdenliveSettings::showMonitorGrid());
+}
+
+void MonitorProxy::updateMultiTrackLayout(int width, int height)
+{
+    if (q->m_id != int(Kdenlive::ProjectMonitor) || width <= 0 || height <= 0) {
+        return;
+    }
+    auto *timeline = pCore->window()->getCurrentTimeline();
+    if (timeline) {
+        timeline->controller()->updateMultiTrackLayout(width, height);
+    }
 }
 
 int MonitorProxy::getPosition() const
@@ -92,6 +106,14 @@ void MonitorProxy::seek(int delta, uint modifiers)
     Q_EMIT q->mouseSeek(delta, modifiers);
 }
 
+QString MonitorProxy::thumbPath(int frame) const
+{
+    if (m_clipType == ClipType::AV || m_clipType == ClipType::Video || m_clipType == ClipType::SlideShow) {
+        return QStringLiteral("image://thumbnail/%1%2").arg(pCore->bin()->getBinClip(QString::number(m_clipId))->baseThumbPath(), QString::number(frame));
+    }
+    return {};
+}
+
 int MonitorProxy::maskOpacity() const
 {
     return KdenliveSettings::maskOpacity();
@@ -100,34 +122,9 @@ int MonitorProxy::maskOpacity() const
 void MonitorProxy::setMaskOpacity(int opacity)
 {
     KdenliveSettings::setMaskOpacity(qBound(0, opacity, 100));
+    qDebug() << " = = = SETTING MASK OPACITY";
     Q_EMIT maskOpacityChanged();
     Q_EMIT refreshMask();
-}
-
-int MonitorProxy::maskOverlayMode() const
-{
-    return m_maskOverlayMode;
-}
-
-void MonitorProxy::setMaskOverlayMode(int mode)
-{
-    if (m_maskOverlayMode != mode) {
-        m_maskOverlayMode = qBound(0, mode, 2);
-        Q_EMIT maskOverlayModeChanged();
-    }
-}
-
-int MonitorProxy::maskProgress() const
-{
-    return m_maskProgress;
-}
-
-void MonitorProxy::setMaskProgress(int progress)
-{
-    if (m_maskProgress != progress) {
-        m_maskProgress = progress;
-        Q_EMIT maskProgressChanged();
-    }
 }
 
 bool MonitorProxy::maskInverted() const
@@ -160,6 +157,15 @@ MaskModeType::MaskCreationMode MonitorProxy::maskMode() const
     return m_maskMode;
 }
 
+void MonitorProxy::nextOverlay()
+{
+    if (overlayType() >= 5) {
+        setOverlayType(0);
+    } else {
+        setOverlayType(overlayType() + 1);
+    }
+}
+
 int MonitorProxy::overlayType() const
 {
     return (q->m_id == int(Kdenlive::ClipMonitor) ? KdenliveSettings::clipMonitorOverlayGuides() : KdenliveSettings::projectMonitorOverlayGuides());
@@ -172,6 +178,7 @@ void MonitorProxy::setOverlayType(int ix)
     } else {
         KdenliveSettings::setProjectMonitorOverlayGuides(ix);
     }
+    Q_EMIT overlayTypeChanged();
 }
 
 bool MonitorProxy::showSafezone() const
@@ -211,6 +218,9 @@ bool MonitorProxy::setPositionAdvanced(int pos, bool noAudioScrub)
 
 void MonitorProxy::setCursorPosition(int pos)
 {
+    if (m_position == pos) {
+        return;
+    }
     m_position = pos;
     Q_EMIT positionChanged(pos);
 }
@@ -325,14 +335,39 @@ void MonitorProxy::resetZone()
     Q_EMIT zoneChanged();
 }
 
-double MonitorProxy::fps() const
-{
-    return pCore->getCurrentFps();
-}
-
 QPoint MonitorProxy::zone() const
 {
     return {m_zoneIn, m_zoneOut};
+}
+
+double MonitorProxy::timeZoomFactor() const
+{
+    return m_timeZoomFactor;
+}
+
+void MonitorProxy::setTimeZoomFactor(double factor)
+{
+    m_timeZoomFactor = factor;
+    Q_EMIT timeZoomFactorChanged();
+}
+
+double MonitorProxy::timeZoomOffset() const
+{
+    return m_timeZoomOffset;
+}
+
+void MonitorProxy::setTimeZoomOffset(double offset)
+{
+    m_timeZoomOffset = offset;
+    Q_EMIT timeZoomOffsetChanged();
+}
+
+void MonitorProxy::resetTimeZoom()
+{
+    m_timeZoomFactor = 1;
+    m_timeZoomOffset = 0;
+    Q_EMIT timeZoomFactorChanged();
+    Q_EMIT timeZoomOffsetChanged();
 }
 
 void MonitorProxy::extractFrameToFile(int frame_position, const QStringList &pathInfo, bool addToProject, bool useSourceProfile)
@@ -475,17 +510,28 @@ void MonitorProxy::selectClip(int ix)
     }
 }
 
-void MonitorProxy::setClipProperties(int clipId, ClipType::ProducerType type, bool hasAV, const QString &clipName, bool audioSynced)
+MarkerSortModel *MonitorProxy::markersModel()
+{
+    return m_markerModel.get();
+}
+
+void MonitorProxy::setClipProperties(int clipId, ClipType::ProducerType type, bool hasAV, const QString &clipName, bool audioSynced,
+                                     std::shared_ptr<MarkerSortModel> markerModel)
 {
     bool idChanged = clipId != m_clipId;
     bool avChanged = hasAV != m_hasAV;
     bool typeChanged = type != m_clipType;
     bool audioChanged = audioSynced != m_audioSynced;
+    bool markersChanged = markerModel != m_markerModel;
+    m_markerModel = markerModel;
     m_clipId = clipId;
     m_hasAV = hasAV;
     m_clipType = type;
     m_audioSynced = audioSynced;
 
+    if (markersChanged) {
+        Q_EMIT markersModelChanged();
+    }
     if (idChanged) {
         Q_EMIT clipIdChanged();
     }

@@ -1,0 +1,124 @@
+{
+  "matchName": "ADBE Grid",
+  "effectId": "ae.grid",
+  "displayName": "AE Grid",
+  "description": "GPU grid overlay. Generates a customizable grid pattern.",
+  "author": "D-Ogi",
+  "category": "Generate",
+  "status": "implemented",
+  "shader": "//!PARAM anchor_x\n//!DESC Anchor X\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 1.0\n0.0\n\n//!PARAM anchor_y\n//!DESC Anchor Y\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 1.0\n0.0\n\n//!PARAM size_from\n//!DESC Size From\n//!TYPE DYNAMIC float\n//!MINIMUM 1.0\n//!MAXIMUM 3.0\n1.0\n\n//!PARAM corner_x\n//!DESC Corner X\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 1.0\n0.5\n\n//!PARAM corner_y\n//!DESC Corner Y\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 1.0\n0.5\n\n//!PARAM width\n//!DESC Width\n//!TYPE DYNAMIC float\n//!MINIMUM 1.0\n//!MAXIMUM 2000.0\n100.0\n\n//!PARAM height\n//!DESC Height\n//!TYPE DYNAMIC float\n//!MINIMUM 1.0\n//!MAXIMUM 2000.0\n100.0\n\n//!PARAM border\n//!DESC Border\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 100.0\n4.0\n\n//!PARAM feather\n//!DESC Feather\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 100.0\n0.0\n\n//!PARAM invert_grid\n//!DESC Invert Grid\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 1.0\n0.0\n\n//!PARAM color_r\n//!DESC Color Red\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n255.0\n\n//!PARAM color_g\n//!DESC Color Green\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n255.0\n\n//!PARAM color_b\n//!DESC Color Blue\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n255.0\n\n//!PARAM blend_orig\n//!DESC Blend With Original\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 100.0\n0.0\n\n//!HOOK MAIN\n//!BIND HOOKED\n//!DESC AE Grid\n\nvec4 hook() {\n    vec4 orig = HOOKED_texOff(vec2(0.0));\n    vec2 pos_px = HOOKED_pos * HOOKED_size;\n    \n    /* Compute cell size based on size_from mode */\n    float cell_w, cell_h;\n    if (size_from < 1.5) {\n        /* Corner */\n        vec2 corner_px = vec2(corner_x, corner_y) * HOOKED_size;\n        vec2 anchor_px = vec2(anchor_x, anchor_y) * HOOKED_size;\n        cell_w = abs(corner_px.x - anchor_px.x) * 2.0;\n        cell_h = abs(corner_px.y - anchor_px.y) * 2.0;\n        cell_w = max(cell_w, 1.0);\n        cell_h = max(cell_h, 1.0);\n    } else if (size_from < 2.5) {\n        /* Width Slider */\n        cell_w = width;\n        cell_h = width;\n    } else {\n        /* Width & Height Sliders */\n        cell_w = width;\n        cell_h = height;\n    }\n    \n    /* Offset by anchor */\n    vec2 anchor_px = vec2(anchor_x, anchor_y) * HOOKED_size;\n    vec2 offset_pos = pos_px - anchor_px;\n    \n    /* Compute distance to nearest grid line */\n    float dx = mod(offset_pos.x, cell_w);\n    float dy = mod(offset_pos.y, cell_h);\n    dx = min(dx, cell_w - dx);\n    dy = min(dy, cell_h - dy);\n    float dist = min(dx, dy);\n    \n    /* Compute grid mask */\n    float half_border = border * 0.5;\n    float mask;\n    if (feather < 0.01) {\n        mask = (dist < half_border) ? 1.0 : 0.0;\n    } else {\n        mask = 1.0 - smoothstep(half_border - feather * 0.5, half_border + feather * 0.5, dist);\n    }\n    \n    /* Invert if requested */\n    if (invert_grid > 0.5) {\n        mask = 1.0 - mask;\n    }\n    \n    /* Grid color */\n    vec3 grid_col = vec3(color_r, color_g, color_b) / 255.0;\n    \n    /* Composite grid over original */\n    vec3 result = mix(orig.rgb, grid_col, mask);\n    \n    /* Blend with original */\n    float b = blend_orig / 100.0;\n    result = mix(result, orig.rgb, b);\n    \n    return vec4(result, orig.a);\n}\n",
+  "params": [
+    {
+      "name": "anchor_x",
+      "displayName": "Anchor X",
+      "type": "animated",
+      "min": 0,
+      "max": 1,
+      "default": 0,
+      "decimals": 3,
+      "suffix": ""
+    },
+    {
+      "name": "anchor_y",
+      "displayName": "Anchor Y",
+      "type": "animated",
+      "min": 0,
+      "max": 1,
+      "default": 0,
+      "decimals": 3,
+      "suffix": ""
+    },
+    {
+      "name": "size_from",
+      "displayName": "Size From",
+      "type": "list",
+      "default": "1",
+      "paramlist": "1;2;3",
+      "paramlistdisplay": "Corner,Width Slider,Width & Height Sliders"
+    },
+    {
+      "name": "corner_x",
+      "displayName": "Corner X",
+      "type": "animated",
+      "min": 0,
+      "max": 1,
+      "default": 0.5,
+      "decimals": 3,
+      "suffix": ""
+    },
+    {
+      "name": "corner_y",
+      "displayName": "Corner Y",
+      "type": "animated",
+      "min": 0,
+      "max": 1,
+      "default": 0.5,
+      "decimals": 3,
+      "suffix": ""
+    },
+    {
+      "name": "width",
+      "displayName": "Width",
+      "type": "animated",
+      "min": 1,
+      "max": 2000,
+      "default": 100,
+      "decimals": 0,
+      "suffix": "px"
+    },
+    {
+      "name": "height",
+      "displayName": "Height",
+      "type": "animated",
+      "min": 1,
+      "max": 2000,
+      "default": 100,
+      "decimals": 0,
+      "suffix": "px"
+    },
+    {
+      "name": "border",
+      "displayName": "Border",
+      "type": "animated",
+      "min": 0,
+      "max": 100,
+      "default": 4,
+      "decimals": 0,
+      "suffix": "px"
+    },
+    {
+      "name": "feather",
+      "displayName": "Feather",
+      "type": "animated",
+      "min": 0,
+      "max": 100,
+      "default": 0,
+      "decimals": 0,
+      "suffix": ""
+    },
+    {
+      "name": "invert_grid",
+      "displayName": "Invert Grid",
+      "type": "list",
+      "default": "0",
+      "paramlist": "0;1",
+      "paramlistdisplay": "Off,On"
+    },
+    {
+      "name": "color",
+      "displayName": "Color",
+      "type": "color",
+      "default": [255, 255, 255]
+    },
+    {
+      "name": "blend_orig",
+      "displayName": "Blend With Original",
+      "type": "animated",
+      "min": 0,
+      "max": 100,
+      "default": 0,
+      "decimals": 1,
+      "suffix": "%"
+    }
+  ]
+}

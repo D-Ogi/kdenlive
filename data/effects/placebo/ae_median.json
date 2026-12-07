@@ -1,0 +1,30 @@
+{
+  "matchName": "ADBE Median",
+  "effectId": "ae.median",
+  "displayName": "AE Median",
+  "description": "GPU median filter. Replaces each pixel with the median of its neighborhood. Low values reduce noise, high values create a painterly effect.",
+  "author": "D-Ogi",
+  "category": "Noise & Grain",
+  "status": "implemented",
+  "shader": "//!PARAM radius\n//!DESC Radius\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 20.0\n1.0\n\n//!PARAM operate_on\n//!DESC Operate On\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 1.0\n0.0\n\n//!HOOK MAIN\n//!BIND HOOKED\n//!DESC AE Median\n\n/* Median filter: samples NxN neighborhood, finds median per channel.\n * For radii > 3, subsamples to a 7x7 grid for GPU performance.\n * Uses bubble sort on each channel independently. */\n\nvec4 hook() {\n    int r = int(radius + 0.5);\n    if (r < 1) return HOOKED_texOff(vec2(0.0));\n    /* Clamp effective radius for GPU performance */\n    int er = min(r, 10);\n    int dia = 2 * er + 1;\n    /* Grid size: min(diameter, 7) to cap at 49 samples */\n    int grid = min(dia, 7);\n    int total = grid * grid;\n    float step_sz = (grid < dia) ? float(dia - 1) / float(grid - 1) : 1.0;\n    /* Collect samples */\n    float rv[49];\n    float gv[49];\n    float bv[49];\n    float av[49];\n    int cnt = 0;\n    for (int gy = 0; gy < 7; gy++) {\n        if (gy >= grid) break;\n        for (int gx = 0; gx < 7; gx++) {\n            if (gx >= grid) break;\n            float ox = float(gx) * step_sz - float(er);\n            float oy = float(gy) * step_sz - float(er);\n            vec4 s = HOOKED_texOff(vec2(ox, oy));\n            rv[cnt] = s.r;\n            gv[cnt] = s.g;\n            bv[cnt] = s.b;\n            av[cnt] = s.a;\n            cnt++;\n        }\n    }\n    /* Bubble sort each channel to find median */\n    int med = cnt / 2;\n    /* Sort R channel */\n    for (int i = 0; i < 48; i++) {\n        if (i >= cnt - 1) break;\n        for (int j = 0; j < 48; j++) {\n            if (j >= cnt - 1 - i) break;\n            if (rv[j] > rv[j + 1]) {\n                float t = rv[j]; rv[j] = rv[j + 1]; rv[j + 1] = t;\n            }\n        }\n    }\n    /* Sort G channel */\n    for (int i = 0; i < 48; i++) {\n        if (i >= cnt - 1) break;\n        for (int j = 0; j < 48; j++) {\n            if (j >= cnt - 1 - i) break;\n            if (gv[j] > gv[j + 1]) {\n                float t = gv[j]; gv[j] = gv[j + 1]; gv[j + 1] = t;\n            }\n        }\n    }\n    /* Sort B channel */\n    for (int i = 0; i < 48; i++) {\n        if (i >= cnt - 1) break;\n        for (int j = 0; j < 48; j++) {\n            if (j >= cnt - 1 - i) break;\n            if (bv[j] > bv[j + 1]) {\n                float t = bv[j]; bv[j] = bv[j + 1]; bv[j + 1] = t;\n            }\n        }\n    }\n    /* Sort A channel */\n    for (int i = 0; i < 48; i++) {\n        if (i >= cnt - 1) break;\n        for (int j = 0; j < 48; j++) {\n            if (j >= cnt - 1 - i) break;\n            if (av[j] > av[j + 1]) {\n                float t = av[j]; av[j] = av[j + 1]; av[j + 1] = t;\n            }\n        }\n    }\n    vec4 result = vec4(rv[med], gv[med], bv[med], av[med]);\n    /* Operate On: 0 = Color and Alpha, 1 = Color Only */\n    if (operate_on > 0.5) {\n        result.a = HOOKED_texOff(vec2(0.0)).a;\n    }\n    return result;\n}\n",
+  "params": [
+    {
+      "name": "radius",
+      "displayName": "Radius",
+      "type": "animated",
+      "min": 0,
+      "max": 20,
+      "default": 1,
+      "decimals": 0,
+      "suffix": ""
+    },
+    {
+      "name": "operate_on",
+      "displayName": "Operate On",
+      "type": "list",
+      "default": "0",
+      "paramlist": "0;1",
+      "paramlistdisplay": "Color and Alpha,Color Only"
+    }
+  ]
+}

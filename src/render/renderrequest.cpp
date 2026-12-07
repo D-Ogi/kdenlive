@@ -13,6 +13,7 @@
 #include "utils/qstringutils.h"
 #include "xml/xml.hpp"
 
+#include <QRegularExpression>
 #include <QTemporaryFile>
 
 // TODO: remove, see generatePlaylistFile()
@@ -20,7 +21,6 @@
 #include <QInputDialog>
 
 // TODO:
-#include "doc/docundostack.hpp"
 #include <QUndoGroup>
 
 QStringList RenderRequest::argsByJob(const RenderJob &job, bool addPid)
@@ -136,8 +136,8 @@ std::vector<RenderRequest::RenderJob> RenderRequest::process()
     KdenliveDoc *project = pCore->currentDoc();
 
     // On delayed rendering, make a copy of all assets
+    QDir dir = QFileInfo(playlistPath).absoluteDir();
     if (m_delayedRendering) {
-        QDir dir = QFileInfo(playlistPath).absoluteDir();
         if (!dir.mkpath(QFileInfo(playlistPath).baseName())) {
             addErrorMessage(i18n("Could not create assets folder:\n %1", dir.absoluteFilePath(QFileInfo(playlistPath).baseName())));
             return {};
@@ -146,9 +146,7 @@ std::vector<RenderRequest::RenderJob> RenderRequest::process()
         project->prepareRenderAssets(dir);
     }
     bool modified = false;
-
-    std::pair<QString, QString> playlistContent = pCore->projectManager()->projectSceneList(
-        project->url().adjusted(QUrl::RemoveFilename | QUrl::StripTrailingSlash).toLocalFile(), false, m_overlayData, m_aspectRatio);
+    std::pair<QString, QString> playlistContent = pCore->projectManager()->projectSceneList(dir.absolutePath(), false, m_overlayData, m_aspectRatio);
 
     QDomDocument doc;
     if (!playlistContent.second.isEmpty()) {
@@ -249,7 +247,7 @@ std::vector<RenderRequest::RenderJob> RenderRequest::process()
 
         // set parameters
         setDocGeneralParams(sectionDoc, section.in, section.out);
-
+        qDebug() << "::: CREATED JOB WITH OUTPUT: " << outputPath;
         createRenderJobs(jobs, sectionDoc, newPlaylistPath, outputPath, subtitleFile, currentUuid);
     }
 
@@ -294,6 +292,7 @@ void RenderRequest::createRenderJobs(std::vector<RenderJob> &jobs, const QDomDoc
         RenderJob job;
         job.playlistPath = playlistPath;
         job.outputPath = outputPath;
+        qDebug() << "::: BUILDING OUTPUT PLAYLIST WITH OUTPUT: " << outputPath;
         // outputFile will stay unmodified in case of 2 pass rendering
         job.outputFile = outputPath;
         job.subtitlePath = subtitlePath;

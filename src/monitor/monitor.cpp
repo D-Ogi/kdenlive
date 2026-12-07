@@ -9,13 +9,13 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "bin/projectclip.h"
 #include "capture/mediacapture.h"
 #include "core.h"
+#include "dialogs/markerdialog.h"
 #include "dialogs/profilesdialog.h"
 #include "doc/kdenlivedoc.h"
 #include "doc/kthumb.h"
 #include "jobs/cuttask.h"
 #include "kdenlivesettings.h"
 #include "lib/audio/audioStreamInfo.h"
-#include "lib/localeHandling.h"
 #include "mainwindow.h"
 #include "mltcontroller/clipcontroller.h"
 #include "project/dialogs/guideslist.h"
@@ -42,7 +42,6 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "timeline2/view/timelinecontroller.h"
 #include "timeline2/view/timelinewidget.h"
 #include "transitions/transitionsrepository.hpp"
-#include "utils/thumbnailcache.hpp"
 
 #include "KLocalizedString"
 #include <KActionMenu>
@@ -55,12 +54,11 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <KSelectAction>
 #include <KWindowConfig>
 
-#include <kwidgetsaddons_version.h>
-
 #include "kdenlive_debug.h"
 #include <QApplication>
 #include <QCheckBox>
 #include <QClipboard>
+#include <QDomDocument>
 #include <QDrag>
 #include <QFontDatabase>
 #include <QMenu>
@@ -74,8 +72,6 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <QVBoxLayout>
 #include <QtConcurrent/QtConcurrentRun>
 #include <utility>
-
-#include "dialogs/markerdialog.h"
 
 #define SEEK_INACTIVE (-1)
 
@@ -129,9 +125,8 @@ Monitor::Monitor(Kdenlive::MonitorId id, MonitorManager *manager, QWidget *paren
     , m_markerMenu(nullptr)
     , m_audioChannels(nullptr)
     , m_loopClipTransition(true)
-    , m_editMarker(nullptr)
     , m_forceSizeFactor(0)
-    , m_lastMonitorSceneType(MonitorSceneDefault)
+    , m_lastMonitorSceneType(SceneType::MonitorSceneDefault)
 {
     auto *layout = new QVBoxLayout;
     layout->setContentsMargins(0, 0, 0, 0);
@@ -499,7 +494,6 @@ Monitor::Monitor(Kdenlive::MonitorId id, MonitorManager *manager, QWidget *paren
         connect(m_glMonitor->getControllerProxy(), &MonitorProxy::saveZone, this, &Monitor::updateClipZone);
     }
     m_glMonitor->getControllerProxy()->setTimeCode(m_timePos);
-    connect(m_glMonitor->getControllerProxy(), &MonitorProxy::triggerAction, pCore.get(), &Core::triggerAction);
     connect(m_glMonitor->getControllerProxy(), &MonitorProxy::addRemoveKeyframe, this, &Monitor::addRemoveKeyframe);
     connect(m_glMonitor->getControllerProxy(), &MonitorProxy::seekToKeyframe, this, &Monitor::seekToKeyframe);
 
@@ -516,9 +510,6 @@ Monitor::Monitor(Kdenlive::MonitorId id, MonitorManager *manager, QWidget *paren
         m_audioMeterWidget->setVisibility(false);
     } else {
         m_audioMeterWidget->setVisibility((KdenliveSettings::monitoraudio() & m_id) != 0);
-        if (id == Kdenlive::ProjectMonitor) {
-            connect(m_audioMeterWidget, &MonitorAudioLevel::audioLevelsAvailable, pCore.get(), &Core::audioLevelsAvailable);
-        }
     }
 
     // Trimming tool bar buttons
@@ -562,7 +553,7 @@ Monitor::Monitor(Kdenlive::MonitorId id, MonitorManager *manager, QWidget *paren
     m_trimmingbar->setVisible(false);
 
     // Load monitor overlay qml
-    loadQmlScene(MonitorSceneDefault);
+    loadQmlScene(SceneType::MonitorSceneDefault);
 
     // Monitor dropped fps timer
     m_droppedTimer.setInterval(1000);
@@ -573,6 +564,8 @@ Monitor::Monitor(Kdenlive::MonitorId id, MonitorManager *manager, QWidget *paren
     m_infoMessage = new KMessageWidget(this);
     layout->addWidget(m_infoMessage);
     m_infoMessage->hide();
+
+    // Restore fullscreen state
     if (m_id == Kdenlive::ProjectMonitor) {
         if (!KdenliveSettings::project_monitor_fullscreen().isEmpty()) {
             slotSwitchFullScreen();
@@ -596,6 +589,7 @@ Monitor::Monitor(Kdenlive::MonitorId id, MonitorManager *manager, QWidget *paren
 
 Monitor::~Monitor()
 {
+    destroyFullscreenMirror();
     m_markerModel.reset();
     delete m_audioMeterWidget;
     delete m_glMonitor;
@@ -623,6 +617,17 @@ void Monitor::slotGetCurrentImage(bool request)
         QTimer::singleShot(500, m_monitorManager, &MonitorManager::checkScopes);
     } else {
         m_glMonitor->releaseAnalyse();
+    }
+}
+
+void Monitor::registerAudioTrack(int tid, bool addTrack)
+{
+    if (addTrack) {
+        if (std::find(m_audioMeterWidget->audioTrackIds.begin(), m_audioMeterWidget->audioTrackIds.end(), tid) == m_audioMeterWidget->audioTrackIds.end()) {
+            m_audioMeterWidget->audioTrackIds.push_back(tid);
+        }
+    } else {
+        m_audioMeterWidget->audioTrackIds.remove(tid);
     }
 }
 
@@ -669,25 +674,13 @@ void Monitor::slotLockMonitor(bool lock)
     m_monitorManager->lockMonitor(m_id, lock);
 }
 
-void Monitor::setupMenu(QMenu *goMenu, QMenu *overlayMenu, QAction *playZone, QAction *playZoneFromCursor, QAction *loopZone, QMenu *markerMenu,
-                        QAction *loopClip)
+void Monitor::setupMenu(QMenu *goMenu, QMenu *overlayMenu, QAction *playZone, QAction *playZoneFromCursor, QAction *loopZone, QAction *loopClip)
 {
     delete m_contextMenu;
-    m_contextMenu = new QMenu(this);
+    m_contextMenu = new QMenu(m_glWidget);
     m_contextMenu->addMenu(m_playMenu);
     if (goMenu) {
         m_contextMenu->addMenu(goMenu);
-    }
-
-    if (markerMenu) {
-        m_contextMenu->addMenu(markerMenu);
-        QList<QAction *> list = markerMenu->actions();
-        for (int i = 0; i < list.count(); ++i) {
-            if (list.at(i)->objectName() == QLatin1String("edit_marker")) {
-                m_editMarker = list.at(i);
-                break;
-            }
-        }
     }
 
     m_playMenu->addAction(playZone);
@@ -814,21 +807,31 @@ void Monitor::slotForceSize(QAction *a)
         setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::MinimumExpanding);
         m_glMonitor->setFixedImageSize(QSize(profileWidth, profileHeight));
         profileHeight += m_glMonitor->m_displayRulerHeight;
-        m_glMonitor->setFixedSize(profileWidth, profileHeight);
         profileHeight += m_toolbar->height();
         setMinimumSize(QSize(profileWidth, profileHeight));
         break;
     default:
         // Free resize
         m_glMonitor->setFixedImageSize(QSize());
-        m_glMonitor->setMinimumSize(profileWidth, profileHeight);
-        m_glMonitor->setMaximumSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX);
         setMinimumSize(QSize(profileWidth, profileHeight + m_toolbar->height() + m_glMonitor->getControllerProxy()->rulerHeight()));
         setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
         break;
     }
     m_forceSizeFactor = resizeType;
     updateGeometry();
+}
+
+Mlt::Filter *Monitor::getFilter(const QString &name, std::shared_ptr<Mlt::Producer> producer)
+{
+    for (int i = 0; i < producer->filter_count(); i++) {
+        Mlt::Filter *filter = producer->filter(i);
+        if (filter) {
+            const auto filterName = QString::fromUtf8(filter->get("mlt_service"));
+            if (name == filterName) return filter;
+            delete filter;
+        }
+    }
+    return nullptr;
 }
 
 void Monitor::buildBackgroundedProducer(int pos)
@@ -844,7 +847,7 @@ void Monitor::buildBackgroundedProducer(int pos)
         maxDuration = int(m_controller->sequenceFrameDuration(m_activeSequence) - 1);
     }
     m_timePos->setRange(0, maxDuration);
-    m_glMonitor->setRulerInfo(maxDuration, m_controller->getFilteredMarkerModel());
+    m_glMonitor->setRulerInfo(maxDuration);
     QPoint oldZone = m_glMonitor->getControllerProxy()->zone();
     if (oldZone.y() > maxDuration + 1) {
         m_glMonitor->getControllerProxy()->setZone(oldZone.x(), maxDuration + 1, true);
@@ -853,12 +856,31 @@ void Monitor::buildBackgroundedProducer(int pos)
     if (!m_openMutex.tryLock()) {
         return;
     }
-    if (KdenliveSettings::monitor_background() == "black" || m_controller->clipType() == ClipType::Audio) {
+    std::unique_ptr<Mlt::Filter> monitorFilter{nullptr};
+    if (m_controller->hasAudio()) {
+        auto levelsFilter = getFilter(QStringLiteral("audiolevel"), producer);
+        if (levelsFilter) {
+            delete levelsFilter;
+        } else {
+            monitorFilter.reset(new Mlt::Filter(pCore->getProjectProfile(), "audiolevel"));
+            if (monitorFilter->is_valid()) {
+                monitorFilter->set("iec_scale", 0);
+                monitorFilter->set("prefix", "meta.audio.track.-1.audio_level.");
+                monitorFilter->set("internal_added", 237);
+            }
+        }
+    }
+    if (!m_controller->hasAlpha()) {
         // No compositing required
+        if (monitorFilter) {
+            producer->attach(*monitorFilter.get());
+        }
         m_glMonitor->setProducer(producer, isActive(), pos);
     } else {
         // Add background compositing
         Mlt::Tractor trac(pCore->getProjectProfile());
+        // Pass the clipId that is used to check identity in some places
+        trac.set("kdenlive:id", m_controller->clipId().toLatin1().constData());
         QString color = QStringLiteral("color:%1").arg(KdenliveSettings::monitor_background());
         std::shared_ptr<Mlt::Producer> bg(new Mlt::Producer(pCore->getProjectProfile(), color.toUtf8().constData()));
         bg->set("length", maxDuration + 1);
@@ -871,6 +893,9 @@ void Monitor::buildBackgroundedProducer(int pos)
         transition->set("always_active", 1);
         transition->set_tracks(0, 1);
         trac.plant_transition(*transition.get(), 0, 1);
+        if (monitorFilter) {
+            trac.attach(*monitorFilter.get());
+        }
         m_glMonitor->setProducer(std::make_shared<Mlt::Producer>(trac), isActive(), pos);
     }
     m_openMutex.unlock();
@@ -939,7 +964,7 @@ void Monitor::slotLoadClipZone(const QPoint &zone)
 
 void Monitor::slotSetZoneStart()
 {
-    if (m_qmlManager->sceneType() == MonitorSceneAutoMask) {
+    if (m_qmlManager->sceneType() == SceneType::MonitorSceneAutoMask) {
         // Don't allow changing in/out when in mask mode
         pCore->displayMessage(i18n("Cannot change zone when creating a mask"), InformationMessage);
         return;
@@ -975,7 +1000,7 @@ void Monitor::slotSetZoneStart()
 
 void Monitor::slotSetZoneEnd()
 {
-    if (m_qmlManager->sceneType() == MonitorSceneAutoMask) {
+    if (m_qmlManager->sceneType() == SceneType::MonitorSceneAutoMask) {
         // Don't allow changing in/out when in mask mode
         pCore->displayMessage(i18n("Cannot change zone when creating a mask"), InformationMessage);
         return;
@@ -1011,7 +1036,7 @@ void Monitor::slotSetZoneEnd()
 
 void Monitor::slotSetZone(const QPoint zone)
 {
-    if (m_qmlManager->sceneType() == MonitorSceneAutoMask) {
+    if (m_qmlManager->sceneType() == SceneType::MonitorSceneAutoMask) {
         // Don't allow changing in/out when in mask mode
         pCore->displayMessage(i18n("Cannot change zone when creating a mask"), InformationMessage);
         return;
@@ -1028,8 +1053,7 @@ void Monitor::mousePressEvent(QMouseEvent *event)
             event->accept();
         }
     } else if (m_contextMenu) {
-        slotActivateMonitor();
-        m_contextMenu->popup(event->globalPosition().toPoint());
+        slotShowMenu(event->globalPosition().toPoint());
         event->accept();
     }
     QWidget::mousePressEvent(event);
@@ -1038,7 +1062,7 @@ void Monitor::mousePressEvent(QMouseEvent *event)
 void Monitor::slotShowMenu(const QPoint pos)
 {
     slotActivateMonitor();
-    if (m_contextMenu) {
+    if (m_contextMenu && m_glWidget->underMouse()) {
         updateMarkers();
         m_contextMenu->popup(pos);
     }
@@ -1096,113 +1120,238 @@ void Monitor::setZoom(float zoomRatio)
     }
 }
 
-bool Monitor::monitorIsFullScreen() const
+bool Monitor::monitorIsFullScreen(bool considerMirror) const
 {
-    return m_glWidget->isFullScreen();
+    return m_glWidget->isFullScreen() || (considerMirror && (m_monitorMirror || m_fullscreenWindow));
+}
+
+const QScreen *Monitor::getScreenForFullscreen(bool *multipleScreens)
+{
+    const QList<QScreen *> screens = qApp->screens();
+    if (screens.count() == 1) {
+        *multipleScreens = false;
+        return screens.constFirst();
+    }
+    *multipleScreens = true;
+    QString requestedMonitor = KdenliveSettings::fullscreen_monitor();
+    if (m_id == Kdenlive::ProjectMonitor) {
+        if (!KdenliveSettings::project_monitor_fullscreen().isEmpty()) {
+            requestedMonitor = KdenliveSettings::project_monitor_fullscreen();
+        }
+    } else {
+        if (!KdenliveSettings::clip_monitor_fullscreen().isEmpty()) {
+            requestedMonitor = KdenliveSettings::clip_monitor_fullscreen();
+        }
+    }
+    int ix = -1;
+    if (!requestedMonitor.isEmpty()) {
+        // If the platform does not provide screen serial number, use indexes
+        for (auto screen : screens) {
+            ix++;
+            QString screenId = QStringLiteral("%1:%2").arg(QString::number(ix), screen->serialNumber());
+            bool match = requestedMonitor == screenId;
+            // Check if monitor's index changed
+            if (!match && !screen->serialNumber().isEmpty()) {
+                match = requestedMonitor.section(QLatin1Char(':'), 1) == screen->serialNumber();
+            }
+            if (match) {
+                if (m_id == Kdenlive::ProjectMonitor) {
+                    KdenliveSettings::setProject_monitor_fullscreen(screenId);
+                } else {
+                    KdenliveSettings::setClip_monitor_fullscreen(screenId);
+                }
+                return screen;
+            }
+        }
+    }
+
+    ix = 0;
+    for (auto screen : screens) {
+        // Autodetect second monitor
+        QRect screenRect = screen->geometry();
+        if (screenRect.contains(pCore->window()->geometry().center())) {
+            // This is our current monitor, but we have at least 2 and want to find a different one
+            ix++;
+            continue;
+        }
+        QString screenId = QStringLiteral("%1:%2").arg(QString::number(ix), screen->serialNumber());
+        if (screens.count() > 2) {
+            // We have 3 monitors, use each
+            if (m_id == Kdenlive::ProjectMonitor) {
+                if (KdenliveSettings::clip_monitor_fullscreen().isEmpty()) {
+                    KdenliveSettings::setProject_monitor_fullscreen(screenId);
+                } else {
+                    if (KdenliveSettings::clip_monitor_fullscreen() == screenId) {
+                        continue;
+                    }
+                }
+            } else {
+                if (KdenliveSettings::project_monitor_fullscreen().isEmpty()) {
+                    KdenliveSettings::setClip_monitor_fullscreen(screenId);
+                } else {
+                    if (KdenliveSettings::project_monitor_fullscreen() == screenId) {
+                        continue;
+                    }
+                }
+            }
+        } else {
+            // Move monitor widget to the second screen (one screen for Kdenlive, the other one for the Monitor widget)
+            if (m_id == Kdenlive::ProjectMonitor) {
+                KdenliveSettings::setProject_monitor_fullscreen(screenId);
+            } else {
+                KdenliveSettings::setClip_monitor_fullscreen(screenId);
+            }
+        }
+        return screen;
+    }
+    *multipleScreens = false;
+    return screens.constFirst();
+}
+
+void Monitor::destroyFullscreenMirror()
+{
+    if (!m_monitorMirror && !m_fullscreenWindow) {
+        return;
+    }
+    if (m_monitorMirror) {
+        disconnect(m_monitorMirror, &VideoWidget::reconnectWindow, this, nullptr);
+        disconnect(m_monitorManager, &MonitorManager::frameDisplayed, m_monitorMirror, &VideoWidget::onFrameDisplayed);
+        disconnect(this, &Monitor::profileUpdated, m_monitorMirror, &VideoWidget::resetAspect);
+        if (m_monitorMirror->quickWindow()) {
+            QObject::disconnect(m_monitorMirror->quickWindow(), nullptr, m_monitorMirror, nullptr);
+            QObject::disconnect(m_monitorMirror->quickWindow(), &QQuickWindow::destroyed, this, nullptr);
+        }
+        delete m_monitorMirror;
+        m_monitorMirror = nullptr;
+    }
+    if (m_fullscreenWindow) {
+        m_fullscreenWindow->close();
+        delete m_fullscreenWindow;
+        m_fullscreenWindow = nullptr;
+    }
+}
+
+void Monitor::createFullscreenMirror()
+{
+    if (m_monitorMirror || m_fullscreenWindow) {
+        return;
+    }
+    bool ok;
+    const QScreen *screen = getScreenForFullscreen(&ok);
+    if (!ok) {
+        // Don't mirror screen when there is only one monitor
+        qWarning() << "Cannot enable screen mirroring with only 1 monitor";
+        return;
+    }
+    // Create top-level window
+    m_fullscreenWindow = new QWidget(this);
+    m_fullscreenWindow->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::MinimumExpanding);
+    m_fullscreenWindow->setContentsMargins(0, 0, 0, 0);
+
+    auto *lay = new QVBoxLayout(m_fullscreenWindow);
+    lay->setContentsMargins(0, 0, 0, 0);
+    lay->setSpacing(0);
+
+    m_fullscreenWindow->setMinimumSize(QSize(320, 180));
+
+    // Create the same concrete VideoWidget type as the embedded one
+#if defined(Q_OS_WIN)
+    if (QSGRendererInterface::Direct3D11 == QQuickWindow::graphicsApi()) {
+        m_monitorMirror = new D3DVideoWidget(m_id, m_fullscreenWindow);
+    } else {
+        m_monitorMirror = new OpenGLVideoWidget(m_id, m_fullscreenWindow);
+    }
+#elif defined(Q_OS_MACOS)
+    m_monitorMirror = new MetalVideoWidget(m_id, m_fullscreenWindow);
+#else
+    m_monitorMirror = new OpenGLVideoWidget(m_id, nullptr);
+#endif
+
+    connect(m_monitorMirror, &VideoWidget::switchFullScreen, this, &Monitor::slotSwitchFullScreen);
+    connect(m_monitorMirror, &VideoWidget::monitorPlay, m_playAction, &QAction::trigger);
+    connect(this, &Monitor::profileUpdated, m_monitorMirror, &VideoWidget::resetAspect, Qt::QueuedConnection);
+
+    connect(m_monitorMirror, &VideoWidget::passKeyEvent, this, [this](QKeyEvent *event) {
+        if (m_fullscreenWindow) {
+            event->ignore();
+            Q_EMIT passKeyPress(event);
+            return;
+        }
+        QWidget::keyPressEvent(event);
+    });
+
+    auto rebuildViewConnection = [this]() {
+        connect(m_monitorMirror->quickWindow(), &QQuickWindow::sceneGraphInitialized, m_monitorMirror, &VideoWidget::initialize, Qt::DirectConnection);
+        connect(m_monitorMirror->quickWindow(), &QQuickWindow::beforeRendering, m_monitorMirror, &VideoWidget::beforeRendering, Qt::DirectConnection);
+        connect(m_monitorMirror->quickWindow(), &QQuickWindow::beforeRenderPassRecording, m_monitorMirror, &VideoWidget::renderVideo, Qt::DirectConnection);
+        m_monitorMirror->setClearColor(KdenliveSettings::window_background());
+        // Enforce geometry recalculation
+        m_monitorMirror->refreshZoom = true;
+        m_monitorMirror->resetAspect();
+        m_glMonitor->requestRefresh();
+        Q_EMIT m_monitorMirror->reconnectWindow();
+    };
+
+    connect(m_monitorMirror, &VideoWidget::reconnectWindow, this, [this, rebuildViewConnection]() {
+        connect(m_monitorMirror->quickWindow(), &QQuickWindow::destroyed, this, [rebuildViewConnection]() {
+            if (!pCore->closing) {
+                rebuildViewConnection();
+            }
+        });
+    });
+
+    rebuildViewConnection();
+
+    // Ensure the view fills the window
+    QWidget *widget = qobject_cast<QWidget *>(m_monitorMirror);
+    widget->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    lay->addWidget(m_monitorMirror);
+    m_fullscreenWindow->setLayout(lay);
+
+    // Match clear color and zoom refresh behaviour
+
+    // Mirror frames: listen to VideoWidget::frameDisplayed and forward to the fullscreen widget
+    connect(m_glMonitor, &VideoWidget::frameDisplayed, m_monitorMirror, &VideoWidget::onFrameDisplayed, Qt::QueuedConnection);
+
+    // Now show it full screen
+    m_fullscreenWindow->setParent(nullptr);
+    qDebug() << "Got screen" << screen;
+    m_fullscreenWindow->move(screen->geometry().topLeft());
+    m_fullscreenWindow->resize(screen->geometry().size());
+    m_monitorMirror->switchRuler(false);
+    m_monitorMirror->enableMouseTimer(true);
+    m_fullscreenWindow->showFullScreen();
 }
 
 void Monitor::slotSwitchFullScreen(bool minimizeOnly)
 {
-    // TODO: disable screensaver?
     m_glMonitor->refreshZoom = true;
-    if (!m_glWidget->isFullScreen() && !minimizeOnly) {
-        // Move monitor widget to the second screen (one screen for Kdenlive, the other one for the Monitor widget)
-        if (qApp->screens().count() > 1) {
-            QString requestedMonitor = KdenliveSettings::fullscreen_monitor();
-            if (m_id == Kdenlive::ProjectMonitor) {
-                if (!KdenliveSettings::project_monitor_fullscreen().isEmpty()) {
-                    requestedMonitor = KdenliveSettings::project_monitor_fullscreen();
-                }
-            } else {
-                if (!KdenliveSettings::clip_monitor_fullscreen().isEmpty()) {
-                    requestedMonitor = KdenliveSettings::clip_monitor_fullscreen();
-                }
-            }
-            bool screenFound = false;
-            int ix = -1;
-            if (!requestedMonitor.isEmpty()) {
-                // If the platform does now provide screen serial number, use indexes
-                for (const QScreen *screen : qApp->screens()) {
-                    ix++;
-                    bool match = requestedMonitor == QStringLiteral("%1:%2").arg(QString::number(ix), screen->serialNumber());
-                    // Check if monitor's index changed
-                    if (!match && !screen->serialNumber().isEmpty()) {
-                        match = requestedMonitor.section(QLatin1Char(':'), 1) == screen->serialNumber();
-                    }
-                    if (match) {
-                        // Match
-                        m_glWidget->setParent(nullptr);
-                        m_glWidget->move(screen->geometry().topLeft());
-                        m_glWidget->resize(screen->geometry().size());
-                        screenFound = true;
-                        if (m_id == Kdenlive::ProjectMonitor) {
-                            KdenliveSettings::setProject_monitor_fullscreen(QStringLiteral("%1:%2").arg(QString::number(ix), screen->serialNumber()));
-                        } else {
-                            KdenliveSettings::setClip_monitor_fullscreen(QStringLiteral("%1:%2").arg(QString::number(ix), screen->serialNumber()));
-                        }
-                        break;
-                    }
-                }
-            }
-            if (!screenFound) {
-                ix = 0;
-                for (const QScreen *screen : qApp->screens()) {
-                    // Autodetect second monitor
-                    QRect screenRect = screen->geometry();
-                    if (!screenRect.contains(pCore->window()->geometry().center())) {
-                        if (qApp->screens().count() > 2) {
-                            // We have 3 monitors, use each
-                            if (m_id == Kdenlive::ProjectMonitor) {
-                                if (KdenliveSettings::clip_monitor_fullscreen().isEmpty()) {
-                                    KdenliveSettings::setProject_monitor_fullscreen(QStringLiteral("%1:%2").arg(QString::number(ix), screen->serialNumber()));
-                                } else {
-                                    if (KdenliveSettings::clip_monitor_fullscreen() ==
-                                        QStringLiteral("%1:%2").arg(QString::number(ix), screen->serialNumber())) {
-                                        continue;
-                                    }
-                                }
-                            } else {
-                                if (KdenliveSettings::project_monitor_fullscreen().isEmpty()) {
-                                    KdenliveSettings::setClip_monitor_fullscreen(QStringLiteral("%1:%2").arg(QString::number(ix), screen->serialNumber()));
-                                } else {
-                                    if (KdenliveSettings::project_monitor_fullscreen() ==
-                                        QStringLiteral("%1:%2").arg(QString::number(ix), screen->serialNumber())) {
-                                        continue;
-                                    }
-                                }
-                            }
-
-                        } else {
-                            if (m_id == Kdenlive::ProjectMonitor) {
-                                KdenliveSettings::setProject_monitor_fullscreen(QStringLiteral("%1:%2").arg(QString::number(ix), screen->serialNumber()));
-                            } else {
-                                KdenliveSettings::setClip_monitor_fullscreen(QStringLiteral("%1:%2").arg(QString::number(ix), screen->serialNumber()));
-                            }
-                        }
-                        m_glWidget->setParent(nullptr);
-                        m_glWidget->move(screenRect.topLeft());
-                        m_glWidget->resize(screenRect.size());
-                        screenFound = true;
-                        break;
-                    }
-                    ix++;
-                }
-            }
-            if (!screenFound) {
-                m_glWidget->setParent(nullptr);
-            }
+    if (!monitorIsFullScreen() && !minimizeOnly) {
+        // Make monitor fullscreen
+        bool multipleScreen = false;
+        const QScreen *screen = getScreenForFullscreen(&multipleScreen);
+        if (KdenliveSettings::mirrorMonitorOnFullscreen() && multipleScreen) {
+            createFullscreenMirror();
         } else {
             m_glWidget->setParent(nullptr);
+            m_glWidget->move(screen->geometry().topLeft());
+            m_glWidget->resize(screen->geometry().size());
+            m_glWidget->showFullScreen();
+            m_glMonitor->enableMouseTimer(true);
         }
-        m_glWidget->showFullScreen();
         setFocus();
     } else {
-        m_glWidget->showNormal();
-        auto *lay = static_cast<QVBoxLayout *>(layout());
-        lay->insertWidget(0, m_glWidget, 10);
-        // With some Qt versions, focus was lost after switching back from fullscreen,
-        // QApplication::setActiveWindow restores focus to the correct window
-        activateWindow(); // TODO is this still needed?
+        // Restore normal size
+        if (m_glWidget->isFullScreen()) {
+            m_glWidget->showNormal();
+            m_glMonitor->enableMouseTimer(false);
+            auto *lay = static_cast<QVBoxLayout *>(layout());
+            lay->insertWidget(0, m_glWidget, 10);
+            // With some Qt versions, focus was lost after switching back from fullscreen,
+            // QApplication::setActiveWindow restores focus to the correct window
+            activateWindow(); // TODO is this still needed?
+        }
+        destroyFullscreenMirror();
         if (m_id == Kdenlive::ProjectMonitor) {
             KdenliveSettings::setProject_monitor_fullscreen(QString());
         } else {
@@ -1286,7 +1435,9 @@ void Monitor::wheelEvent(QWheelEvent *event)
 void Monitor::mouseDoubleClickEvent(QMouseEvent *event)
 {
     event->accept();
-    slotSwitchFullScreen();
+    if (event->button() == Qt::LeftButton && !m_toolbar->underMouse()) {
+        slotSwitchFullScreen();
+    }
 }
 
 void Monitor::keyPressEvent(QKeyEvent *event)
@@ -1299,16 +1450,6 @@ void Monitor::keyPressEvent(QKeyEvent *event)
     if (m_glWidget->isFullScreen()) {
         event->ignore();
         Q_EMIT passKeyPress(event);
-        return;
-    }
-    // Handle Ctrl+Z / Ctrl+Shift+Z for mask mode undo/redo
-    if (maskMode() != MaskModeType::MaskNone && event->key() == Qt::Key_Z && (event->modifiers() & Qt::ControlModifier)) {
-        if (event->modifiers() & Qt::ShiftModifier) {
-            Q_EMIT maskRedoAction();
-        } else {
-            Q_EMIT maskUndoAction();
-        }
-        event->accept();
         return;
     }
     QWidget::keyPressEvent(event);
@@ -1489,93 +1630,68 @@ void Monitor::slotExtractCurrentFrame(QString frameName, bool addToProject, bool
                 KdenliveSettings::setExportframe_usingsourceres(useSourceResolution);
             }
             KRecentDirs::add(QStringLiteral(":KdenliveFramesFolder"), QUrl::fromLocalFile(selectedFile).adjusted(QUrl::RemoveFilename).toLocalFile());
-            // check if we are using a proxy
-            if ((m_controller != nullptr) && !m_controller->getProducerProperty(QStringLiteral("kdenlive:proxy")).isEmpty() &&
-                m_controller->getProducerProperty(QStringLiteral("kdenlive:proxy")) != QLatin1String("-")) {
-                // Clip monitor, using proxy. Use original clip url to get frame
+            const QString folderInfo = pCore->bin()->getCurrentFolder();
+            if (m_id == Kdenlive::ProjectMonitor) {
+                auto timeline = pCore->window()->getCurrentTimeline();
+                std::shared_ptr<TimelineItemModel> timelineModel = timeline ? timeline->model() : nullptr;
+                if (!timelineModel) {
+                    return;
+                }
+                const bool hasPreview = timeline->controller()->hasPreviewTrack();
+                if (hasPreview) {
+                    timelineModel->updatePreviewConnection(false);
+                }
+                const QString xmlData = timelineModel->sceneList(QDir::temp().absolutePath(), QString());
+                if (hasPreview) {
+                    timelineModel->updatePreviewConnection(true);
+                }
+                QDomDocument doc;
+                if (xmlData.isEmpty() || !doc.setContent(xmlData)) {
+                    qDebug() << "Could not serialize timeline XML for frame extraction";
+                    return;
+                }
+                KdenliveDoc::makeBackgroundTrackTransparent(doc);
+                if (pCore->currentDoc() && pCore->currentDoc()->useProxy()) {
+                    KdenliveDoc::useOriginals(doc);
+                }
                 QTemporaryFile src(QDir::temp().absoluteFilePath(QStringLiteral("XXXXXX.mlt")));
                 if (src.open()) {
-                    src.setAutoRemove(false);
-                    m_controller->cloneProducerToFile(src.fileName());
-                    const QStringList pathInfo = {src.fileName(), selectedFile, pCore->bin()->getCurrentFolder()};
-                    (void)QtConcurrent::run(&MonitorProxy::extractFrameToFile, m_glMonitor->getControllerProxy(), m_glMonitor->getCurrentPos(), pathInfo,
-                                            addToProject, useSourceResolution);
+                    const QByteArray payload = doc.toByteArray();
+                    const QString tmpPath = src.fileName();
+                    if (src.write(payload) == payload.size() && src.flush()) {
+                        src.setAutoRemove(false);
+                        src.close();
+                        const QStringList pathInfo = {tmpPath, selectedFile, folderInfo};
+                        (void)QtConcurrent::run(&MonitorProxy::extractFrameToFile, m_glMonitor->getControllerProxy(), m_glMonitor->getCurrentPos(), pathInfo,
+                                                addToProject, false);
+                    } else {
+                        qDebug() << "Could not write temporary file for frame extraction:" << tmpPath;
+                    }
                 } else {
-                    // TODO: warn user, cannot open tmp file
                     qDebug() << "Could not create temporary file";
                 }
                 return;
             } else {
-                if (m_id == Kdenlive::ProjectMonitor) {
-                    // Disable monitor preview scaling if any
-                    int previewScale = KdenliveSettings::previewScaling();
-                    if (previewScale > 0) {
-                        KdenliveSettings::setPreviewScaling(0);
-                        m_glMonitor->updateScaling();
-                    }
-                    // Check if we have proxied clips at position
-                    QStringList proxiedClips = pCore->window()->getCurrentTimeline()->model()->getProxiesAt(m_glMonitor->getCurrentPos());
-                    // Temporarily disable proxy on those clips
-                    QMap<QString, QString> existingProxies;
-                    if (!proxiedClips.isEmpty()) {
-                        existingProxies = pCore->currentDoc()->proxyClipsById(proxiedClips, false);
-                    }
-                    disconnect(m_glMonitor, &VideoWidget::analyseFrame, this, &Monitor::frameUpdated);
-                    bool analysisStatus = m_glMonitor->sendFrameForAnalysis;
-                    m_glMonitor->sendFrameForAnalysis = true;
-                    if (m_captureConnection) {
-                        QObject::disconnect(m_captureConnection);
-                    }
-                    m_captureConnection =
-                        connect(m_glMonitor, &VideoWidget::analyseFrame, this,
-                                [this, proxiedClips, selectedFile, existingProxies, addToProject, analysisStatus, previewScale](const QImage &img) {
-                                    m_glMonitor->sendFrameForAnalysis = analysisStatus;
-                                    m_glMonitor->releaseAnalyse();
-                                    if (pCore->getCurrentSar() != 1.) {
-                                        QImage scaled = img.scaled(pCore->getCurrentFrameDisplaySize());
-                                        scaled.save(selectedFile);
-                                    } else {
-                                        img.save(selectedFile);
-                                    }
-                                    if (previewScale > 0) {
-                                        KdenliveSettings::setPreviewScaling(previewScale);
-                                        m_glMonitor->updateScaling();
-                                    }
-                                    // Re-enable proxy on those clips
-                                    if (!proxiedClips.isEmpty()) {
-                                        pCore->currentDoc()->proxyClipsById(proxiedClips, true, existingProxies);
-                                    }
-                                    QObject::disconnect(m_captureConnection);
-                                    connect(m_glMonitor, &VideoWidget::analyseFrame, this, &Monitor::frameUpdated);
-                                    KRecentDirs::add(QStringLiteral(":KdenliveFramesFolder"),
-                                                     QUrl::fromLocalFile(selectedFile).adjusted(QUrl::RemoveFilename).toLocalFile());
-                                    if (addToProject) {
-                                        QString folderInfo = pCore->bin()->getCurrentFolder();
-                                        QMetaObject::invokeMethod(pCore->bin(), "droppedUrls", Qt::QueuedConnection,
-                                                                  Q_ARG(QList<QUrl>, {QUrl::fromLocalFile(selectedFile)}), Q_ARG(QString, folderInfo));
-                                    }
-                                });
-                    if (proxiedClips.isEmpty()) {
-                        // If there is a proxy, replacing it in timeline will trigger the monitor once replaced
-                        refreshMonitor();
-                    }
-                    return;
-                } else {
-                    QStringList pathInfo;
-                    if (useSourceResolution) {
-                        // Create a producer with the original clip
-                        QTemporaryFile src(QDir::temp().absoluteFilePath(QStringLiteral("XXXXXX.mlt")));
-                        if (src.open()) {
-                            src.setAutoRemove(false);
-                            m_controller->cloneProducerToFile(src.fileName());
-                            pathInfo = QStringList({src.fileName(), selectedFile, pCore->bin()->getCurrentFolder()});
-                        }
+                QStringList pathInfo;
+                const QString proxy = m_controller != nullptr ? m_controller->getProducerProperty(QStringLiteral("kdenlive:proxy")) : QString();
+                const bool hasProxy = !proxy.isEmpty() && proxy != QLatin1String("-");
+                if (m_controller != nullptr && (useSourceResolution || m_controller->hasAlpha() || hasProxy)) {
+                    QTemporaryFile src(QDir::temp().absoluteFilePath(QStringLiteral("XXXXXX.mlt")));
+                    if (src.open()) {
+                        const QString tmpPath = src.fileName();
+                        src.close();
+                        m_controller->cloneProducerToFile(tmpPath);
+                        src.setAutoRemove(false);
+                        pathInfo = QStringList({tmpPath, selectedFile, folderInfo});
                     } else {
-                        pathInfo = QStringList({QString(), selectedFile, pCore->bin()->getCurrentFolder()});
+                        qDebug() << "Could not create temporary file";
+                        return;
                     }
-                    (void)QtConcurrent::run(&MonitorProxy::extractFrameToFile, m_glMonitor->getControllerProxy(), m_glMonitor->getCurrentPos(), pathInfo,
-                                            addToProject, useSourceResolution);
+                } else {
+                    pathInfo = QStringList({QString(), selectedFile, folderInfo});
                 }
+                (void)QtConcurrent::run(&MonitorProxy::extractFrameToFile, m_glMonitor->getControllerProxy(), m_glMonitor->getCurrentPos(), pathInfo,
+                                        addToProject, useSourceResolution);
             }
         }
     }
@@ -1598,12 +1714,11 @@ void Monitor::slotSeek(int pos)
         return;
     }
     m_glMonitor->getControllerProxy()->setPosition(pos);
-    Q_EMIT m_monitorManager->cleanMixer();
 }
 
 void Monitor::checkOverlay(int pos)
 {
-    if (m_qmlManager->sceneType() != MonitorSceneDefault) {
+    if (m_qmlManager->sceneType() != SceneType::MonitorSceneDefault) {
         // we are not in main view, ignore
         return;
     }
@@ -1725,7 +1840,7 @@ void Monitor::adjustRulerSize(int length, const std::shared_ptr<MarkerSortModel>
     if (m_controller != nullptr) {
         m_glMonitor->setRulerInfo(length);
     } else {
-        m_glMonitor->setRulerInfo(length, markerModel);
+        m_glMonitor->setRulerInfo(length);
     }
     m_timePos->setRange(0, INT_MAX);
 
@@ -1768,6 +1883,8 @@ void Monitor::slotRefreshMonitor(bool visible)
         if (slotActivateMonitor()) {
             start();
         }
+    } else {
+        stop();
     }
 }
 
@@ -1781,7 +1898,12 @@ void Monitor::forceMonitorRefresh()
 
 void Monitor::refreshMonitor(bool directUpdate, bool slowRefresh)
 {
-    if (!m_glMonitor->isReady() || isPlaying()) {
+    if (!m_glMonitor->isReady()) {
+        return;
+    }
+    if (isPlaying()) {
+        // Discard buffered frames so playback reflects the updated timeline.
+        m_glMonitor->purgeCache();
         return;
     }
     if (isActive()) {
@@ -1798,7 +1920,7 @@ void Monitor::refreshMonitor(bool directUpdate, bool slowRefresh)
             m_glMonitor->refresh();
             // Monitor was not active, so we activate it, refresh and activate the other monitor once done
             QObject::disconnect(m_switchConnection);
-            m_switchConnection = connect(m_glMonitor, &VideoWidget::frameDisplayed, this, [=]() {
+            m_switchConnection = connect(m_glMonitor, &VideoWidget::frameDisplayed, this, [this, otherMonitorVisible]() {
                 m_monitorManager->activateMonitor(m_id == Kdenlive::ClipMonitor ? Kdenlive::ProjectMonitor : Kdenlive::ClipMonitor, otherMonitorVisible);
                 QObject::disconnect(m_switchConnection);
             });
@@ -1847,11 +1969,13 @@ void Monitor::switchPlay(bool play)
         play = false;
     }
     m_playAction->setActive(play);
+    Q_EMIT playbackChanged(play);
 }
 
 void Monitor::updatePlayAction(bool play)
 {
     m_playAction->setActive(play);
+    Q_EMIT playbackChanged(play);
     if (!play) {
         m_droppedTimer.stop();
     }
@@ -1889,9 +2013,21 @@ void Monitor::slotSwitchPlay()
     default:
         break;
     }
+    if (play) {
+        m_startPlaybackPos = position();
+    }
     if (!m_glMonitor->switchPlay(play)) {
         play = false;
         m_playAction->setActive(false);
+    }
+    Q_EMIT playbackChanged(play);
+    if (!play && KdenliveSettings::rewindOnStop()) {
+        // Update proxy position immediately so the playhead moves before the
+        // async frame from MLT arrives. Without this, positionFromConsumer()
+        // in the !playing branch never emits positionChanged (it only fires
+        // seekFinished when m_position already equals the arrived frame pos).
+        m_glMonitor->getControllerProxy()->setCursorPosition(m_startPlaybackPos);
+        m_glMonitor->requestSeek(m_startPlaybackPos, true);
     }
     bool showDropped = false;
     if (m_id == Kdenlive::ClipMonitor) {
@@ -1942,6 +2078,10 @@ void Monitor::slotPlayZone(bool startFromIn)
     if (!slotActivateMonitor()) {
         return;
     }
+    if (isPlaying()) {
+        pause();
+        return;
+    }
     bool ok = m_glMonitor->playZone(startFromIn, false);
     if (ok) {
         updatePlayAction(true);
@@ -1953,6 +2093,10 @@ void Monitor::slotLoopZone()
     if (!slotActivateMonitor()) {
         return;
     }
+    if (isPlaying()) {
+        pause();
+        return;
+    }
     bool ok = m_glMonitor->playZone(true, true);
     if (ok) {
         updatePlayAction(true);
@@ -1962,6 +2106,10 @@ void Monitor::slotLoopZone()
 void Monitor::slotLoopClip(std::pair<int, int> inOut)
 {
     if (!slotActivateMonitor()) {
+        return;
+    }
+    if (isPlaying()) {
+        pause();
         return;
     }
     bool ok = m_glMonitor->loopClip(inOut);
@@ -1994,7 +2142,7 @@ bool Monitor::slotOpenClip(const std::shared_ptr<ProjectClip> &controller, int i
         // Don't display a clip if we are closing
         return false;
     }
-    if (m_qmlManager->sceneType() == MonitorSceneAutoMask && maskMode() != MaskModeType::MaskNone) {
+    if (m_qmlManager->sceneType() == SceneType::MonitorSceneAutoMask && maskMode() != MaskModeType::MaskNone && !pCore->projectCloseRequested()) {
         if (KMessageBox::warningContinueCancel(this, i18n("Exit Mask Mode ?")) != KMessageBox::Continue) {
             return false;
         }
@@ -2003,11 +2151,13 @@ bool Monitor::slotOpenClip(const std::shared_ptr<ProjectClip> &controller, int i
     }
     m_activeControllerId.clear();
     if (m_controller) {
+        // Ensure no frame stays in the scope's queue
+        m_audioMeterWidget->clear();
         m_glMonitor->resetZoneMode();
         // store last audiothumb zoom / position
-        double zoomFactor = m_glMonitor->rootObject()->property("zoomFactor").toDouble();
+        double zoomFactor = m_glMonitor->getControllerProxy()->timeZoomFactor();
         if (zoomFactor != 1.) {
-            double zoomStart = m_glMonitor->rootObject()->property("zoomStart").toDouble();
+            double zoomStart = m_glMonitor->getControllerProxy()->timeZoomOffset();
             m_controller->setProducerProperty(QStringLiteral("kdenlive:thumbZoomFactor"), zoomFactor);
             m_controller->setProducerProperty(QStringLiteral("kdenlive:thumbZoomStart"), zoomStart);
         } else {
@@ -2024,10 +2174,20 @@ bool Monitor::slotOpenClip(const std::shared_ptr<ProjectClip> &controller, int i
             disconnect(m_controller.get(), &ProjectClip::boundsChanged, m_glMonitor->getControllerProxy(), &MonitorProxy::updateClipBounds);
             disconnect(m_controller.get(), &ProjectClip::registeredClipChanged, m_controller.get(), &ProjectClip::checkClipBounds);
         }
+        if (m_controller->hasAudio()) {
+            // Remove monitor's level filter
+            auto producer = m_controller->sequenceProducer(m_activeSequence);
+            Mlt::Filter *levelsFilter = getFilter(QStringLiteral("audiolevel"), producer);
+            if (levelsFilter) {
+                producer->detach(*levelsFilter);
+                delete levelsFilter;
+            }
+        }
     } else if (controller == nullptr) {
         // Nothing to do
         pCore->taskManager.displayedClip = -1;
         m_displayedUuid = QUuid();
+        Q_EMIT activeClipIdChanged();
         m_dirty = false;
         return true;
     }
@@ -2048,28 +2208,27 @@ bool Monitor::slotOpenClip(const std::shared_ptr<ProjectClip> &controller, int i
     m_snaps.reset(new SnapModel());
     m_glMonitor->getControllerProxy()->resetZone();
     m_glMonitor->getControllerProxy()->clearJobsProgress();
-    if (controller == nullptr) {
+    if (m_controller == nullptr) {
         // We had another clip displayed, reset
         pCore->taskManager.displayedClip = -1;
         m_markerModel = nullptr;
-        loadQmlScene(MonitorSceneDefault);
-        m_glMonitor->setProducer(nullptr, isActive(), -1);
+        loadQmlScene(SceneType::MonitorSceneDefault);
         m_glMonitor->getControllerProxy()->setAudioThumb();
-        m_glMonitor->rootObject()->setProperty("zoomFactor", 1);
-        m_glMonitor->rootObject()->setProperty("zoomStart", 0);
+        m_glMonitor->getControllerProxy()->resetTimeZoom();
+        if (monitorVisible() && !pCore->currentDoc()->closing) {
+            slotActivateMonitor();
+        }
+        m_glMonitor->setProducer(nullptr, isActive(), -1);
         m_audioMeterWidget->audioChannels = 0;
         m_timePos->setRange(0, 0);
-        m_glMonitor->setRulerInfo(0, nullptr);
-        m_glMonitor->getControllerProxy()->setClipProperties(-1, ClipType::Unknown, false, QString(), true);
+        m_glMonitor->setRulerInfo(0);
+        m_glMonitor->getControllerProxy()->setClipProperties(-1, ClipType::Unknown, false, QString(), true, nullptr);
         pCore->guidesList()->setClipMarkerModel(nullptr);
         // m_audioChannels->menuAction()->setVisible(false);
         m_streamAction->setVisible(false);
         checkOverlay();
         if (pCore->currentDoc()->closing) {
             return false;
-        }
-        if (monitorVisible()) {
-            slotActivateMonitor();
         }
         return true;
     } else {
@@ -2085,15 +2244,8 @@ bool Monitor::slotOpenClip(const std::shared_ptr<ProjectClip> &controller, int i
         }
         m_markerModel = m_controller->getMarkerModel();
         m_activeSequence = sequenceUuid;
-        if (pCore->currentRemap(controller->clipId())) {
+        if (pCore->currentRemap(m_controller->clipId())) {
             connect(this, &Monitor::seekPosition, this, &Monitor::seekRemap, Qt::UniqueConnection);
-        }
-        ClipType::ProducerType type = controller->clipType();
-        if (type == ClipType::AV || type == ClipType::Video || type == ClipType::SlideShow) {
-            m_glMonitor->rootObject()->setProperty(
-                "baseThumbPath", QStringLiteral("image://thumbnail/%1/%2/#").arg(controller->clipId(), pCore->currentDoc()->uuid().toString()));
-        } else {
-            m_glMonitor->rootObject()->setProperty("baseThumbPath", QString());
         }
         m_audioChannels->clear();
         if (m_controller->audioInfo()) {
@@ -2149,27 +2301,28 @@ bool Monitor::slotOpenClip(const std::shared_ptr<ProjectClip> &controller, int i
             m_timePos->setFrameOffset(qMax(0, m_controller->getStartTimecode()));
         }
         if (m_controller->statusReady()) {
+            int seekPos = in;
             double audioScale = m_controller->getProducerDoubleProperty(QStringLiteral("kdenlive:thumbZoomFactor"));
             if (in == out && in == -1) {
                 // Only apply on bin clip, not sub clips
                 int lastPosition = m_controller->getProducerIntProperty(QStringLiteral("kdenlive:monitorPosition"));
                 if (lastPosition > 0 && lastPosition != m_controller->originalProducer()->position()) {
+                    seekPos = lastPosition;
                     m_controller->originalProducer()->seek(lastPosition);
                 }
                 if (audioScale > 0. && audioScale != 1.) {
                     double audioStart = m_controller->getProducerDoubleProperty(QStringLiteral("kdenlive:thumbZoomStart"));
-                    m_glMonitor->rootObject()->setProperty("zoomFactor", audioScale);
-                    m_glMonitor->rootObject()->setProperty("zoomStart", audioStart);
+                    m_glMonitor->getControllerProxy()->resetTimeZoom();
+                    m_glMonitor->getControllerProxy()->setTimeZoomFactor(audioScale);
+                    m_glMonitor->getControllerProxy()->setTimeZoomOffset(audioStart);
                 } else {
-                    m_glMonitor->rootObject()->setProperty("zoomFactor", 1);
-                    m_glMonitor->rootObject()->setProperty("zoomStart", 0);
+                    m_glMonitor->getControllerProxy()->resetTimeZoom();
                 }
             } else {
-                m_glMonitor->rootObject()->setProperty("zoomFactor", 1);
-                m_glMonitor->rootObject()->setProperty("zoomStart", 0);
+                m_glMonitor->getControllerProxy()->resetTimeZoom();
             }
             pCore->guidesList()->setClipMarkerModel(m_controller);
-            loadQmlScene(MonitorSceneDefault);
+            loadQmlScene(SceneType::MonitorSceneDefault);
             updateMarkers();
             connect(m_glMonitor->getControllerProxy(), &MonitorProxy::addSnap, this, &Monitor::addSnapPoint, Qt::DirectConnection);
             connect(m_glMonitor->getControllerProxy(), &MonitorProxy::removeSnap, this, &Monitor::removeSnapPoint, Qt::DirectConnection);
@@ -2183,17 +2336,16 @@ bool Monitor::slotOpenClip(const std::shared_ptr<ProjectClip> &controller, int i
             if (m_playAction->isActive()) {
                 updatePlayAction(false);
             }
-            m_audioMeterWidget->audioChannels = controller->audioInfo() ? controller->audioInfo()->channels() : 0;
+            m_audioMeterWidget->audioChannels = m_controller->audioInfo() ? m_controller->audioInfo()->channels() : 0;
+            m_glMonitor->updateAudioChannels(m_audioMeterWidget->audioChannels);
             m_controller->getMarkerModel()->registerSnapModel(m_snaps);
-            m_glMonitor->getControllerProxy()->setClipProperties(controller->clipId().toInt(), controller->clipType(), controller->hasAudioAndVideo(),
-                                                                 controller->clipName(), controller->audioSynced());
+            m_glMonitor->getControllerProxy()->setClipProperties(m_controller->clipId().toInt(), m_controller->clipType(), m_controller->hasAudioAndVideo(),
+                                                                 m_controller->clipName(), m_controller->audioSynced(), m_controller->getFilteredMarkerModel());
             if (!m_controller->hasVideo() || KdenliveSettings::displayClipMonitorInfo() & Monitor::AudioWaveformOverlay) {
                 if (m_audioMeterWidget->audioChannels == 0 || !m_controller->hasAudio()) {
-                    qDebug() << "=======\n\nSETTING AUDIO DATA IN MONITOR EMPTY!!!";
                     m_glMonitor->getControllerProxy()->setAudioThumb();
                 } else {
                     QList<int> streamIndexes = m_controller->activeStreams().keys();
-                    qDebug() << "=======\n\nSETTING AUDIO DATA IN MONITOR NOT EMPTY!!!";
                     if (streamIndexes.count() == 1 && streamIndexes.at(0) == INT_MAX) {
                         // Display all streams
                         streamIndexes = m_controller->audioStreams().keys();
@@ -2201,15 +2353,16 @@ bool Monitor::slotOpenClip(const std::shared_ptr<ProjectClip> &controller, int i
                     m_glMonitor->getControllerProxy()->setAudioThumb(streamIndexes, m_controller->activeStreamChannels());
                 }
             }
-            buildBackgroundedProducer(in);
+            buildBackgroundedProducer(seekPos);
             m_activeControllerId = m_controller->binId();
             if (monitorVisible() && !m_monitorManager->projectMonitor()->isPlaying()) {
                 slotActivateMonitor();
             }
+            Q_EMIT activeClipIdChanged();
         } else {
             qDebug() << "*************** CONTROLLER NOT READY";
         }
-        // hasEffects =  controller->hasEffects();
+        // hasEffects =  m_controller->hasEffects();
     }
     if (isActive()) {
         start();
@@ -2280,9 +2433,9 @@ void Monitor::slotPreviewResource(const QString &path, const QString &title)
     m_markerModel = nullptr;
     m_glMonitor->setProducer(path);
     m_timePos->setRange(0, m_glMonitor->producer()->get_length() - 1);
-    m_glMonitor->getControllerProxy()->setClipProperties(-1, ClipType::Unknown, false, title, true);
+    m_glMonitor->getControllerProxy()->setClipProperties(-1, ClipType::Unknown, false, title, true, nullptr);
     m_glMonitor->setRulerInfo(m_glMonitor->producer()->get_length() - 1);
-    loadQmlScene(MonitorSceneDefault);
+    loadQmlScene(SceneType::MonitorSceneDefault);
     checkOverlay();
     slotStart();
     switchPlay(true);
@@ -2292,6 +2445,7 @@ void Monitor::resetProfile()
 {
     m_glMonitor->reloadProfile();
     m_glMonitor->rootObject()->setProperty("framesize", QRect(0, 0, m_glMonitor->profileSize().width(), m_glMonitor->profileSize().height()));
+    Q_EMIT profileUpdated();
     // Update drop frame info
     m_qmlManager->setProperty(QStringLiteral("dropped"), false);
     m_qmlManager->setProperty(QStringLiteral("fps"), QString::number(pCore->getCurrentFps(), 'f', 2));
@@ -2334,13 +2488,6 @@ void Monitor::switchMonitorInfo(int code)
     }
 }
 
-void Monitor::slotEditMarker()
-{
-    if (m_editMarker) {
-        m_editMarker->trigger();
-    }
-}
-
 void Monitor::updateTimecodeFormat()
 {
     m_glMonitor->rootObject()->setProperty("timecode", m_timePos->displayText());
@@ -2354,7 +2501,7 @@ QPoint Monitor::getZoneInfo() const
 void Monitor::enableEffectScene(bool enable)
 {
     KdenliveSettings::setShowOnMonitorScene(enable);
-    MonitorSceneType sceneType = enable ? m_lastMonitorSceneType : MonitorSceneDefault;
+    SceneType::MonitorSceneType sceneType = enable ? m_lastMonitorSceneType : SceneType::MonitorSceneDefault;
     if (enable) {
         connect(this, &Monitor::sceneChanged, this, [this]() {
             Q_EMIT updateScene();
@@ -2364,27 +2511,27 @@ void Monitor::enableEffectScene(bool enable)
     slotShowEffectScene(sceneType, true);
 }
 
-void Monitor::slotShowEffectScene(MonitorSceneType sceneType, bool temporary, const QVariant &sceneData)
+void Monitor::slotShowEffectScene(SceneType::MonitorSceneType sceneType, bool temporary, const QVariant &sceneData)
 {
     if (m_trimmingbar->isVisible()) {
         return;
     }
-    if (sceneType == MonitorSceneNone) {
+    if (sceneType == SceneType::MonitorSceneNone) {
         // We just want to revert to normal scene
-        if (m_qmlManager->sceneType() == MonitorSceneSplit || m_qmlManager->sceneType() == MonitorSceneDefault) {
+        if (m_qmlManager->sceneType() == SceneType::MonitorSceneSplit || m_qmlManager->sceneType() == SceneType::MonitorSceneDefault) {
             // Ok, nothing to do
             return;
         }
-        sceneType = MonitorSceneDefault;
-    } else if (m_qmlManager->sceneType() == MonitorSplitTrack) {
+        sceneType = SceneType::MonitorSceneDefault;
+    } else if (m_qmlManager->sceneType() == SceneType::MonitorSplitTrack) {
         // Don't show another scene type if multitrack mode is active
-        loadQmlScene(MonitorSplitTrack, sceneData);
+        loadQmlScene(SceneType::MonitorSplitTrack, sceneData);
         return;
     }
     if (!temporary) {
         m_lastMonitorSceneType = sceneType;
     }
-    if (sceneType == MonitorSceneDefault || KdenliveSettings::showOnMonitorScene()) {
+    if (sceneType == SceneType::MonitorSceneDefault || KdenliveSettings::showOnMonitorScene()) {
         loadQmlScene(sceneType, sceneData);
     }
 }
@@ -2395,7 +2542,7 @@ void Monitor::setUpEffectGeometry(const QVariantList &list, const QVariantList &
     if (!root) {
         return;
     }
-    if (m_qmlManager->sceneType() == MonitorSceneAutoMask) {
+    if (m_qmlManager->sceneType() == SceneType::MonitorSceneAutoMask) {
         QVariantList boxPoints;
         if (!box.isNull()) {
             const QSize frameSize = pCore->getCurrentFrameSize();
@@ -2404,7 +2551,7 @@ void Monitor::setUpEffectGeometry(const QVariantList &list, const QVariantList &
         }
         QMetaObject::invokeMethod(root, "updateRect", Q_ARG(QVariant, keyframes), Q_ARG(QVariant, boxPoints));
         QMetaObject::invokeMethod(root, "updatePoints", Q_ARG(QVariant, keyframes), Q_ARG(QVariant, types), Q_ARG(QVariant, list));
-    } else if (m_qmlManager->sceneType() != MonitorSceneDefault && (!list.isEmpty() || m_qmlManager->sceneType() == MonitorSceneRoto)) {
+    } else if (m_qmlManager->sceneType() != SceneType::MonitorSceneDefault && (!list.isEmpty() || m_qmlManager->sceneType() == SceneType::MonitorSceneRoto)) {
         QMetaObject::invokeMethod(root, "updatePoints", Q_ARG(QVariant, types), Q_ARG(QVariant, list));
     }
 }
@@ -2430,7 +2577,7 @@ void Monitor::setEffectSceneProperty(const QString &name, const QVariant &value)
 
 void Monitor::setEffectKeyframe(bool enable, bool outside)
 {
-    if (m_nextSceneType != MonitorSceneNone) {
+    if (m_nextSceneType != SceneType::MonitorSceneNone) {
         // The scene is still loading, postpone
         // If another keyframe call is pending, discard it to only keep the last one
         QObject::disconnect(m_glMonitor, &QQuickWidget::statusChanged, this, nullptr);
@@ -2445,7 +2592,7 @@ void Monitor::setEffectKeyframe(bool enable, bool outside)
     m_glMonitor->getControllerProxy()->setCursorOutsideEffect(outside);
 }
 
-bool Monitor::effectSceneDisplayed(MonitorSceneType effectType)
+bool Monitor::effectSceneDisplayed(SceneType::MonitorSceneType effectType)
 {
     return m_qmlManager->sceneType() == effectType;
 }
@@ -2479,11 +2626,13 @@ void Monitor::updateAudioForAnalysis()
 void Monitor::onFrameDisplayed(const SharedFrame &frame)
 {
     Q_EMIT m_monitorManager->frameDisplayed(frame);
-    if (m_id == Kdenlive::ProjectMonitor) {
-        Q_EMIT pCore->updateMixerLevels(frame.get_position());
-    }
-    if (!m_glMonitor->checkFrameNumber(frame.get_position(), m_playAction->isActive())) {
+    const bool wasPlaying = m_playAction->isActive();
+    if (!m_glMonitor->checkFrameNumber(frame.get_position(), wasPlaying)) {
         updatePlayAction(false);
+        if (wasPlaying && KdenliveSettings::rewindOnStop() && frame.get_position() >= m_glMonitor->duration() - 2) {
+            m_glMonitor->getControllerProxy()->setCursorPosition(m_startPlaybackPos);
+            m_glMonitor->requestSeek(m_startPlaybackPos, true);
+        }
     }
 }
 
@@ -2573,7 +2722,7 @@ void Monitor::warningMessage(const QString &text, int timeout, const QList<QActi
 
 void Monitor::activateSplit()
 {
-    loadQmlScene(MonitorSceneSplit);
+    loadQmlScene(SceneType::MonitorSceneSplit);
     if (isActive()) {
         m_glMonitor->requestRefresh();
     } else if (slotActivateMonitor()) {
@@ -2585,7 +2734,7 @@ void Monitor::slotSwitchCompare(bool enable)
 {
     if (m_id == Kdenlive::ProjectMonitor) {
         if (enable) {
-            if (m_qmlManager->sceneType() == MonitorSceneSplit) {
+            if (m_qmlManager->sceneType() == SceneType::MonitorSceneSplit) {
                 // Split scene is already active
                 return;
             }
@@ -2605,7 +2754,7 @@ void Monitor::slotSwitchCompare(bool enable)
         // Delete temp track
         Q_EMIT removeSplitOverlay();
         m_splitEffect.reset();
-        loadQmlScene(MonitorSceneDefault);
+        loadQmlScene(SceneType::MonitorSceneDefault);
         if (isActive()) {
             m_glMonitor->requestRefresh();
         } else if (slotActivateMonitor()) {
@@ -2623,7 +2772,7 @@ void Monitor::slotSwitchCompare(bool enable)
         return;
     }
     if (enable) {
-        if (m_qmlManager->sceneType() == MonitorSceneSplit) {
+        if (m_qmlManager->sceneType() == SceneType::MonitorSceneSplit) {
             // Split scene is already active
             qDebug() << " . . . .. ALREADY ACTIVE";
             return;
@@ -2634,14 +2783,14 @@ void Monitor::slotSwitchCompare(bool enable)
         m_glMonitor->setProducer(m_controller->originalProducer(), isActive(), position());
         m_splitEffect.reset();
         m_splitProducer.reset();
-        loadQmlScene(MonitorSceneDefault);
+        loadQmlScene(SceneType::MonitorSceneDefault);
     }
     slotActivateMonitor();
 }
 
 void Monitor::resetScene()
 {
-    loadQmlScene(MonitorSceneDefault);
+    loadQmlScene(SceneType::MonitorSceneDefault);
 }
 
 void Monitor::buildSplitEffect(Mlt::Producer *original)
@@ -2689,8 +2838,8 @@ void Monitor::buildSplitEffect(Mlt::Producer *original)
     delete original;
     m_splitProducer = std::make_shared<Mlt::Producer>(trac.get_producer());
     m_glMonitor->setProducer(m_splitProducer, isActive(), position());
-    m_glMonitor->setRulerInfo(int(m_controller->frameDuration()), m_controller->getFilteredMarkerModel());
-    loadQmlScene(MonitorSceneSplit);
+    m_glMonitor->setRulerInfo(int(m_controller->frameDuration()));
+    loadQmlScene(SceneType::MonitorSceneSplit);
 }
 
 QSize Monitor::profileSize() const
@@ -2698,11 +2847,11 @@ QSize Monitor::profileSize() const
     return m_glMonitor->profileSize();
 }
 
-void Monitor::loadQmlScene(MonitorSceneType type, const QVariant &sceneData, bool resetProperties)
+void Monitor::loadQmlScene(SceneType::MonitorSceneType type, const QVariant &sceneData, bool resetProperties)
 {
     if (type == m_qmlManager->sceneType()) {
         if (sceneData.isNull() && !resetProperties) {
-            if (type == MonitorSceneRoto) {
+            if (type == SceneType::MonitorSceneRoto) {
                 // Reset defined state when switching to a new undefined rotoscoping
                 setUpEffectGeometry(QVariantList());
             }
@@ -2711,7 +2860,7 @@ void Monitor::loadQmlScene(MonitorSceneType type, const QVariant &sceneData, boo
     } else {
         QQuickItem *root = m_glMonitor->rootObject();
         if (root) {
-            if (m_nextSceneType != MonitorSceneNone) {
+            if (m_nextSceneType != SceneType::MonitorSceneNone) {
                 // Another scene change is already running
                 m_nextSceneType = type;
                 return;
@@ -2724,7 +2873,7 @@ void Monitor::loadQmlScene(MonitorSceneType type, const QVariant &sceneData, boo
                     loadQmlScene(m_nextSceneType, sceneData, true);
                     Q_EMIT sceneChanged(m_nextSceneType);
                 }
-                m_nextSceneType = MonitorSceneNone;
+                m_nextSceneType = SceneType::MonitorSceneNone;
             });
             m_qmlManager->blockSceneChange(true);
             root->deleteLater();
@@ -2737,11 +2886,11 @@ void Monitor::loadQmlScene(MonitorSceneType type, const QVariant &sceneData, boo
 
     // Ensure scalex, scaley and center are correctly updated
     m_glMonitor->refreshRect();
-    bool sceneWithEdit = type == MonitorSceneGeometry || type == MonitorSceneCorners || type == MonitorSceneRoto;
+    bool sceneWithEdit = type == SceneType::MonitorSceneGeometry || type == SceneType::MonitorSceneCorners || type == SceneType::MonitorSceneRoto;
     if (!m_monitorManager->getAction(QStringLiteral("monitor_editmode"))->isChecked() && sceneWithEdit) {
         // User doesn't want effect scenes
         pCore->displayMessage(i18n("Enable edit mode in monitor to edit effect"), InformationMessage, 500);
-        type = MonitorSceneDefault;
+        type = SceneType::MonitorSceneDefault;
     }
 
     if (m_glMonitor->zoom() != 1.) {
@@ -2749,15 +2898,15 @@ void Monitor::loadQmlScene(MonitorSceneType type, const QVariant &sceneData, boo
     }
     QQuickItem *root = m_glMonitor->rootObject();
     switch (type) {
-    case MonitorSceneSplit:
+    case SceneType::MonitorSceneSplit:
         QObject::connect(root, SIGNAL(qmlMoveSplit()), this, SLOT(slotAdjustEffectCompare()), Qt::UniqueConnection);
         break;
-    case MonitorSceneTrimming:
-    case MonitorSceneGeometry:
-    case MonitorSceneCorners:
-    case MonitorSceneRoto:
+    case SceneType::MonitorSceneTrimming:
+    case SceneType::MonitorSceneGeometry:
+    case SceneType::MonitorSceneCorners:
+    case SceneType::MonitorSceneRoto:
         break;
-    case MonitorSceneDefault:
+    case SceneType::MonitorSceneDefault:
         QObject::connect(root, SIGNAL(editCurrentMarker()), this, SLOT(slotEditInlineMarker()), Qt::UniqueConnection);
         m_qmlManager->setProperty(QStringLiteral("timecode"), m_timePos->displayText());
         if (m_id == Kdenlive::ClipMonitor) {
@@ -2765,10 +2914,10 @@ void Monitor::loadQmlScene(MonitorSceneType type, const QVariant &sceneData, boo
             updateQmlDisplay(KdenliveSettings::displayClipMonitorInfo());
         } else if (m_id == Kdenlive::ProjectMonitor) {
             updateQmlDisplay(KdenliveSettings::displayProjectMonitorInfo());
-            QObject::connect(root, SIGNAL(startRecording()), pCore.get(), SLOT(startRecording()), Qt::UniqueConnection);
+            QObject::connect(root, SIGNAL(startRecording(bool)), pCore.get(), SLOT(startRecording(bool)), Qt::UniqueConnection);
         }
         break;
-    case MonitorSplitTrack:
+    case SceneType::MonitorSplitTrack:
         m_qmlManager->setProperty(QStringLiteral("tracks"), sceneData);
         break;
     default:
@@ -2785,7 +2934,7 @@ void Monitor::setQmlProperty(const QString &name, const QVariant &value)
 void Monitor::slotAdjustEffectCompare()
 {
     double percent = 0.5;
-    if (m_qmlManager->sceneType() == MonitorSceneSplit) {
+    if (m_qmlManager->sceneType() == SceneType::MonitorSceneSplit) {
         // Adjust splitter pos
         QQuickItem *root = m_glMonitor->rootObject();
         percent = root->property("percentage").toDouble();
@@ -2819,7 +2968,7 @@ void Monitor::slotSwitchTrimming(bool enable)
         return;
     }
     if (enable) {
-        loadQmlScene(MonitorSceneTrimming);
+        loadQmlScene(SceneType::MonitorSceneTrimming);
         m_toolbar->setVisible(false);
         m_trimmingbar->setVisible(true);
         if (pCore->activeTool() == ToolType::RippleTool) {
@@ -2835,7 +2984,7 @@ void Monitor::slotSwitchTrimming(bool enable)
         }
         m_glMonitor->switchRuler(false);
     } else if (m_trimmingbar->isVisible()) {
-        loadQmlScene(MonitorSceneDefault);
+        loadQmlScene(SceneType::MonitorSceneDefault);
         m_trimmingbar->setVisible(false);
         m_toolbar->setVisible(true);
         m_glMonitor->switchRuler(KdenliveSettings::displayClipMonitorInfo() & Monitor::InfoOverlay);
@@ -2844,6 +2993,7 @@ void Monitor::slotSwitchTrimming(bool enable)
 
 void Monitor::doKeyPressEvent(QKeyEvent *ev)
 {
+    qDebug() << "/// PASSING KEY EVENT: " << ev->key();
     keyPressEvent(ev);
 }
 
@@ -2977,15 +3127,10 @@ void Monitor::processSeek(int pos, bool noAudioScrub)
     if (!slotActivateMonitor()) {
         return;
     }
-    if (KdenliveSettings::pauseonseek()) {
-        if (m_playAction->isActive()) {
-            pause();
-        } else {
-            m_glMonitor->setVolume(KdenliveSettings::volume() / 100.);
-        }
+    if (KdenliveSettings::pauseonseek() && m_playAction->isActive()) {
+        pause();
     }
     m_glMonitor->requestSeek(pos, noAudioScrub);
-    Q_EMIT m_monitorManager->cleanMixer();
 }
 
 void Monitor::requestSeek(int pos)
@@ -3002,6 +3147,12 @@ void Monitor::requestSeekIfVisible(int pos)
 
 void Monitor::updateTimelineProducer()
 {
+    // refreshMonitorTimer (250 ms) can fire while one project is closed and the next not yet open, when events
+    // run in between (e.g. the "Opening file" status message): there is no document then
+    if (!pCore->currentDoc() || pCore->currentDoc()->closing || !pCore->window() || !pCore->window()->getCurrentTimeline() ||
+        !pCore->window()->getCurrentTimeline()->model()) {
+        return;
+    }
     const QUuid sequenceUuid = pCore->currentTimelineId();
     int position = pCore->currentDoc()->getSequenceProperty(sequenceUuid, QStringLiteral("position"), QString::number(0)).toInt();
     QMetaObject::invokeMethod(this, "setProducer", Q_ARG(QUuid, sequenceUuid),
@@ -3016,17 +3167,20 @@ void Monitor::setProducer(const QUuid uuid, std::shared_ptr<Mlt::Producer> produ
         }
         return;
     }
-    m_audioMeterWidget->audioChannels = pCore->audioChannels();
+    // Ensure no frame stays in the scope's queue
+    m_audioMeterWidget->clear();
     if (producer) {
         m_markerModel = pCore->currentDoc()->getGuideModel(pCore->currentTimelineId());
+        m_audioMeterWidget->audioChannels = pCore->audioChannels();
     } else {
         m_markerModel.reset();
+        displayAudioMonitor(false);
     }
     if (m_displayedUuid != uuid) {
         m_dirty = false;
         m_displayedUuid = uuid;
     }
-    m_glMonitor->setProducer(std::move(producer), isActive(), pos);
+    m_glMonitor->setProducer(std::move(producer), isActive() && isVisible(), pos);
 }
 
 void Monitor::reconfigure()
@@ -3170,7 +3324,7 @@ void Monitor::focusTimecode()
 
 void Monitor::startCountDown()
 {
-    loadQmlScene(MonitorSceneDefault);
+    loadQmlScene(SceneType::MonitorSceneDefault);
     QQuickItem *root = m_glMonitor->rootObject();
     if (root) {
         QMetaObject::invokeMethod(root, "startCountdown");
@@ -3236,53 +3390,6 @@ void Monitor::addControlRect(double x, double y, double width, double height, bo
     Q_EMIT addMonitorControlRect(pos, fSize, rect, extend);
 }
 
-void Monitor::addControlStroke(const QVariant &pointsVariant, bool isExclude)
-{
-    const QVariantList points = pointsVariant.toList();
-    QSize fSize = pCore->getCurrentFrameDisplaySize();
-    int pos = position();
-    // Sample the stroke path at regular intervals (~50px apart) and convert to pixel coordinates.
-    // SAM2 performs best with fewer, well-spaced points (it was trained on sparse clicks).
-    // Dense 15px sampling overwhelms the prompt encoder and produces fragmented masks.
-    const double sampleDistance = 50.0;
-    QList<QPoint> sampledPoints;
-    double accumulatedDist = 0;
-    double prevPx = -1, prevPy = -1;
-    for (const QVariant &pt : points) {
-        QPointF p = pt.toPointF();
-        double px = p.x() * fSize.width();
-        double py = p.y() * fSize.height();
-        if (prevPx < 0) {
-            // Always include the first point
-            sampledPoints.append(QPoint(qRound(px), qRound(py)));
-            prevPx = px;
-            prevPy = py;
-            continue;
-        }
-        double dx = px - prevPx;
-        double dy = py - prevPy;
-        double dist = std::sqrt(dx * dx + dy * dy);
-        accumulatedDist += dist;
-        if (accumulatedDist >= sampleDistance) {
-            sampledPoints.append(QPoint(qRound(px), qRound(py)));
-            accumulatedDist = 0;
-        }
-        prevPx = px;
-        prevPy = py;
-    }
-    // Always include the last point if different from the last sampled
-    if (!points.isEmpty()) {
-        QPointF last = points.last().toPointF();
-        QPoint lastPx(qRound(last.x() * fSize.width()), qRound(last.y() * fSize.height()));
-        if (sampledPoints.isEmpty() || sampledPoints.last() != lastPx) {
-            sampledPoints.append(lastPx);
-        }
-    }
-    if (!sampledPoints.isEmpty()) {
-        Q_EMIT addMonitorControlStroke(pos, fSize, sampledPoints, isExclude);
-    }
-}
-
 MaskModeType::MaskCreationMode Monitor::maskMode()
 {
     return getControllerProxy()->maskMode();
@@ -3337,7 +3444,7 @@ void Monitor::previewMask(const QString &binId, const QString &maskFile, int in,
     slotLoadClipZone(QPoint(in, out));
     getControllerProxy()->setMaskMode(maskMode);
     connect(m_glMonitor->getControllerProxy(), &MonitorProxy::refreshMask, this, &Monitor::updatePreviewMask);
-    loadQmlScene(MonitorSceneAutoMask);
+    loadQmlScene(SceneType::MonitorSceneAutoMask);
 }
 
 void Monitor::abortPreviewMask(bool rebuildProducer)
@@ -3350,7 +3457,7 @@ void Monitor::abortPreviewMask(bool rebuildProducer)
     getControllerProxy()->setMaskMode(MaskModeType::MaskNone);
     if (rebuildProducer) {
         buildBackgroundedProducer(position());
-        loadQmlScene(MonitorSceneDefault);
+        loadQmlScene(SceneType::MonitorSceneDefault);
     }
     m_maskOpacity.reset();
     m_maskInvert.reset();

@@ -7,7 +7,6 @@
 #include "abstractprojectitem.h"
 #include "bin/model/markerlistmodel.hpp"
 #include "core.h"
-#include "profiles/profilemodel.hpp"
 #include "projectclip.h"
 #include <mlt++/Mlt.h>
 
@@ -187,7 +186,7 @@ QMap<QString, QString> BinPlaylist::getProxies(const QString &root)
             if (QFileInfo(sourceUrl).isRelative()) {
                 sourceUrl.prepend(root);
             }
-            proxies.insert(proxy, sourceUrl);
+            proxies.insert(QDir::cleanPath(proxy), QDir::cleanPath(sourceUrl));
         }
     }
     return proxies;

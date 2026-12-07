@@ -14,9 +14,11 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 // TODO: fix video capture (Hint: QCameraInfo is not available in Qt6 anymore)
 //#include <QCameraInfo>
 #include <KLocalizedString>
+
+#include <QApplication>
 #include <QDir>
+#include <QMediaDevices>
 #include <QtEndian>
-#include <utility>
 
 AudioDevInfo::AudioDevInfo(const QAudioFormat &format, QObject *parent)
     : QIODevice(parent)
@@ -67,11 +69,9 @@ qint64 AudioDevInfo::writeData(const char *data, qint64 len)
 MediaCapture::MediaCapture(QObject *parent)
     : QObject(parent)
     , currentState(-1)
-    , m_audioInput(nullptr)
-    , m_audioInfo(nullptr)
     , m_audioDevice("default:")
     , m_path(QUrl())
-    , m_recordState(0)
+    , m_recordState(QMediaRecorder::StoppedState)
     , m_recOffset(0)
     , m_tid(-1)
     , m_readyForRecord(false)
@@ -92,10 +92,6 @@ void MediaCapture::initializeAudioSetup()
         return;
     }
     setAudioCaptureDevice();
-    QAudioFormat format;
-    format.setSampleRate(KdenliveSettings::audiocapturesamplerate());
-    format.setChannelCount(KdenliveSettings::audiocapturechannels());
-    format.setSampleFormat(QAudioFormat::Int16);
     QAudioDevice deviceInfo = QMediaDevices::defaultAudioInput();
     if (!m_audioDevice.isEmpty() && m_audioDevice != QLatin1String("default:")) {
         const auto deviceInfos = QMediaDevices::audioInputs();
@@ -108,62 +104,101 @@ void MediaCapture::initializeAudioSetup()
             }
         }
     }
+    if (deviceInfo.isNull()) {
+        // No audio device found
+        qDebug() << "================\n\nNULL AUDIO DEVICE INFO!!!";
+        Q_EMIT displayMessage(i18n("No audio device found"), KMessageWidget::Warning);
+        return;
+    }
+    QAudioFormat format = deviceInfo.preferredFormat();
+    format.setSampleRate(KdenliveSettings::audiocapturesamplerate());
+    format.setChannelCount(KdenliveSettings::audiocapturechannels());
+    format.setSampleFormat(static_cast<QAudioFormat::SampleFormat>(KdenliveSettings::audiocapturesampleformat()));
     if (!deviceInfo.isFormatSupported(format)) {
         qWarning() << "Default format not supported - trying to use preferred";
         format = deviceInfo.preferredFormat();
         pCore->displayMessage(i18n("Recording format adjusted to %1 channels, %2Hz.", format.channelCount(), format.sampleRate()), InformationMessage, 8000);
     }
-    m_captureSampleRate = format.sampleRate();
-    m_captureChannels = format.channelCount();
     m_audioInfo.reset(new AudioDevInfo(format));
     m_audioInput.reset(new QAudioInput(deviceInfo, this));
+    QObject::connect(m_audioInfo.data(), &AudioDevInfo::levelChanged, this, [&](const QVector<qreal> &level) {
+        m_levels = level;
+        if (m_recordState == QMediaRecorder::RecordingState) {
+            // Get the frame number
+            int currentPos = qRound(m_recTimer.elapsed() / 1000. * pCore->getCurrentFps());
+            if (currentPos > m_lastPos) {
+                // Only store 1 value per frame
+                switch (level.count()) {
+                case 2:
+                    for (int i = 0; i < currentPos - m_lastPos; i++) {
+                        m_recLevels << qMax(level.first(), level.last());
+                    }
+                    break;
+                default:
+                    for (int i = 0; i < currentPos - m_lastPos; i++) {
+                        m_recLevels << level.first();
+                    }
+                    break;
+                }
+                m_lastPos = currentPos;
+                Q_EMIT recDurationChanged();
+            }
+        }
+        Q_EMIT levelsChanged();
+    });
     m_audioSource = std::make_unique<QAudioSource>(deviceInfo, format, this);
 }
 
-void MediaCapture::switchMonitorState(bool run)
+bool MediaCapture::changeMonitorState(int tid, bool run)
 {
     if (m_recordStatus == RecordBusy) {
-        return;
+        return true;
     }
+
     m_recordStatus = RecordBusy;
     if (run) {
         // Start monitoring audio
-        initializeAudioSetup();
-        QObject::connect(m_audioInfo.data(), &AudioDevInfo::levelChanged, m_audioInput.get(), [&](const QVector<qreal> &level) {
-            m_levels = level;
-            if (m_recordState == QMediaRecorder::RecordingState) {
-                // Get the frame number
-                int currentPos = qRound(m_recTimer.elapsed() / 1000. * pCore->getCurrentFps());
-                if (currentPos > m_lastPos) {
-                    // Only store 1 value per frame
-                    switch (level.count()) {
-                    case 2:
-                        for (int i = 0; i < currentPos - m_lastPos; i++) {
-                            m_recLevels << qMax(level.first(), level.last());
-                        }
-                        break;
-                    default:
-                        for (int i = 0; i < currentPos - m_lastPos; i++) {
-                            m_recLevels << level.first();
-                        }
-                        break;
-                    }
-                    m_lastPos = currentPos;
-                    Q_EMIT recDurationChanged();
+#ifdef Q_OS_MAC
+        QMicrophonePermission microphonePermission;
+        switch (qApp->checkPermission(microphonePermission)) {
+        case Qt::PermissionStatus::Undetermined:
+            m_recordStatus = RecordReady;
+            qDebug() << ":::: REQUESTING MIC PERMISSION";
+            qApp->requestPermission(microphonePermission, [this, tid](const QPermission &permission) {
+                if (permission.status() == Qt::PermissionStatus::Granted) {
+                    switchMonitorState(tid, true);
                 }
-            }
-            Q_EMIT levelsChanged();
-        });
-        QObject::connect(m_audioInfo.data(), &AudioDevInfo::levelRecChanged, this, &MediaCapture::audioLevels);
-#if QT_VERSION < QT_VERSION_CHECK(6, 7, 0)
-        qreal linearVolume = QAudio::convertVolume(KdenliveSettings::audiocapturevolume() / 100.0, QAudio::LogarithmicVolumeScale, QAudio::LinearVolumeScale);
-#else
+            });
+            return false;
+        case Qt::PermissionStatus::Denied:
+            qDebug() << ":::: REQUESTING MIC PERMISSION...DENIED";
+            return false;
+        case Qt::PermissionStatus::Granted:
+            qDebug() << ":::: REQUESTING MIC PERMISSION...GRANTED";
+            break;
+        }
+#endif
+        initializeAudioSetup();
+        if (m_audioInfo.isNull() || m_audioSource == nullptr || m_audioInput == nullptr) {
+            m_recordStatus = RecordReady;
+            return false;
+        }
         qreal linearVolume =
             QtAudio::convertVolume(KdenliveSettings::audiocapturevolume() / 100.0, QtAudio::LogarithmicVolumeScale, QtAudio::LinearVolumeScale);
-#endif
         m_audioSource->setVolume(linearVolume);
         m_audioInfo->open(QIODevice::WriteOnly);
         m_audioSource->start(m_audioInfo.data());
+        if (tid > -1 && m_audioSource->error()) {
+            Q_EMIT displayMessage(i18n("Error accessing %1", m_audioInput->device().description()), KMessageWidget::Warning);
+            m_audioInfo->close();
+            m_audioInfo.reset();
+            m_audioSource->reset();
+            m_audioSource.reset(nullptr);
+            m_recordStatus = RecordReady;
+            Q_EMIT monitorFailed(tid);
+            return false;
+        }
+        Q_EMIT displayMessage(i18n("Monitoring through %1", m_audioInput->device().description()), KMessageWidget::Information);
         m_recordStatus = RecordMonitoring;
     } else {
         m_recordStatus = RecordReady;
@@ -172,9 +207,12 @@ void MediaCapture::switchMonitorState(bool run)
             m_audioInfo.reset();
         }
         m_audioInput.reset();
-        m_audioSource->reset();
-        m_audioSource.reset(nullptr);
+        if (m_audioSource) {
+            m_audioSource->reset();
+            m_audioSource.reset(nullptr);
+        }
     }
+    return true;
 }
 
 int MediaCapture::recDuration() const
@@ -190,13 +228,16 @@ const QVector<double> MediaCapture::recLevels() const
 MediaCapture::~MediaCapture()
 {
     if (m_audioSource) {
-        switchMonitorState(false);
+        changeMonitorState(-1, false);
     }
 }
 
 void MediaCapture::displayErrorMessage()
 {
     qDebug() << " !!!!!!!!!!!!!!!! ERROR : QMediarecorder - Capture failed";
+    if (m_mediaRecorder) {
+        pCore->displayMessage(m_mediaRecorder->errorString(), ErrorMessage);
+    }
 }
 
 void MediaCapture::resetIfUnused()
@@ -221,6 +262,27 @@ void MediaCapture::recordAudio(const QUuid &uuid, int tid, bool record)
         pCore->displayMessage(i18n("Monitoring audio. Press <b>Space</b> to start/pause recording, <b>Esc</b> to end."), InformationMessage, 8000);
     }
     if (!m_mediaRecorder) {
+#ifdef Q_OS_MAC
+        QMicrophonePermission microphonePermission;
+        switch (qApp->checkPermission(microphonePermission)) {
+        case Qt::PermissionStatus::Undetermined:
+            qDebug() << ":::: REQUESTING MIC PERMISSION";
+            m_recordStatus = RecordReady;
+            qApp->requestPermission(microphonePermission, [this, uuid, tid, record](const QPermission &permission) {
+                if (permission.status() == Qt::PermissionStatus::Granted) {
+                    recordAudio(uuid, tid, record);
+                }
+            });
+            return;
+        case Qt::PermissionStatus::Denied:
+            qDebug() << ":::: REQUESTING MIC PERMISSION... DENIED";
+            m_recordStatus = RecordReady;
+            return;
+        case Qt::PermissionStatus::Granted:
+            qDebug() << ":::: REQUESTING MIC PERMISSION... GRANTED";
+            break;
+        }
+#endif
         m_mediaRecorder = std::make_unique<QMediaRecorder>(this);
         connect(m_mediaRecorder.get(), &QMediaRecorder::recorderStateChanged, this, [&, tid](QMediaRecorder::RecorderState state) {
             m_recordState = state;
@@ -249,40 +311,33 @@ void MediaCapture::recordAudio(const QUuid &uuid, int tid, bool record)
 
     if (record && m_mediaRecorder->recorderState() == QMediaRecorder::StoppedState) {
         initializeAudioSetup();
+        if (m_audioInfo.isNull() || m_audioSource == nullptr || m_audioInput == nullptr) {
+            // No audio device found
+            pCore->displayMessage(i18n("No audio device found"), MessageType::ErrorMessage);
+            m_recordStatus = RecordReady;
+            return;
+        }
         m_recTimer.invalidate();
         m_resetTimer.stop();
         m_readyForRecord = true;
         m_mediaCapture->setAudioInput(m_audioInput.get());
         m_mediaCapture->setRecorder(m_mediaRecorder.get());
         setCaptureOutputLocation();
-#if QT_VERSION < QT_VERSION_CHECK(6, 7, 0)
-        qreal linearVolume = QAudio::convertVolume(KdenliveSettings::audiocapturevolume() / 100.0, QAudio::LogarithmicVolumeScale, QAudio::LinearVolumeScale);
-#else
         qreal linearVolume =
             QtAudio::convertVolume(KdenliveSettings::audiocapturevolume() / 100.0, QtAudio::LogarithmicVolumeScale, QtAudio::LinearVolumeScale);
-#endif
         m_audioSource->setVolume(linearVolume);
         connect(m_mediaRecorder.get(), &QMediaRecorder::errorChanged, this, &MediaCapture::displayErrorMessage);
 
-        // audioSettings.setCodec("audio/x-flac");
-        if (m_captureSampleRate == 48000 || m_captureSampleRate == 44100) {
-            m_mediaRecorder->setAudioSampleRate(m_captureSampleRate);
-        } else {
-            // Non standard sample rate, try to do our best
-            m_mediaRecorder->setAudioSampleRate(-1);
-        }
-        if (m_captureChannels <= 2) {
-            m_mediaRecorder->setAudioChannelCount(m_captureChannels);
+        int captureChannels = m_audioSource->format().channelCount();
+        if (captureChannels <= 2) {
+            m_mediaRecorder->setAudioChannelCount(captureChannels);
         } else {
             // Non standard channels count, try to do our best
             m_mediaRecorder->setAudioChannelCount(-1);
         }
+
         m_mediaRecorder->setOutputLocation(m_path);
-
-        QMediaFormat mediaFormat(QMediaFormat::FileFormat::Wave);
-        mediaFormat.setAudioCodec(QMediaFormat::AudioCodec::Wave);
-
-        m_mediaRecorder->setMediaFormat(mediaFormat);
+        m_mediaRecorder->setMediaFormat(QMediaFormat::Wave);
         m_recLevels.clear();
         m_recordStatus = RecordRecording;
     } else if (!record) {
@@ -297,11 +352,15 @@ void MediaCapture::recordAudio(const QUuid &uuid, int tid, bool record)
     }
 }
 
-int MediaCapture::startCapture(bool showCountdown)
+int MediaCapture::startCapture(bool allowCountDown)
 {
-    if (showCountdown && !KdenliveSettings::disablereccountdown()) {
+    if (allowCountDown && !KdenliveSettings::disablereccountdown()) {
         pCore->getMonitor(Kdenlive::ProjectMonitor)->startCountDown();
         m_recordStatus = RecordShowingCountDown;
+        return -1;
+    }
+    if (!m_mediaRecorder) {
+        qDebug() << "=== MEDIA RECORDER NOT INITIALIZED";
         return -1;
     }
     m_lastPos = -1;
@@ -398,11 +457,10 @@ void MediaCapture::setAudioCaptureDevice()
 
 void MediaCapture::setAudioVolume()
 {
-#if QT_VERSION < QT_VERSION_CHECK(6, 7, 0)
-    qreal linearVolume = QAudio::convertVolume(KdenliveSettings::audiocapturevolume() / 100.0, QAudio::LogarithmicVolumeScale, QAudio::LinearVolumeScale);
-#else
+    if ((m_recordStatus != RecordMonitoring && m_recordStatus != RecordRecording) || m_audioSource == nullptr) {
+        return;
+    }
     qreal linearVolume = QtAudio::convertVolume(KdenliveSettings::audiocapturevolume() / 100.0, QtAudio::LogarithmicVolumeScale, QtAudio::LinearVolumeScale);
-#endif
     m_audioSource->setVolume(linearVolume);
 }
 
@@ -445,7 +503,7 @@ void MediaCapture::pauseRecording()
 
 void MediaCapture::resumeRecording()
 {
-    if (m_mediaRecorder->recorderState() == QMediaRecorder::PausedState) {
+    if (m_mediaRecorder && m_mediaRecorder->recorderState() == QMediaRecorder::PausedState) {
         m_recOffset += m_lastPos;
         m_lastPos = -1;
         m_recTimer.start();

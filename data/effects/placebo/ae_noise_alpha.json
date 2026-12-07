@@ -1,0 +1,48 @@
+{
+  "matchName": "ADBE Noise Alpha2",
+  "effectId": "ae.noise_alpha",
+  "displayName": "AE Noise Alpha",
+  "description": "GPU alpha noise generator. Adds random noise to the alpha channel only, with 4 noise types and edge clipping.",
+  "author": "D-Ogi",
+  "category": "Noise & Grain",
+  "status": "implemented",
+  "shader": "//!PARAM noise_amount\n//!DESC Amount of Noise\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 100.0\n50.0\n\n//!PARAM noise_type\n//!DESC Noise Type\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 3.0\n0.0\n\n//!PARAM noise_phase\n//!DESC Noise Phase\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 36000.0\n0.0\n\n//!PARAM clipping\n//!DESC Clipping\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 1.0\n0.0\n\n//!HOOK MAIN\n//!BIND HOOKED\n//!DESC AE Noise Alpha\n\nfloat na_hash(vec2 p) {\n    return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);\n}\n\nfloat na_smooth(vec2 p) {\n    vec2 i = floor(p);\n    vec2 f = fract(p);\n    f = f * f * (3.0 - 2.0 * f);\n    float a = na_hash(i);\n    float b = na_hash(i + vec2(1.0, 0.0));\n    float c = na_hash(i + vec2(0.0, 1.0));\n    float d = na_hash(i + vec2(1.0, 1.0));\n    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);\n}\n\nvec4 hook() {\n    vec4 color = HOOKED_texOff(vec2(0.0));\n    float amt = noise_amount / 100.0;\n    if (amt < 0.001) return color;\n    vec2 seed = HOOKED_pos * HOOKED_size;\n    float ph = noise_phase * 0.01;\n    float n;\n    if (noise_type < 0.5) {\n        /* Unique Random */\n        n = na_hash(seed + vec2(ph, ph * 0.7)) * 2.0 - 1.0;\n    } else if (noise_type < 1.5) {\n        /* Squared Random */\n        float r = na_hash(seed + vec2(ph, ph * 0.7)) * 2.0 - 1.0;\n        n = sign(r) * r * r;\n    } else if (noise_type < 2.5) {\n        /* Uniform Animation */\n        n = na_smooth(seed * 0.05 + vec2(ph, ph * 0.7)) * 2.0 - 1.0;\n    } else {\n        /* Squared Animation */\n        float r = na_smooth(seed * 0.05 + vec2(ph, ph * 0.7)) * 2.0 - 1.0;\n        n = sign(r) * r * r;\n    }\n    float noise_val = n * amt;\n    if (clipping > 0.5) {\n        /* Clipping: only apply noise in partially transparent areas */\n        float mask = smoothstep(0.0, 0.02, color.a) * smoothstep(0.0, 0.02, 1.0 - color.a);\n        noise_val *= mask;\n    }\n    color.a = clamp(color.a + noise_val, 0.0, 1.0);\n    return color;\n}\n",
+  "params": [
+    {
+      "name": "noise_amount",
+      "displayName": "Amount of Noise",
+      "type": "animated",
+      "min": 0,
+      "max": 100,
+      "default": 50,
+      "decimals": 1,
+      "suffix": "%"
+    },
+    {
+      "name": "noise_type",
+      "displayName": "Noise Type",
+      "type": "list",
+      "default": "0",
+      "paramlist": "0;1;2;3",
+      "paramlistdisplay": "Unique Random,Squared Random,Uniform Animation,Squared Animation"
+    },
+    {
+      "name": "noise_phase",
+      "displayName": "Noise Phase",
+      "type": "animated",
+      "min": 0,
+      "max": 36000,
+      "default": 0,
+      "decimals": 0,
+      "suffix": "\u00b0"
+    },
+    {
+      "name": "clipping",
+      "displayName": "Clipping",
+      "type": "list",
+      "default": "0",
+      "paramlist": "0;1",
+      "paramlistdisplay": "Off,On"
+    }
+  ]
+}

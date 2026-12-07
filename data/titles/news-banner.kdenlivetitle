@@ -1,0 +1,41 @@
+<kdenlivetitle width="1920" height="1080" out="250" LC_NUMERIC="C">
+ <item z-index="5" type="QGraphicsRectItem">
+  <position x="0" y="830">
+   <transform zoom="100">1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content pencolor="0,0,0,0" rect="0,0,1920,6" penwidth="0" brushcolor="200,40,40,255"/>
+ </item>
+ <item z-index="4" type="QGraphicsRectItem">
+  <position x="0" y="836">
+   <transform zoom="100">1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content pencolor="0,0,0,0" rect="0,0,420,70" penwidth="0" brushcolor="200,40,40,240"/>
+ </item>
+ <item z-index="3" type="QGraphicsTextItem">
+  <position x="20" y="840">
+   <transform>1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content font-color="255,255,255,255" font-outline-color="0,0,0,0" font-pixel-size="36" font-italic="0" font-underline="0" font-weight="75" font="Arial" font-outline="0" letter-spacing="3">BREAKING</content>
+ </item>
+ <item z-index="2" type="QGraphicsRectItem">
+  <position x="420" y="836">
+   <transform zoom="100">1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content pencolor="0,0,0,0" rect="0,0,1500,70" penwidth="0" brushcolor="25,25,35,230"/>
+ </item>
+ <item z-index="1" type="QGraphicsTextItem">
+  <position x="440" y="842">
+   <transform>1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content font-color="255,255,255,255" font-outline-color="0,0,0,0" font-pixel-size="34" font-italic="0" font-underline="0" font-weight="50" font="Arial" font-outline="0" letter-spacing="1">%s</content>
+ </item>
+ <item z-index="0" type="QGraphicsRectItem">
+  <position x="0" y="906">
+   <transform zoom="100">1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content pencolor="0,0,0,0" rect="0,0,1920,36" penwidth="0" brushcolor="35,35,45,220"/>
+ </item>
+ <startviewport rect="0,0,1920,1080"/>
+ <endviewport rect="0,0,1920,1080"/>
+ <background color="0,0,0,0"/>
+</kdenlivetitle>

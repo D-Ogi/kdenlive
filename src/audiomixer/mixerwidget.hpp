@@ -12,7 +12,6 @@
 #include <QMutex>
 #include <QWidget>
 #include <memory>
-#include <unordered_map>
 
 class KDualAction;
 class AudioLevelWidget;
@@ -41,8 +40,6 @@ public:
     void buildUI(Mlt::Tractor *service, const QString &trackName);
     /** @brief discard stored audio values and reset vu-meter to 0 if requested */
     void reset();
-    /** @brief discard stored audio values */
-    void clear();
     static void property_changed(mlt_service, MixerWidget *self, mlt_event_data data);
     static void property_changedV2(mlt_service, MixerWidget *widget, mlt_event_data data);
     void setTrackName(const QString &name);
@@ -50,9 +47,9 @@ public:
     /** @brief Returns true if track is muted
      * */
     bool isMute() const;
-    /** @brief Uncheck the solo button
+    /** @brief Uncheck or check the solo button
      * */
-    void unSolo();
+    void enforceSolo(bool enforce);
     /** @brief Connect the mixer widgets to the correspondent filters */
     void connectMixer(bool doConnect);
     /** @brief Disable/enable monitoring by disabling/enabling filter */
@@ -63,13 +60,15 @@ public:
     void monitorAudio(bool monitor);
     void setBackgroundColor(const QColor &color);
     void setBackgroundColor(QPalette::ColorRole role);
+    /** @brief Starting audio monitor failed, uncheck mic action */
+    void monitorFailed();
 
 public Q_SLOTS:
-    void updateAudioLevel(int pos);
     void setRecordState(bool recording);
 
 private Q_SLOTS:
     void gotRecLevels(QVector<qreal> levels);
+    void checkAudioValues(QMap<int, QVector<double>> levels);
 
 protected:
     MixerManager *m_manager;
@@ -77,7 +76,6 @@ protected:
     std::shared_ptr<Mlt::Filter> m_levelFilter;
     std::shared_ptr<Mlt::Filter> m_monitorFilter;
     std::shared_ptr<Mlt::Filter> m_balanceFilter;
-    QMap<int, QVector<double>> m_levels;
     int m_channels;
     KDualAction *m_muteAction;
     StyledSpinBox *m_balanceSpin;
@@ -94,7 +92,6 @@ private:
     QToolButton *m_muteButton;
     QToolButton *m_showEffects;
     KSqueezedTextLabel *m_trackLabel;
-    QMutex m_storeMutex;
     double m_lastVolume;
     QVector<double> m_audioData;
     Mlt::Event *m_listener;
@@ -125,6 +122,9 @@ private:
 
     // Helper to set value and highlight color for spinboxes
     void updateSpinBoxStyle(QAbstractSpinBox *spin, double neutral);
+
+    // Helper returning default scale value for volume
+    std::list<int> &getGainScaleValues();
 
 Q_SIGNALS:
     void gotLevels(QPair<double, double>);

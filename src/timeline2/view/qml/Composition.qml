@@ -6,39 +6,50 @@
 */
 
 import QtQuick 2.15
-import QtQuick.Controls 2.15
-import QtQml.Models 2.15
 import QtQuick.Window 2.15
+
+import org.kde.ki18n
 
 import 'TimelineLogic.js' as Logic
 import org.kde.kdenlive as K
 
 Item {
     id: compositionRoot
-    property real timeScale: 1
-    property string clipName: ''
-    property string clipResource: ''
-    property string mltService: ''
-    property int modelStart
-    property int displayHeight: 0
-    property var parentTrack: trackRoot
-    property int inPoint: 0
-    property int outPoint: 0
-    property int clipDuration: 0
+
+    required property K.TimelineController timeline
+    required property K.TimelineItemModel controller
+    required property bool isPanning
+
+    SystemPalette { id: activePalette }
+
+    required property real timeScale
+    required property string clipName
+    required property string mltService
+    required property int modelStart
+    required property var parentTrack
+    required property int inPoint
+    required property int outPoint
+    required property int clipDuration
+    required property bool showKeyframes
+    required property bool isGrabbed
+    required property var keyframeModel
+    required property var keyframeModelList
+    required property bool grouped
+    required property int trackId// Id in the model
+    required property int fakeTid
+    required property int fakePosition
+    required property int aTrack
+    required property int clipId // Id of the clip in the model
+    required property int displayHeight
+    required property int scrollStart
+    required property int minClipWidthForViews
+    required property bool clipDragInProgress
+    required property Item dragContainer
+    required property int timelineScrollViewWidth
+    required property var dragProxyCursorShape
+    required property bool isDragProxyAreaPressed
+
     property bool isAudio: false
-    property bool showKeyframes: false
-    property int itemType: 0
-    property bool isGrabbed: false
-    property var keyframeModel
-    property bool grouped: false
-    property int binId: 0
-    property int trackHeight
-    property int trackIndex //Index in track repeater
-    property int trackId: -42    //Id in the model
-    property int fakeTid: -1
-    property int fakePosition: 0
-    property int aTrack: -1
-    property int clipId     //Id of the clip in the model
     property int originalTrackId: trackId
     property bool isComposition: true
     property int originalX: x
@@ -49,32 +60,39 @@ Item {
     property double speed: 1.0
     property color color: displayRect.color
     property color borderColor: 'black'
-    property bool hideCompoViews: !visible || width < root.minClipWidthForViews
-    property bool hideDecorations: !root.showClipOverlays || trimInMouseArea.drag.active || trimOutMouseArea.drag.active
-    property int scrollStart: scrollView.contentX - (compositionRoot.modelStart * root.timeScale)
-    visible: scrollView.width + compositionRoot.scrollStart >= 0 && compositionRoot.scrollStart < compositionRoot.width
+    readonly property bool trimInProgress: trimInMouseArea.pressed || trimOutMouseArea.pressed
+    readonly property bool isUserInteracting: mouseArea.pressed || trimInProgress
+    readonly property bool hideCompoViews: !visible || width < minClipWidthForViews
+    readonly property bool hideDecorations: !K.KdenliveSettings.showClipOverlays || trimInMouseArea.drag.active || trimOutMouseArea.drag.active
 
-    property int mouseXPos: mouseArea.mouseX
     // We set coordinates to ensure the item can be found using childAt in timeline.qml getItemAtPosq
-    property int trackOffset: 5
+    property int trackOffset: 0
     y: trackOffset
     height: 5
-    enabled: !compoArea.containsDrag && !clipDropArea.containsDrag
-
 
     signal trimmingIn(var clip, real newDuration)
     signal trimmedIn(var clip)
     signal trimmingOut(var clip, real newDuration)
     signal trimmedOut(var clip)
+    signal seek(int pos)
+    signal zoomByWheel(var wheel)
+
+    signal blockAutoScroll(bool enabled)
+    signal showCompositionMenu()
+    signal makeMainItem()
+
+    signal initDrag(var itemCoord)
+    signal endDragIfFocused(int itemId)
 
     onScrollStartChanged: {
         if (!compositionRoot.visible) {
             return
         }
         updateLabelOffset()
-        if (!compositionRoot.hideClipViews && compositionRoot.width > scrollView.width) {
-            if (effectRow.item && effectRow.item.kfrCanvas) {
-                effectRow.item.kfrCanvas.requestPaint()
+        if (compositionRoot.width > timelineScrollViewWidth) {
+            let kfrView = effectRow.item as K.KeyframeView
+            if (kfrView && kfrView.kfrCanvas) {
+                kfrView.kfrCanvas.requestPaint()
             }
         }
     }
@@ -97,7 +115,7 @@ Item {
     onFakeTidChanged: {
         if (compositionRoot.fakeTid > -1 && parentTrack) {
             if (compositionRoot.parent != dragContainer) {
-                var pos = compositionRoot.mapToGlobal(compositionRoot.x, compositionRoot.y);
+                let pos = compositionRoot.mapToGlobal(compositionRoot.x, compositionRoot.y);
                 compositionRoot.parent = dragContainer
                 pos = compositionRoot.mapFromGlobal(pos.x, pos.y)
                 compositionRoot.x = pos.x
@@ -123,13 +141,12 @@ Item {
     }
 
     function grabItem() {
-        compositionRoot.forceActiveFocus()
-        mouseArea.focus = true
+        mouseArea.forceActiveFocus()
     }
 
     function resetSelection() {
         if (effectRow.visible) {
-            effectRow.item.resetSelection()
+            (effectRow.item as K.KeyframeView).resetSelection()
         }
     }
 
@@ -149,10 +166,9 @@ Item {
         width = clipDuration * timeScale;
         if (compositionRoot.visible) {
             updateLabelOffset()
-            if (!compositionRoot.hideClipViews) {
-                if (effectRow.item && effectRow.item.kfrCanvas) {
-                    effectRow.item.kfrCanvas.requestPaint()
-                }
+            let kfrView = effectRow.item as K.KeyframeView
+            if (kfrView && kfrView.kfrCanvas) {
+                kfrView.kfrCanvas.requestPaint()
             }
         }
     }
@@ -162,18 +178,10 @@ Item {
         labelRect.anchors.leftMargin = compositionRoot.scrollStart > 0 ? (labelRect.width > compositionRoot.width ? 0 : compositionRoot.scrollStart) : 0
     }
 
-/*    function reparent(track) {
-        parent = track
-        isAudio = track.isAudio
-        parentTrack = track
-        displayHeight = track.height / 2
-        compositionRoot.trackId = parentTrack.trackId
-    }
-*/
     function updateDrag() {
         console.log('XXXXXXXXXXXXXXX\n\nXXXXXXXXXXXXX \nUPDATING COMPO DRAG')
-        var itemPos = mapToItem(tracksContainerArea, 0, displayRect.y, displayRect.width, displayRect.height)
-        initDrag(compositionRoot, itemPos, compositionRoot.clipId, compositionRoot.modelStart, compositionRoot.trackId, true)
+        var itemPos = Qt.rect(0, displayRect.y, displayRect.width, displayRect.height)
+        compositionRoot.initDrag(itemPos)
     }
 
     Rectangle {
@@ -181,35 +189,32 @@ Item {
         anchors.top: compositionRoot.top
         anchors.right: compositionRoot.right
         anchors.left: compositionRoot.left
-        anchors.topMargin: displayHeight - compositionRoot.trackOffset
-        height: parentTrack.height - displayHeight
-        property int handleWidth: Math.max(2, Math.ceil(root.baseUnit / 4))
+        anchors.topMargin: compositionRoot.displayHeight - compositionRoot.trackOffset
+        height: compositionRoot.parentTrack.height - compositionRoot.displayHeight
+        property int handleWidth: Math.max(2, Math.ceil(K.UiUtils.baseSizeMedium / 4))
         color: Qt.darker('mediumpurple')
-        border.color: grouped ? root.groupColor : mouseArea.containsMouse ? activePalette.highlight : borderColor
-        border.width: isGrabbed ? 8 : 2
-        opacity: dragProxyArea.drag.active && dragProxy.draggedItem == clipId ? 0.5 : 1.0
+        border.color: compositionRoot.grouped ? compositionRoot.timeline.groupColor : mouseArea.containsMouse ? activePalette.highlight : compositionRoot.borderColor
+        border.width: compositionRoot.isGrabbed ? 8 : 2
+        opacity: compositionRoot.clipDragInProgress ? 0.5 : 1.0
 
         states: [
             State {
                 name: 'normal'
                 when: !compositionRoot.selected
                 PropertyChanges {
-                    target: compositionRoot
-                    z: 0
+                    compositionRoot.z: 0
                 }
             },
             State {
                 name: 'selected'
                 when: compositionRoot.selected
                 PropertyChanges {
-                    target: compositionRoot
-                    z: 1
+                    compositionRoot.z: 1
                 }
                 PropertyChanges {
-                    target: displayRect
-                    height: parentTrack.height - displayHeight + Math.min(Logic.getTrackHeightByPos(Logic.getTrackIndexFromId(parentTrack.trackInternalId) + 1) / 3, root.baseUnit)
-                    color: 'mediumpurple'
-                    border.color: root.selectionColor
+                    displayRect.height: parentTrack.height - displayHeight + Math.min(Logic.getTrackHeightByPos(Logic.getTrackIndexFromId(parentTrack.trackInternalId) + 1) / 3, K.UiUtils.baseSizeMedium)
+                    displayRect.color: 'mediumpurple'
+                    displayRect.border.color: compositionRoot.timeline.selectionColor
                 }
             }
         ]
@@ -224,75 +229,79 @@ Item {
             id: mouseArea
             anchors.fill: parent
             acceptedButtons: Qt.RightButton
-            enabled: !root.isPanning && root.activeTool === K.ToolType.SelectTool && !dragProxyArea.pressed
-            hoverEnabled: !root.isPanning && root.activeTool === K.ToolType.SelectTool
+            enabled: !compositionRoot.isPanning && K.Core.activeTool === K.ToolType.SelectTool && !compositionRoot.isDragProxyAreaPressed
+            hoverEnabled: !compositionRoot.isPanning && K.Core.activeTool === K.ToolType.SelectTool
             Keys.onShortcutOverride: event => {event.accepted = compositionRoot.isGrabbed && (event.key === Qt.Key_Left || event.key === Qt.Key_Right || event.key === Qt.Key_Up || event.key === Qt.Key_Down || event.key === Qt.Key_Escape)}
             Keys.onLeftPressed: event => {
-                var offset = event.modifiers === Qt.ShiftModifier ? timeline.fps() : 1
-                controller.requestCompositionMove(compositionRoot.clipId, compositionRoot.originalTrackId, compositionRoot.modelStart - offset, true, true)
+                var offset = event.modifiers === Qt.ShiftModifier ? K.Core.getCurrentFps() : 1
+                compositionRoot.controller.requestCompositionMove(compositionRoot.clipId, compositionRoot.originalTrackId, compositionRoot.modelStart - offset, true, true)
+                event.accepted = true
             }
             Keys.onRightPressed: event => {
-                var offset = event.modifiers === Qt.ShiftModifier ? timeline.fps() : 1
-                controller.requestCompositionMove(compositionRoot.clipId, compositionRoot.originalTrackId, compositionRoot.modelStart + offset, true, true)
+                var offset = event.modifiers === Qt.ShiftModifier ? K.Core.getCurrentFps() : 1
+                compositionRoot.controller.requestCompositionMove(compositionRoot.clipId, compositionRoot.originalTrackId, compositionRoot.modelStart + offset, true, true)
+                event.accepted = true
             }
-            Keys.onUpPressed: {
-                controller.requestCompositionMove(compositionRoot.clipId, controller.getNextTrackId(compositionRoot.originalTrackId), compositionRoot.modelStart, true, true)
+            Keys.onUpPressed: event => {
+                compositionRoot.controller.requestCompositionMove(compositionRoot.clipId, compositionRoot.controller.getNextTrackId(compositionRoot.originalTrackId), compositionRoot.modelStart, true, true)
+                event.accepted = true
             }
-            Keys.onDownPressed: {
-                controller.requestCompositionMove(compositionRoot.clipId, controller.getPreviousTrackId(compositionRoot.originalTrackId), compositionRoot.modelStart, true, true)
+            Keys.onDownPressed: event => {
+                compositionRoot.controller.requestCompositionMove(compositionRoot.clipId, compositionRoot.controller.getPreviousTrackId(compositionRoot.originalTrackId), compositionRoot.modelStart, true, true)
+                event.accepted = true
             }
-            Keys.onEscapePressed: {
-                timeline.grabCurrent()
+            Keys.onEscapePressed: event => {
+                compositionRoot.timeline.grabCurrent()
+                event.accepted = true
             }
-            cursorShape: (trimInMouseArea.drag.active || trimOutMouseArea.drag.active)? Qt.SizeHorCursor : dragProxyArea.cursorShape
+            cursorShape: (trimInMouseArea.drag.active || trimOutMouseArea.drag.active) ? Qt.SizeHorCursor : compositionRoot.dragProxyCursorShape
 
             onPressed: mouse => {
-                root.autoScrolling = false
+                if (compositionRoot.trimInProgress || compositionRoot.clipDragInProgress) {
+                    return
+                }
                 compositionRoot.forceActiveFocus();
-                root.mainItemId = compositionRoot.clipId
+                compositionRoot.makeMainItem()
                 if (mouse.button == Qt.RightButton) {
-                    if (timeline.selection.indexOf(compositionRoot.clipId) === -1) {
-                        controller.requestAddToSelection(compositionRoot.clipId, true)
+                    if (compositionRoot.timeline.selection.indexOf(compositionRoot.clipId) === -1) {
+                        compositionRoot.controller.requestAddToSelection(compositionRoot.clipId, true)
                     }
-                    root.showCompositionMenu()
+                    compositionRoot.showCompositionMenu()
                 }
             }
-            onReleased: {
-                root.autoScrolling = timeline.autoScroll
-            }
             onEntered: {
-                updateDrag()
-                var s = i18n("%1, Position: %2, Duration: %3".arg(label.text).arg(timeline.simplifiedTC(compositionRoot.modelStart)).arg(timeline.simplifiedTC(compositionRoot.clipDuration)))
-                timeline.showToolTip(s)
+                compositionRoot.updateDrag()
+                var s = KI18n.i18n("%1, Position: %2, Duration: %3".arg(label.text).arg(compositionRoot.timeline.simplifiedTC(compositionRoot.modelStart)).arg(compositionRoot.timeline.simplifiedTC(compositionRoot.clipDuration)))
+                compositionRoot.timeline.showToolTip(s)
             }
             onExited: {
-                root.endDragIfFocused(compositionRoot.clipId)
+                compositionRoot.endDragIfFocused(compositionRoot.clipId)
                 if (!trimInMouseArea.containsMouse && !trimOutMouseArea.containsMouse) {
-                    timeline.showToolTip()
+                    compositionRoot.timeline.showToolTip()
                 }
             }
             onDoubleClicked: mouse => {
                 if (mouse.modifiers & Qt.ShiftModifier) {
-                    if (keyframeModel && showKeyframes) {
+                    if (compositionRoot.keyframeModel && compositionRoot.showKeyframes) {
                         // Add new keyframe
-                        var xPos = Math.round(mouse.x  / timeline.scaleFactor)
-                        var yPos = (compositionRoot.height - mouse.y) / compositionRoot.height
-                        keyframeModel.addKeyframe(xPos + compositionRoot.inPoint, yPos)
+                        const xPos = Math.round(mouse.x  / compositionRoot.timeline.scaleFactor)
+                        const yPos = (compositionRoot.height - mouse.y) / compositionRoot.height
+                        compositionRoot.keyframeModel.addKeyframe(xPos + compositionRoot.inPoint, yPos)
                     } else {
-                        proxy.position = compositionRoot.x / timeline.scaleFactor
+                        compositionRoot.seek(compositionRoot.x / compositionRoot.timeline.scaleFactor)
                     }
                 } else {
-                    timeline.editItemDuration()
+                    compositionRoot.timeline.editItemDuration()
                 }
             }
-            onWheel: wheel => zoomByWheel(wheel)
+            onWheel: wheel => compositionRoot.zoomByWheel(wheel)
 
             MouseArea {
                 id: trimInMouseArea
                 x: enabled ? -displayRect.border.width : 0
                 height: mouseArea.height
-                width: root.baseUnit
-                visible: enabled && root.activeTool === K.ToolType.SelectTool
+                width: K.UiUtils.baseSizeMedium
+                visible: enabled && K.Core.activeTool === K.ToolType.SelectTool
                 enabled: !compositionRoot.grouped && (pressed || displayRect.width > 3 * width)
                 hoverEnabled: true
                 cursorShape: (enabled && (containsMouse || pressed) ? Qt.SizeHorCursor : Qt.OpenHandCursor)
@@ -300,32 +309,35 @@ Item {
                 drag.axis: Drag.XAxis
                 drag.smoothed: false
                 onPressed: mouse => {
-                    if (mouse.modifiers & Qt.ControlModifier && (root.activeTool === K.ToolType.SelectTool || root.activeTool === K.ToolType.RippleTool)) {
+                    if (mouse.modifiers & Qt.ControlModifier && (K.Core.activeTool === K.ToolType.SelectTool || K.Core.activeTool === K.ToolType.RippleTool)) {
                         mouse.accepted = false
                         return
                     }
-                    root.autoScrolling = false
-                    root.trimInProgress = true;
                     compositionRoot.originalX = compositionRoot.x
-                    compositionRoot.originalDuration = clipDuration
+                    compositionRoot.originalDuration = compositionRoot.clipDuration
                     anchors.left = undefined
                 }
                 onReleased: {
-                    root.autoScrolling = timeline.autoScroll
                     anchors.left = parent.left
                     compositionRoot.trimmedIn(compositionRoot)
                     trimIn.opacity = 0
-                    updateDrag()
-                    root.trimInProgress = false;
+                    compositionRoot.updateDrag()
+                }
+                onCanceled: {
+                    // The press was taken away (popup, focus change...): there is no release, drop the trim preview
+                    anchors.left = parent.left
+                    trimIn.opacity = 0
+                    compositionRoot.timeline.showToolTip()
+                    compositionRoot.timeline.revertResizePreview()
                 }
                 onPositionChanged: mouse => {
                     if (mouse.buttons === Qt.LeftButton) {
-                        var delta = Math.round(x / timeScale)
-                        if (delta < -modelStart) {
-                            delta = -modelStart
+                        let delta = Math.round(x / compositionRoot.timeScale)
+                        if (delta < -compositionRoot.modelStart) {
+                            delta = -compositionRoot.modelStart
                         }
                         if (delta !== 0) {
-                            var newDuration = compositionRoot.clipDuration - delta
+                            const newDuration = compositionRoot.clipDuration - delta
                             compositionRoot.trimmingIn(compositionRoot, newDuration)
                         }
                     }
@@ -333,7 +345,7 @@ Item {
                 onEntered: {
                     if (!pressed) {
                         trimIn.opacity = 1
-                        timeline.showKeyBinding(i18n("<b>Drag</b> to resize"))
+                        compositionRoot.timeline.showKeyBinding(KI18n.i18n("<b>Drag</b> to resize"))
                     }
                 }
                 onExited: {
@@ -341,10 +353,10 @@ Item {
                         trimIn.opacity = 0
                     }
                     if (!mouseArea.containsMouse) {
-                        timeline.showToolTip()
+                        compositionRoot.timeline.showToolTip()
                     }
                     if (!trimInMouseArea.containsMouse) {
-                        timeline.showKeyBinding()
+                        compositionRoot.timeline.showKeyBinding()
                     }
                 }
                 Rectangle {
@@ -356,7 +368,7 @@ Item {
                     opacity: 0
                     Drag.active: trimInMouseArea.drag.active
                     Drag.proposedAction: Qt.MoveAction
-                    visible: trimInMouseArea.pressed || (root.activeTool === K.ToolType.SelectTool && !mouseArea.drag.active && trimInMouseArea.enabled)
+                    visible: trimInMouseArea.pressed || (K.Core.activeTool === K.ToolType.SelectTool && !mouseArea.drag.active && trimInMouseArea.enabled)
                 }
             }
 
@@ -365,43 +377,46 @@ Item {
                 anchors.right: mouseArea.right
                 anchors.rightMargin: enabled ? -displayRect.border.width : 0
                 height: displayRect.height
-                width: root.baseUnit
+                width: K.UiUtils.baseSizeMedium
                 hoverEnabled: true
                 cursorShape: (enabled && (containsMouse || pressed) ? Qt.SizeHorCursor : Qt.OpenHandCursor)
                 drag.target: trimOutMouseArea
                 drag.axis: Drag.XAxis
                 drag.smoothed: false
-                visible: enabled && root.activeTool === K.ToolType.SelectTool
+                visible: enabled && K.Core.activeTool === K.ToolType.SelectTool
                 enabled: !compositionRoot.grouped && (pressed || displayRect.width > 3 * width)
 
                 onPressed: mouse => {
-                    if (mouse.modifiers & Qt.ControlModifier && (root.activeTool === K.ToolType.SelectTool || root.activeTool === K.ToolType.RippleTool)) {
+                    if (mouse.modifiers & Qt.ControlModifier && (K.Core.activeTool === K.ToolType.SelectTool || K.Core.activeTool === K.ToolType.RippleTool)) {
                         mouse.accepted = false
                         return
                     }
-                    root.autoScrolling = false
-                    root.trimInProgress = true;
-                    compositionRoot.originalDuration = clipDuration
+                    compositionRoot.originalDuration = compositionRoot.clipDuration
                     anchors.right = undefined
                 }
                 onReleased: {
                     trimOut.opacity = 0
-                    root.autoScrolling = timeline.autoScroll
                     anchors.right = parent.right
                     compositionRoot.trimmedOut(compositionRoot)
-                    updateDrag()
-                    root.trimInProgress = false;
+                    compositionRoot.updateDrag()
+                }
+                onCanceled: {
+                    // The press was taken away (popup, focus change...): there is no release, drop the trim preview
+                    trimOut.opacity = 0
+                    anchors.right = parent.right
+                    compositionRoot.timeline.showToolTip()
+                    compositionRoot.timeline.revertResizePreview()
                 }
                 onPositionChanged: mouse => {
                     if (mouse.buttons === Qt.LeftButton) {
-                        var newDuration = Math.round((x + width) / timeScale)
+                        const newDuration = Math.round((x + width) / compositionRoot.timeScale)
                         compositionRoot.trimmingOut(compositionRoot, newDuration)
                     }
                 }
                 onEntered: {
                     if (!pressed) {
                         trimOut.opacity = 1
-                        timeline.showKeyBinding(i18n("<b>Drag</b> to resize"))
+                        compositionRoot.timeline.showKeyBinding(KI18n.i18n("<b>Drag</b> to resize"))
                     }
                 }
                 onExited: {
@@ -409,10 +424,10 @@ Item {
                         trimOut.opacity = 0
                     }
                     if (!mouseArea.containsMouse) {
-                        timeline.showToolTip()
+                        compositionRoot.timeline.showToolTip()
                     }
                     if (!trimOutMouseArea.containsMouse) {
-                        timeline.showKeyBinding()
+                        compositionRoot.timeline.showKeyBinding()
                     }
                 }
                 Rectangle {
@@ -424,7 +439,7 @@ Item {
                     opacity: 0
                     Drag.active: trimOutMouseArea.drag.active
                     Drag.proposedAction: Qt.MoveAction
-                    visible: trimOutMouseArea.pressed || (root.activeTool === K.ToolType.SelectTool && !mouseArea.drag.active && trimOutMouseArea.enabled)
+                    visible: trimOutMouseArea.pressed || (K.Core.activeTool === K.ToolType.SelectTool && !mouseArea.drag.active && trimOutMouseArea.enabled)
                 }
             }
             Item {
@@ -439,13 +454,13 @@ Item {
                 color: 'magenta'
                 width: debugCid.width
                 height: debugCid.height
-                visible: root.debugmode
+                visible: K.KdenliveSettings.uiDebugMode
                 anchors.left: labelRect.right
                 Text {
                     // Composition ID text
                     id: debugCid
                     text: compositionRoot.clipId
-                    font: miniFont
+                    font: K.UiUtils.smallestReadableFont
                     anchors {
                         top: debugCidRect.top
                         left: debugCidRect.left
@@ -462,13 +477,13 @@ Item {
                 anchors.left: parent.left
                 anchors.leftMargin: compositionRoot.scrollStart > 0 ? (labelRect.width > compositionRoot.width ? 0 : compositionRoot.scrollStart) : 0
                 color: compositionRoot.aTrack > -1 ? 'yellow' : 'lightgray'
-                visible: compositionRoot.width > root.baseUnit
+                visible: compositionRoot.width > K.UiUtils.baseSizeMedium
                 width: label.width + 2
                 height: label.height
                 Text {
                     id: label
-                    text: clipName + (compositionRoot.aTrack > -1 ? ' > ' + timeline.getTrackNameFromMltIndex(compositionRoot.aTrack) : '')
-                    font: miniFont
+                    text: compositionRoot.clipName + (compositionRoot.aTrack > -1 ? ' > ' + compositionRoot.timeline.getTrackNameFromMltIndex(compositionRoot.aTrack) : '')
+                    font: K.UiUtils.smallestReadableFont
                     anchors {
                         top: labelRect.top
                         left: labelRect.left
@@ -479,10 +494,10 @@ Item {
                 }
                 states: [
                     State { when: !compositionRoot.hideDecorations
-                        PropertyChanges { target: labelRect; opacity: 1.0 }
+                        PropertyChanges { labelRect.opacity: 1.0 }
                     },
                     State { when: compositionRoot.hideDecorations
-                        PropertyChanges { target: labelRect; opacity: 0.0 }
+                        PropertyChanges { labelRect.opacity: 0.0 }
                     }
                 ]
                 transitions: Transition {
@@ -496,13 +511,20 @@ Item {
             id: effectRow
             clip: true
             anchors.fill: parent
-            //asynchronous: true
-            visible: status == Loader.Ready && compositionRoot.showKeyframes && compositionRoot.keyframeModel && compositionRoot.width > 2 * root.baseUnit
-            source: compositionRoot.hideClipViews || compositionRoot.keyframeModel == undefined ? "" : "KeyframeView.qml"
+            active: compositionRoot.visible
+            asynchronous: true
+            visible: status == Loader.Ready && compositionRoot.showKeyframes && compositionRoot.keyframeModel && compositionRoot.width > 2 * K.UiUtils.baseSizeMedium
+            source: compositionRoot.keyframeModel == undefined ? "" : "KeyframeView.qml"
             Binding {
                     target: effectRow.item
                     property: "kfrModel"
-                    value: compositionRoot.hideClipViews ? undefined : compositionRoot.keyframeModel
+                    value: compositionRoot.keyframeModel
+                    when: effectRow.status == Loader.Ready && effectRow.item
+                }
+                Binding {
+                    target: effectRow.item
+                    property: "kfrModelList"
+                    value: compositionRoot.keyframeModelList
                     when: effectRow.status == Loader.Ready && effectRow.item
                 }
                 Binding {
@@ -541,10 +563,42 @@ Item {
                     value: compositionRoot.clipId
                     when: effectRow.status == Loader.Ready && effectRow.item
                 }
+                Binding {
+                    target: effectRow.item
+                    property: "timelineScrollViewWidth"
+                    value: compositionRoot.timelineScrollViewWidth
+                    when: effectRow.status == Loader.Ready && effectRow.item
+                    restoreMode: Binding.RestoreBindingOrValue
+                }
+                Binding {
+                    target: effectRow.item
+                    property: "timeline"
+                    value: compositionRoot.timeline
+                    when: effectRow.status == Loader.Ready && effectRow.item
+                    restoreMode: Binding.RestoreBindingOrValue
+                }
+                Binding {
+                    target: effectRow.item
+                    property: "timeScale"
+                    value: compositionRoot.timeScale
+                    when: effectRow.status == Loader.Ready && effectRow.item
+                    restoreMode: Binding.RestoreBindingOrValue
+                }
+                Binding {
+                    target: effectRow.item
+                    property: "isPanning"
+                    value: compositionRoot.isPanning
+                    when: effectRow.status == Loader.Ready && effectRow.item
+                    restoreMode: Binding.RestoreBindingOrValue
+                }
             }
             Connections {
                 target: effectRow.item
-                function onSeek(position) { proxy.position = position }
+                function onSeek(position) { compositionRoot.seek(position) }
+            }
+            Connections {
+                target: effectRow.item
+                function onBlockAutoScroll(enabled) { compositionRoot.blockAutoScroll(enabled) }
             }
         }
     }

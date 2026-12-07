@@ -47,7 +47,6 @@ add_subdirectory(capture)
 add_subdirectory(dialogs)
 add_subdirectory(doc)
 add_subdirectory(effects)
-add_subdirectory(expressions)
 add_subdirectory(jobs)
 add_subdirectory(lib)
 add_subdirectory(library)
@@ -74,6 +73,16 @@ list(APPEND kdenlive_SRCS
     core.cpp
     definitions.cpp
     mainwindow.cpp
+    scripting/scriptapi.cpp
+    scripting/scriptapi_project.cpp
+    scripting/scriptapi_timeline.cpp
+    scripting/scriptapi_effects.cpp
+    scripting/scriptapi_keyframes.cpp
+    scripting/scriptapi_titles.cpp
+    scripting/scriptapi_batch.cpp
+    scripting/scriptapi_subtitles.cpp
+    scripting/scriptapi_ui.cpp
+    mainwindow_actions.cpp
     kddocksetup.cpp
     mltconnection.cpp
     statusbarmessagelabel.cpp
@@ -105,6 +114,22 @@ file(GLOB kdenlive_UIS "ui/*.ui")
 ki18n_wrap_ui(kdenlive_UIS ${kdenlive_UIS})
 
 add_library(kdenliveLib STATIC ${kdenlive_SRCS} ${kdenlive_UIS} definitions.h lib/localeHandling.cpp lib/localeHandling.h)
+
+# Precompile some stdlib/Qt headers for faster build time
+target_precompile_headers(kdenliveLib PRIVATE
+    "$<$<COMPILE_LANGUAGE:CXX>:<memory$<ANGLE-R>>"
+    "$<$<COMPILE_LANGUAGE:CXX>:<utility$<ANGLE-R>>"
+    "$<$<COMPILE_LANGUAGE:CXX>:<QObject$<ANGLE-R>>"
+    "$<$<COMPILE_LANGUAGE:CXX>:<QString$<ANGLE-R>>"
+    "$<$<COMPILE_LANGUAGE:CXX>:<QDebug$<ANGLE-R>>"
+    "$<$<COMPILE_LANGUAGE:CXX>:<QMutex$<ANGLE-R>>"
+    "$<$<COMPILE_LANGUAGE:CXX>:<QTimer$<ANGLE-R>>"
+    "$<$<COMPILE_LANGUAGE:CXX>:<QWidget$<ANGLE-R>>"
+)
+if(APPLE)
+    # CMake classifies .mm as CXX unless OBJCXX is enabled.
+    set_source_files_properties(monitor/metalvideowidget.mm PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+endif()
 
 kconfig_target_kcfg_file(kdenliveLib
     FILE kdenlivesettings.kcfg
@@ -178,11 +203,9 @@ ecm_target_qml_sources(kdenliveLib
     timeline2/view/qml/ClipThumbs.qml
     timeline2/view/qml/ClipAudioThumbs.qml
     timeline2/view/qml/KeyframeView.qml
+    timeline2/view/qml/KeyframeDelegate.qml
     timeline2/view/qml/Composition.qml
     timeline2/view/qml/PulsingAnimation.qml
-    timeline2/view/qml/CornerSelectionShadow.qml
-    assets/view/qml/AssetView.qml
-    timeline2/view/qml/AssetMenu.qml
     timeline2/view/qml/GuidesMenu.qml
     dialogs/Splash.qml
     dialogs/Simplesplash.qml
@@ -208,12 +231,26 @@ set(ICON_FILES
 ecm_add_app_icon(kdenlive ICONS ${ICON_FILES})
 
 ## Kdenlive Executable
-add_executable(kdenlive main.cpp ${kdenlive_extra_SRCS} ${kdenlive})
+qt_add_executable(kdenlive MACOSX_BUNDLE main.cpp ${kdenlive_extra_SRCS} ${kdenlive})
 target_include_directories(kdenlive
     PRIVATE ${CMAKE_BINARY_DIR}
     )
 
-target_link_libraries(kdenlive kdenliveLib kdenliveLibplugin)
+if (APPLE)
+# Apple app package
+set_target_properties(kdenlive PROPERTIES MACOSX_BUNDLE_INFO_PLIST ${CMAKE_CURRENT_SOURCE_DIR}/../data/Info.plist)
+set_target_properties(kdenlive PROPERTIES
+    MACOSX_BUNDLE_DISPLAY_NAME "Kdenlive"
+    MACOSX_BUNDLE_BUNDLE_NAME "Kdenlive"
+    MACOSX_BUNDLE_LONG_VERSION_STRING "Kdenlive ${KDENLIVE_VERSION}"
+    MACOSX_BUNDLE_SHORT_VERSION_STRING "${RELEASE_SERVICE_VERSION_MAJOR}.${RELEASE_SERVICE_VERSION_MINOR}"
+    MACOSX_BUNDLE_BUNDLE_VERSION "${KDENLIVE_VERSION}"
+    MACOSX_BUNDLE_GUI_IDENTIFIER "org.kde.Kdenlive"
+    MACOSX_BUNDLE_COPYRIGHT "2000-2022 The Kdenlive Authors")
+#set_target_properties(kdenlive PROPERTIES MACOSX_BUNDLE ON)
+endif()
+
+target_link_libraries(kdenlive PUBLIC kdenliveLib kdenliveLibplugin)
 install(TARGETS kdenlive DESTINATION ${KDE_INSTALL_BINDIR})
 
 ## Kdenlive Lib
@@ -222,7 +259,11 @@ target_include_directories(kdenliveLib PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/lib/external
     ${CMAKE_CURRENT_SOURCE_DIR}/lib
+    ${CMAKE_CURRENT_SOURCE_DIR}/monitor
     ${CMAKE_CURRENT_SOURCE_DIR}/utils
+    ${CMAKE_CURRENT_SOURCE_DIR}/capture
+    ${CMAKE_CURRENT_SOURCE_DIR}/bin/model
+    ${CMAKE_CURRENT_SOURCE_DIR}/timeline2/view
     ${CMAKE_CURRENT_SOURCE_DIR}/timeline2/view/qml
     )
 
@@ -265,6 +306,7 @@ if(KF6_VERSION VERSION_GREATER_EQUAL "6.8.0")
 endif()
 
 target_link_libraries(kdenliveLib PUBLIC
+    Qt${QT_MAJOR_VERSION}::Core
     Qt${QT_MAJOR_VERSION}::Svg
     Qt${QT_MAJOR_VERSION}::Quick
     Qt${QT_MAJOR_VERSION}::QuickControls2
@@ -280,7 +322,6 @@ target_link_libraries(kdenliveLib PUBLIC
 target_link_libraries(kdenliveLib PUBLIC KDAB::kddockwidgets)
 
 target_link_libraries(kdenliveLib PUBLIC FFmpeg::FFmpeg)
-target_link_libraries(kdenliveLib PUBLIC quickjs_lib)
 
 if(WIN32)
     target_link_libraries(kdenliveLib PUBLIC d3d11 d3dcompiler)
@@ -292,7 +333,7 @@ endif()
 if(BUILD_COVERAGE)
   target_link_libraries(kdenliveLib PUBLIC gcov)
 endif()
-set_property(TARGET kdenliveLib PROPERTY CXX_STANDARD 14)
+
 add_definitions(${qt${QT_MAJOR_VERSION}gui_definitions} -DQT_STRICT_ITERATORS -DQT_NO_CAST_FROM_BYTEARRAY)
 
 # Optional deps
@@ -308,10 +349,10 @@ endif()
 if(DRMINGW_FOUND)
     target_compile_definitions(kdenlive PRIVATE -DUSE_DRMINGW)
     target_include_directories(kdenlive SYSTEM PRIVATE ${DRMINGW_INCLUDE_DIR})
-    target_link_libraries(kdenlive ${DRMINGW_LIBRARY})
+    target_link_libraries(kdenlive PUBLIC ${DRMINGW_LIBRARY})
 elseif(KF${KF_MAJOR}Crash_FOUND)
     target_compile_definitions(kdenlive PRIVATE -DKF5_USE_CRASH)
-    target_link_libraries(kdenlive KF${KF_MAJOR}::Crash)
+    target_link_libraries(kdenlive PUBLIC KF${KF_MAJOR}::Crash)
 endif()
 
 if(Q_WS_X11)
@@ -329,11 +370,6 @@ if(HAVE_LINUX_INPUT_H)
     target_compile_definitions(kdenliveLib PRIVATE -DUSE_JOGSHUTTLE)
     target_link_libraries(kdenliveLib PUBLIC media_ctrl)
 endif()
-
-if(APPLE)
-    set_target_properties(kdenlive PROPERTIES MACOSX_BUNDLE ON)
-endif()
-
 
 if(NOT USE_DBUS)
     target_compile_definitions(kdenliveLib PRIVATE -DNODBUS)
@@ -355,8 +391,7 @@ if (BUILD_QCH)
     )
 endif()
 
-# TODO: enable once a few more warning are fixed
-# add_dependencies(kdenlive all_qmllint)
+add_dependencies(kdenlive all_qmllint)
 
 ecm_finalize_qml_module(kdenliveLib
     DESTINATION ${KDE_INSTALL_QMLDIR})

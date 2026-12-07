@@ -3,14 +3,19 @@ SPDX-FileCopyrightText: 2014 Till Theato <root@ttill.de>
 SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 */
 
-#include "core.h"
+// KLocalizedQmlContext include has to be before mlt includes,
+// because it breaks due to some macros in MLT
+#include <KLocalizedQmlContext>
+
 #include "assets/keyframes/model/keyframemodel.hpp"
 #include "audiomixer/mixermanager.hpp"
 #include "bin/bin.h"
 #include "bin/mediabrowser.h"
+#include "bin/model/subtitlemodel.hpp"
 #include "bin/projectitemmodel.h"
 #include "capture/mediacapture.h"
 #include "config-kdenlive.h"
+#include "core.h"
 #include "dialogs/proxytest.h"
 #include "dialogs/splash.hpp"
 #include "dialogs/subtitleedit.h"
@@ -18,9 +23,11 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "dialogs/timeremap.h"
 #include "doc/docundostack.hpp"
 #include "doc/kdenlivedoc.h"
+#include "effects/effectsrepository.hpp"
 #include "kdenlive_debug.h"
 #include "kdenlivesettings.h"
 #include "library/librarywidget.h"
+#include "localeHandling.h"
 #include "mainwindow.h"
 #include "mltconnection.h"
 #include "mltcontroller/clipcontroller.h"
@@ -29,11 +36,15 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "profiles/profilerepository.hpp"
 #include "project/dialogs/guideslist.h"
 #include "project/projectmanager.h"
+#include "qmltypes/thumbnailprovider.h"
+#include "renderpresets/renderpresetrepository.hpp"
 #include "timeline2/model/timelineitemmodel.hpp"
 #include "timeline2/view/timelinecontroller.h"
 #include "timeline2/view/timelinewidget.h"
+#include "transitions/transitionsrepository.hpp"
 #include <mlt++/MltRepository.h>
 
+#include <KAboutData>
 #include <KIO/OpenFileManagerWindowJob>
 #include <KMessageBox>
 #include <kddockwidgets/Config.h>
@@ -45,11 +56,6 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <QImageReader>
 #include <QInputDialog>
 #include <QQuickStyle>
-
-#include <locale>
-#ifdef Q_OS_MAC
-#include <xlocale.h>
-#endif
 
 static bool m_inhibitHideBarTimer{false};
 
@@ -65,6 +71,7 @@ Core::Core(LinuxPackageType packageType, bool debugMode)
     m_hideTimer.setInterval(5000);
     m_hideTimer.setSingleShot(true);
     connect(&m_hideTimer, &QTimer::timeout, this, [&]() { Q_EMIT hideBars(!KdenliveSettings::showtitlebars()); });
+    connect(m_capture.get(), &MediaCapture::displayMessage, this, &Core::gotAudioDeviceMessage);
 }
 
 void Core::startHideBarsTimer()
@@ -92,6 +99,8 @@ void Core::updateHideBarsTimer(bool inhibit)
 void Core::prepareShutdown()
 {
     m_guiConstructed = false;
+    // Wait for pending timeline thumbnails, they would otherwise keep using MLT after it is closed
+    ThumbnailProvider::shutdown();
     // m_mainWindow->getCurrentTimeline()->controller()->prepareClose();
     projectItemModel()->blockSignals(true);
     QThreadPool::globalInstance()->clear();
@@ -179,9 +188,12 @@ bool Core::build(LinuxPackageType packageType, bool testMode, bool debugMode, bo
             }
         } else {
             // Create lock file
-            lockFile.open(QFile::WriteOnly);
-            lockFile.write(QByteArray());
-            lockFile.close();
+            if (!lockFile.open(QFile::WriteOnly)) {
+                qCWarning(KDENLIVE_LOG) << "Failed to create lock file:" << lockFile.fileName() << lockFile.errorString();
+            } else {
+                lockFile.write(QByteArray());
+                lockFile.close();
+            }
         }
         if (currentVersion.length() == 3 && (firstRun || KdenliveSettings::lastSeenVersionMajor() == 0)) {
             // Store current Kdenlive version
@@ -190,6 +202,9 @@ bool Core::build(LinuxPackageType packageType, bool testMode, bool debugMode, bo
             KdenliveSettings::setLastSeenVersionMicro(currentVersion.at(2).toInt());
         }
         m_self->buildSplash(firstRun, showWelcome && KdenliveSettings::showWelcome() && !KdenliveSettings::openlastproject(), showRecovery, wasUpgraded);
+    }
+    if (m_self->closing) {
+        return true;
     }
 
     m_self->m_projectItemModel = ProjectItemModel::construct();
@@ -259,6 +274,7 @@ void Core::buildSplash(bool firstRun, bool showWelcome, bool showCrashRecovery, 
         connect(m_splash, &Splash::openFile, this, [this](QString url) {
             // Ensure this can only be called once
             disconnect(m_splash, &Splash::openFile, this, nullptr);
+            Q_EMIT loadingMessageNewStage(i18n("Loading project…"));
             if (m_splash->hasEventLoop() || !m_guiConstructed) {
                 connect(this, &Core::mainWindowReady, this,
                         [&, url]() { QMetaObject::invokeMethod(m_projectManager, "openFile", Qt::QueuedConnection, Q_ARG(QUrl, QUrl::fromLocalFile(url))); });
@@ -274,6 +290,7 @@ void Core::buildSplash(bool firstRun, bool showWelcome, bool showCrashRecovery, 
             }
         });
         connect(m_splash, &Splash::closeApp, this, [this]() {
+            closing = true;
             if (m_splash->hasEventLoop() || !m_guiConstructed) {
                 QMetaObject::invokeMethod(this, "cleanRestart", Qt::QueuedConnection, Q_ARG(bool, false));
             } else {
@@ -282,47 +299,6 @@ void Core::buildSplash(bool firstRun, bool showWelcome, bool showCrashRecovery, 
                 m_splash->deleteLater();
                 delete m_mainWindow;
                 qApp->quit();
-            }
-        });
-        // Switch palette is disabled in crash recovery
-        connect(m_splash, &Splash::switchPalette, this, &Core::switchDarkPalette);
-
-        // History
-        connect(m_splash, &Splash::clearHistory, this, [&]() {
-            if (m_splash->hasEventLoop() || !m_guiConstructed) {
-                connect(this, &Core::mainWindowReady, this, [&]() {
-                    m_projectManager->recentFilesAction()->clear();
-                    m_projectManager->recentFilesAction()->saveEntries(KConfigGroup(KSharedConfig::openConfig(), "Recent Files"));
-                });
-            } else {
-                m_projectManager->recentFilesAction()->clear();
-                m_projectManager->recentFilesAction()->saveEntries(KConfigGroup(KSharedConfig::openConfig(), "Recent Files"));
-            }
-        });
-        connect(m_splash, &Splash::forgetFile, this, [&](const QString path) {
-            if (m_splash->hasEventLoop() || !m_guiConstructed) {
-                connect(this, &Core::mainWindowReady, this, [&, path]() {
-                    m_projectManager->recentFilesAction()->removeUrl(QUrl::fromLocalFile(path));
-                    m_projectManager->recentFilesAction()->saveEntries(KConfigGroup(KSharedConfig::openConfig(), "Recent Files"));
-                });
-            } else {
-                m_projectManager->recentFilesAction()->removeUrl(QUrl::fromLocalFile(path));
-                m_projectManager->recentFilesAction()->saveEntries(KConfigGroup(KSharedConfig::openConfig(), "Recent Files"));
-            }
-        });
-        connect(m_splash, &Splash::clearProfiles, this, [&]() {
-            KdenliveSettings::setRecentProfiles({});
-            KdenliveSettings::setRecentProfileNames({});
-        });
-        connect(m_splash, &Splash::forgetProfile, this, [&](const QString path) {
-            QStringList profileIds = KdenliveSettings::recentProfiles();
-            QStringList profileNames = KdenliveSettings::recentProfileNames();
-            int ix = profileIds.indexOf(path);
-            if (ix > -1) {
-                profileIds.removeAt(ix);
-                profileNames.removeAt(ix);
-                KdenliveSettings::setRecentProfiles(profileIds);
-                KdenliveSettings::setRecentProfileNames(profileNames);
             }
         });
 
@@ -341,6 +317,7 @@ void Core::buildSplash(bool firstRun, bool showWelcome, bool showCrashRecovery, 
                     m_projectManager->newFile(true);
                 }
             } else {
+                Q_EMIT loadingMessageNewStage(i18n("Loading project…"));
                 if (m_splash->hasEventLoop() || !m_guiConstructed) {
                     connect(this, &Core::mainWindowReady, this, [&, url]() {
                         m_mainWindow->show();
@@ -373,20 +350,20 @@ void Core::buildSplash(bool firstRun, bool showWelcome, bool showCrashRecovery, 
     } else {
         // Simple splash
         connect(this, &Core::closeSplash, m_splash, &Splash::fadeOutAndDelete, Qt::QueuedConnection);
-        connect(this, &Core::loadingMessageNewStage, m_splash, &Splash::showProgressMessage, Qt::DirectConnection);
+
         /*QObject::connect(pCore.get(), &Core::loadingMessageNewStage, &splash, &Splash::showProgressMessage, Qt::DirectConnection);
         QObject::connect(pCore.get(), &Core::loadingMessageIncrease, &splash, &Splash::increaseProgressMessage, Qt::DirectConnection);
         QObject::connect(pCore.get(), &Core::loadingMessageHide, &splash, &Splash::clearMessage, Qt::DirectConnection);*/
     }
+    connect(this, &Core::loadingMessageNewStage, m_splash, &Splash::showProgressMessage, Qt::DirectConnection);
     if (m_splash->hasEventLoop()) {
         // Last startup crashed, so stop here until we have a change to reset the config file
         connect(m_splash, &Splash::releaseLock, this, [&]() {
-            qDebug() << "::::::: EVENT LOOP RELEASED!!!\n\nSSSSSSSSSSSSSSSSSSSSSSSSSSSSS";
-            m_loop.exit();
+            m_loop.quit();
             disconnect(m_splash, &Splash::releaseLock, this, nullptr);
         });
         m_loop.exec();
-        if (m_abortInitAndRestart) {
+        if (m_abortInitAndRestart || closing) {
             // We want to restart, no need to continue
             return;
         }
@@ -397,8 +374,9 @@ void Core::buildSplash(bool firstRun, bool showWelcome, bool showCrashRecovery, 
 void Core::initHeadless(const QUrl &url)
 {
     MltConnection::construct(QString());
+    LocaleHandling::resetAllLocale();
     m_projectManager = new ProjectManager(this);
-    QMetaObject::invokeMethod(pCore->projectManager(), "slotLoadHeadless", Qt::QueuedConnection, Q_ARG(QUrl, url));
+    QMetaObject::invokeMethod(pCore->projectManager(), "slotLoadHeadless", Qt::DirectConnection, Q_ARG(QUrl, url));
     connect(this, &Core::displayBinMessage, this,
             [](QString text, int, QList<QAction *>, bool, BinMessage::BinCategory) { qInfo() << QStringLiteral("Bin message: ") << text; });
     connect(this, &Core::displayBinLogMessage, this, [](QString text, int, QString) { qInfo() << QStringLiteral("Bin message: ") << text; });
@@ -406,6 +384,9 @@ void Core::initHeadless(const QUrl &url)
 
 void Core::initGUI(const QString &MltPath, const QUrl &Url, const QStringList &clipsToLoad)
 {
+    if (closing) {
+        return;
+    }
     KDDockWidgets::Config::self().setDragAboutToStartFunc([](KDDockWidgets::Core::Draggable *) -> bool {
         if (!KdenliveSettings::showtitlebars()) {
             pCore->updateHideBarsTimer(true);
@@ -524,12 +505,16 @@ void Core::initGUI(const QString &MltPath, const QUrl &Url, const QStringList &c
 
 void Core::cleanRestart(bool cleanAndRestart)
 {
-    qDebug() << "::: STARTING CLEAN RESTART...";
+    qDebug() << "::: STARTING CLEAN RESTART: " << cleanAndRestart;
     delete m_splash;
-    m_loop.exit();
+    m_loop.quit();
     QFile lockFile(QDir::temp().absoluteFilePath(QStringLiteral("kdenlivelock")));
     lockFile.remove();
-    QTimer::singleShot(1000, this, [&, cleanAndRestart]() {
+    int timeout = 0;
+    if (cleanAndRestart) {
+        timeout = 1000;
+    }
+    QTimer::singleShot(timeout, this, [&, cleanAndRestart]() {
         QApplication::closeAllWindows();
         qApp->exit(cleanAndRestart ? EXIT_CLEAN_RESTART : 1);
     });
@@ -610,9 +595,8 @@ void Core::buildDocks()
     // Mixer
     m_mixerWidget = new MixerManager(m_mainWindow);
     connect(m_capture.get(), &MediaCapture::recordStateChanged, m_mixerWidget, &MixerManager::recordStateChanged);
+    connect(m_capture.get(), &MediaCapture::monitorFailed, m_mixerWidget, &MixerManager::monitorFailed);
     connect(m_mixerWidget, &MixerManager::updateRecVolume, m_capture.get(), &MediaCapture::setAudioVolume);
-    connect(m_monitorManager, &MonitorManager::cleanMixer, m_mixerWidget, &MixerManager::clearMixers);
-    m_mixerWidget->checkAudioLevelVersion();
     connect(m_mixerWidget, &MixerManager::showEffectStack, m_projectManager, &ProjectManager::showTrackEffectStack);
 
     // Media Browser
@@ -647,6 +631,65 @@ void Core::buildDocks()
     m_guidesList = new GuidesList(m_mainWindow);
 }
 
+bool Core::writeJSONSetupReport(const QString &outputFilename)
+{
+    QString packageName;
+    switch (packageType()) {
+    case LinuxPackageType::AppImage:
+        packageName = QStringLiteral("appimage");
+        break;
+    case LinuxPackageType::Flatpak:
+        packageName = QStringLiteral("flatpak");
+        break;
+    case LinuxPackageType::Snap:
+        packageName = QStringLiteral("snap");
+        break;
+    default:
+        break;
+    }
+
+    QJsonObject report, property;
+    QJsonArray properties;
+    report["version"] = 1;
+    const auto components = KAboutData::applicationData().components();
+    for (auto &component : components) {
+        property["name"] = component.name();
+        property["version"] = component.version();
+        properties.append(property);
+        qDebug() << component.name() << " = " << component.version();
+    }
+    qDebug() << "Packaging = " << packageName;
+    report["components"] = properties;
+    report["packageType"] = packageName;
+    QStringList effectIds;
+    for (const auto &effect : EffectsRepository::get()->getNames()) {
+        effectIds.append(effect.first);
+    }
+    effectIds.sort();
+    report["enabledEffects"] = QJsonArray::fromStringList(effectIds);
+    QStringList transitionIds;
+    for (const auto &transition : TransitionsRepository::get()->getNames()) {
+        transitionIds.append(transition.first);
+    }
+    transitionIds.sort();
+    report["enabledTransitions"] = QJsonArray::fromStringList(transitionIds);
+    report["supportedFormats"] = QJsonArray::fromStringList(RenderPresetRepository::supportedFormats());
+    report["videoCodecs"] = QJsonArray::fromStringList(RenderPresetRepository::vcodecs());
+    report["audioCodecs"] = QJsonArray::fromStringList(RenderPresetRepository::acodecs().toList());
+
+    QFile file(outputFilename);
+    if (file.exists()) {
+        qWarning() << "Cannot overwrite existing file " << outputFilename;
+        return false;
+    }
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        qWarning() << "Cannot write into file " << outputFilename;
+        return false;
+    }
+    file.write(QJsonDocument(report).toJson());
+    return true;
+}
+
 void Core::buildLumaThumbs(const QStringList &values)
 {
     for (auto &entry : values) {
@@ -660,9 +703,37 @@ void Core::buildLumaThumbs(const QStringList &values)
     }
 }
 
-QString Core::openExternalApp(QString appPath, QStringList args)
+QString Core::openExternalApp(QString appPath, QStringList args, ClipType::ProducerType clipType)
 {
     QProcess process;
+    if (pCore->packageType() == LinuxPackageType::Flatpak) {
+        const QString appName = QStringLiteral("flatpak-spawn");
+        if (QStandardPaths::findExecutable(appName).isEmpty()) {
+            return i18n("Cannot open file %1", appName);
+        }
+        process.setProgram(appName);
+        switch (clipType) {
+        case ClipType::Animation:
+            args.prepend(QStringLiteral("org.kde.glaxnimate"));
+            break;
+        case ClipType::Image:
+            args.prepend(QStringLiteral("org.gimp.GIMP"));
+            break;
+        case ClipType::Audio:
+            args.prepend(QStringLiteral("org.audacityteam.Audacity"));
+            break;
+        default:
+            qDebug() << "::: Unhandled clip type";
+            return QString();
+        }
+        args.prepend(QStringLiteral("--host"));
+        process.setArguments(args);
+        qCInfo(KDENLIVE_LOG) << "Starting external Flatpak" << args;
+        if (!process.startDetached()) {
+            return process.errorString();
+        }
+        return QString();
+    }
     if (QFileInfo(appPath).isRelative()) {
         QString updatedPath = QStandardPaths::findExecutable(appPath);
         if (updatedPath.isEmpty()) {
@@ -771,6 +842,25 @@ std::unique_ptr<Core> &Core::self()
     return m_self;
 }
 
+Core *Core::create(QQmlEngine *, QJSEngine *)
+{
+    // Keep the ownership of the singleton in C++
+    // otherwise it will cause crashes when closing the app
+    QQmlEngine::setObjectOwnership(self().get(), QQmlEngine::CppOwnership);
+    return self().get();
+}
+
+QQmlEngine *Core::sharedQmlEngine()
+{
+    static QQmlEngine *s_engine = nullptr;
+    if (!s_engine) {
+        s_engine = new QQmlEngine;
+        KLocalization::setupLocalizedContext(s_engine);
+        s_engine->addImageProvider(QStringLiteral("thumbnail"), new ThumbnailProvider);
+    }
+    return s_engine;
+}
+
 MainWindow *Core::window()
 {
     return m_mainWindow;
@@ -794,7 +884,7 @@ Monitor *Core::getMonitor(int id)
     return m_monitorManager->projectMonitor();
 }
 
-void Core::seekMonitor(int id, int position)
+void Core::seekMonitor(Kdenlive::MonitorId id, int position)
 {
     if (!m_guiConstructed) {
         return;
@@ -895,7 +985,7 @@ void Core::initLocale()
 
 ToolType::ProjectTool Core::activeTool()
 {
-    return m_mainWindow->getCurrentTimeline()->activeTool();
+    return m_mainWindow->activeTool();
 }
 
 const QUuid Core::currentTimelineId() const
@@ -913,6 +1003,7 @@ std::unique_ptr<Mlt::Repository> &Core::getMltRepository()
 
 std::unique_ptr<ProfileModel> &Core::getCurrentProfile() const
 {
+    // Q_ASSERT(!m_currentProfile.isEmpty());
     return ProfileRepository::get()->getProfile(m_currentProfile);
 }
 
@@ -1143,10 +1234,6 @@ int Core::getItemPosition(const ObjectId &id)
 
 int Core::getItemIn(const ObjectId &id)
 {
-    if (!m_guiConstructed) {
-        qWarning() << "GUI not build";
-        return 0;
-    }
     switch (id.type) {
     case KdenliveObjectType::TimelineClip: {
         auto timeline = currentDoc()->getTimeline(id.uuid);
@@ -1185,7 +1272,7 @@ std::pair<PlaylistState::ClipState, ClipType::ProducerType> Core::getItemState(c
         if (!m_guiConstructed) {
             return {PlaylistState::Disabled, ClipType::Unknown};
         }
-        return m_mainWindow->getBin()->getClipState(id.itemId);
+        return projectItemModel()->getClipState(id.itemId);
     case KdenliveObjectType::TimelineTrack:
         return {currentDoc()->getTimeline(id.uuid)->isAudioTrack(id.itemId) ? PlaylistState::AudioOnly : PlaylistState::VideoOnly, ClipType::Unknown};
     case KdenliveObjectType::Master:
@@ -1304,6 +1391,11 @@ void Core::refreshProjectItem(const ObjectId &id)
             m_mainWindow->getTimeline(id.uuid)->controller()->refreshItem(id.itemId);
         }
         break;
+    case KdenliveObjectType::TimelineSubtitle:
+        if (currentDoc()->getTimeline(id.uuid)->isSubTitle(id.itemId)) {
+            m_mainWindow->getTimeline(id.uuid)->controller()->refreshItem(id.itemId);
+        }
+        break;
     case KdenliveObjectType::TimelineTrack:
         if (m_mainWindow->getTimeline(id.uuid)->model()->isTrack(id.itemId)) {
             refreshProjectMonitorOnce();
@@ -1341,7 +1433,7 @@ void Core::refreshProjectItem(const ObjectId &id)
 
 bool Core::hasTimelinePreview() const
 {
-    if (!m_guiConstructed) {
+    if (!m_guiConstructed || m_mainWindow->getCurrentTimeline() == nullptr) {
         return false;
     }
     return m_mainWindow->getCurrentTimeline()->controller()->renderedChunks().size() > 0;
@@ -1509,6 +1601,40 @@ void Core::invalidateRange(QPair<int, int> range)
     Q_EMIT m_mainWindow->getCurrentTimeline()->model()->invalidateZone(range.first, range.second);
 }
 
+void Core::invalidateAudioRange(const QUuid &uuid, int /*in*/, int /*out*/)
+{
+    if (!m_guiConstructed || !m_mainWindow->getCurrentTimeline() || m_mainWindow->getCurrentTimeline()->loading) return;
+    // TODO: invalidate only the item range and regenerate partial audio
+    const QString binId = m_projectItemModel->getSequenceId(uuid);
+    m_mainWindow->getBin()->invalidateClipAudio(binId);
+}
+
+void Core::invalidateAudio(ObjectId itemId)
+{
+    if (!m_guiConstructed || !m_mainWindow->getCurrentTimeline() || m_mainWindow->getCurrentTimeline()->loading) return;
+    switch (itemId.type) {
+    case KdenliveObjectType::TimelineClip:
+    case KdenliveObjectType::TimelineComposition: {
+        // TODO: invalidate only the item range and regenerate partial audio
+        const QString binId = m_projectItemModel->getSequenceId(itemId.uuid);
+        m_mainWindow->getBin()->invalidateClipAudio(binId);
+        break;
+    }
+    case KdenliveObjectType::TimelineTrack:
+    case KdenliveObjectType::Master: {
+        const QString binId = m_projectItemModel->getSequenceId(itemId.uuid);
+        m_mainWindow->getBin()->invalidateClipAudio(binId);
+        break;
+    }
+    case KdenliveObjectType::BinClip:
+        m_mainWindow->getBin()->invalidateClipAudio(QString::number(itemId.itemId));
+        break;
+    default:
+        // compositions should not apply to audio
+        break;
+    }
+}
+
 void Core::invalidateItem(ObjectId itemId)
 {
     if (!m_guiConstructed || !m_mainWindow->getCurrentTimeline() || m_mainWindow->getCurrentTimeline()->loading) return;
@@ -1516,8 +1642,14 @@ void Core::invalidateItem(ObjectId itemId)
     switch (itemId.type) {
     case KdenliveObjectType::TimelineClip:
     case KdenliveObjectType::TimelineComposition:
+    case KdenliveObjectType::TimelineSubtitle:
         if (tl) {
             tl->controller()->invalidateItem(itemId.itemId);
+        }
+        break;
+    case KdenliveObjectType::TimelineMix:
+        if (tl) {
+            tl->controller()->invalidateMix(itemId);
         }
         break;
     case KdenliveObjectType::TimelineTrack:
@@ -1534,7 +1666,7 @@ void Core::invalidateItem(ObjectId itemId)
         }
         break;
     default:
-        // compositions should not have effects
+        qWarning() << "::::: INVALIDATING ITEM NOT HANDLED: " << int(itemId.type);
         break;
     }
 }
@@ -1701,9 +1833,9 @@ void Core::monitorAudio(int tid, bool monitor)
     }
 }
 
-void Core::startRecording(bool showCountdown)
+void Core::startRecording(bool allowCountDown)
 {
-    int trackId = m_capture->startCapture(showCountdown);
+    int trackId = m_capture->startCapture(allowCountDown);
     if (trackId == -1) {
         return;
     }
@@ -1719,6 +1851,15 @@ QStringList Core::getAudioCaptureDevices()
 int Core::getMediaCaptureState()
 {
     return m_capture->getState();
+}
+
+void Core::gotAudioDeviceMessage(const QString &message, KMessageWidget::MessageType mType)
+{
+    if (m_mixerWidget && m_mixerWidget->isVisible() && mType == KMessageWidget::Warning) {
+        m_mixerWidget->displayMessage(message, mType);
+    } else {
+        displayMessage(message, mType == KMessageWidget::Warning ? ErrorMessage : InformationMessage);
+    }
 }
 
 bool Core::isMediaMonitoring() const
@@ -1741,6 +1882,11 @@ void Core::switchCapture()
     Q_EMIT recordAudio(-1, !isMediaCapturing());
 }
 
+MediaCapture *Core::audioCapture()
+{
+    return m_capture.get();
+}
+
 std::shared_ptr<MediaCapture> Core::getAudioDevice()
 {
     return m_capture;
@@ -1749,20 +1895,20 @@ std::shared_ptr<MediaCapture> Core::getAudioDevice()
 void Core::resetAudioMonitoring()
 {
     if (isMediaMonitoring()) {
-        m_capture->switchMonitorState(false);
-        m_capture->switchMonitorState(true);
+        m_capture->changeMonitorState(-1, false);
+        m_capture->changeMonitorState(-1, true);
     }
 }
 
 void Core::setAudioMonitoring(bool enable)
 {
-    m_capture->switchMonitorState(enable);
+    m_capture->changeMonitorState(-1, enable);
 }
 
 QString Core::getProjectCaptureFolderName()
 {
     if (currentDoc()) {
-        return currentDoc()->projectCaptureFolder() + QDir::separator();
+        return currentDoc()->projectCaptureFolder() + QLatin1Char('/');
     }
     return QString();
 }
@@ -1966,7 +2112,6 @@ void Core::cleanup()
         guidesList()->clear();
         disconnect(m_mainWindow->getCurrentTimeline()->controller(), &TimelineController::durationChanged, m_projectManager,
                    &ProjectManager::adjustProjectDuration);
-        m_mainWindow->getCurrentTimeline()->controller()->clipActions.clear();
     }
 }
 
@@ -2179,7 +2324,7 @@ std::pair<bool, bool> Core::assetHasAV(ObjectId id)
         return {false, true};
     }
     case KdenliveObjectType::BinClip: {
-        PlaylistState::ClipState state = bin()->getClipState(id.itemId).first;
+        PlaylistState::ClipState state = projectItemModel()->getClipState(id.itemId).first;
         if (state == PlaylistState::Disabled) {
             return {true, true};
         } else if (state == PlaylistState::AudioOnly) {
@@ -2221,6 +2366,14 @@ void Core::showEffectStackFromId(ObjectId owner)
 
 void Core::openDocumentationLink(const QUrl &link)
 {
+    if (link.isEmpty()) {
+        // Silently abort
+        return;
+    }
+    if (link.isLocalFile()) {
+        highlightFileInExplorer({link});
+        return;
+    }
     if (KMessageBox::questionTwoActions(
             QApplication::activeWindow(),
             i18n("This will open a browser to display Kdenlive's online documentation at the following url:\n %1", link.toDisplayString()), {},
@@ -2261,6 +2414,11 @@ std::pair<QString, int> Core::getSelectedClipAndOffset()
 
 int Core::currentTimelineOffset()
 {
+    // The render dialog asks for it from timers (ProjectItemModel::slotUpdateInvalidCount ->
+    // RenderWidget::updateRenderInfoMessage), which can fire between closing one project and opening the next
+    if (!currentDoc() || currentDoc()->closing) {
+        return 0;
+    }
     return currentDoc()->getSequenceProperty(currentDoc()->activeUuid, QStringLiteral("kdenlive:sequenceproperties.timecodeOffset")).toInt();
 }
 
@@ -2276,4 +2434,68 @@ void Core::closeApp()
     }
     QApplication::closeAllWindows();
     QApplication::exit(EXIT_SUCCESS);
+}
+
+const QStringList Core::getLumasForProfile()
+{
+    if (getCurrentFrameSize().width() < 1000 && getCurrentFrameSize().height() < 1000) {
+        if (MainWindow::m_lumaFiles.contains(QLatin1String("NTSC")) && getCurrentFrameSize() == QSize(720, 480)) {
+            return MainWindow::m_lumaFiles.value(QStringLiteral("NTSC"));
+        }
+        return MainWindow::m_lumaFiles.value(QStringLiteral("PAL"));
+    }
+    // At some point, we should create square and vertical lumas...
+    if (MainWindow::m_lumaFiles.contains(QLatin1String("square")) && getCurrentFrameSize().height() == getCurrentFrameSize().width()) {
+        return MainWindow::m_lumaFiles.value(QStringLiteral("square"));
+    }
+    if (MainWindow::m_lumaFiles.contains(QLatin1String("9_16")) && getCurrentDar() < 1.) {
+        return MainWindow::m_lumaFiles.value(QStringLiteral("9_16"));
+    }
+    return MainWindow::m_lumaFiles.value(QStringLiteral("16_9"));
+}
+
+std::list<int> Core::getAudioTrackIds()
+{
+    if (m_mainWindow && m_mainWindow->getCurrentTimeline()) {
+        return m_mainWindow->getCurrentTimeline()->model()->getAudioTrackIndexes();
+    }
+    return {};
+}
+
+void Core::openUrl(const QString &file)
+{
+    if (m_splash && m_splash->welcomeDisplayed()) {
+        m_splash->hideSplash();
+        QMetaObject::invokeMethod(&m_loop, "quit");
+        if (!m_guiConstructed) {
+            connect(this, &Core::mainWindowReady, this, [this, file]() {
+                // Ensure the slot is called once project manager is build.
+                const QUrl url = QUrl::fromLocalFile(file);
+                QMetaObject::invokeMethod(m_projectManager, "openFile", Q_ARG(QUrl, url));
+            });
+            return;
+        }
+    }
+    if (m_projectManager) {
+        const QUrl url = QUrl::fromLocalFile(file);
+        QMetaObject::invokeMethod(m_projectManager, "openFile", Q_ARG(QUrl, url));
+    } else {
+        QTimer::singleShot(500, this, [this, file]() -> void { openUrl(file); });
+    }
+}
+
+bool Core::isParentBinClip(const ObjectId clipId, const ObjectId binId) const
+{
+    if (!m_guiConstructed || !m_mainWindow) {
+        return false;
+    }
+    if (clipId.type != KdenliveObjectType::TimelineClip || binId.type != KdenliveObjectType::BinClip) {
+        return false;
+    }
+    return m_projectManager->getTimeline()->getClipBinId(clipId.itemId) == QString::number(binId.itemId);
+}
+
+bool Core::projectCloseRequested()
+{
+    return closing || (currentDoc() && currentDoc()->closing);
 }

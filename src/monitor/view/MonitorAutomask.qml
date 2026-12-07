@@ -3,11 +3,13 @@
     SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 */
 
+pragma ComponentBehavior: Bound
+
 import QtQuick.Controls 2.15
-import QtQuick.Layouts 1.15
 import QtQuick.Window 2.15
-import QtQuick.Effects
 import QtQuick 2.15
+
+import org.kde.ki18n
 
 import org.kde.kdenlive as K
 
@@ -19,6 +21,8 @@ Item {
 
     // default size, but scalable by user
     height: 300; width: 400
+    required property K.MonitorProxy controller
+    property int viewType: K.SceneType.MonitorSceneAutoMask
     property string markerText
     property int itemType: 0
     property point profile: controller.profile
@@ -27,15 +31,6 @@ Item {
     property point center
     property double scalex
     property double scaley
-    property bool captureRightClick: false
-    // Zoombar properties
-    // The start position of the zoomed area, between 0 and 1
-    property double zoomStart: 0
-    // The zoom factor (between 0 and 1). 0.5 means 2x zoom
-    property double zoomFactor: 1
-    // The pixel height of zoom bar, used to offset markers info
-    property int zoomOffset: 0
-    property bool showZoomBar: false
     property double offsetx : 0
     property double offsety : 0
     property bool dropped: false
@@ -49,10 +44,7 @@ Item {
     property bool showClipJobs: false
     property bool showToolbar: false
     property string clipName: controller.clipName
-    property real baseUnit: fontMetrics.font.pixelSize * 0.8
     property int duration: 300
-    property int mouseRulerPos: 0
-    property double frameSize: 10
     property double timeScale: 1
     property var centerPoints: []
     property var centerPointsTypes: []
@@ -61,20 +53,11 @@ Item {
     property var keyframes: []
     property int maskStart: -1
     property int maskEnd: -1
-    property int overlayType: controller.overlayType
     property bool isClipMonitor: true
     property int dragType: 0
-    property string baseThumbPath
-    property int overlayMargin: 0
     property int maskMode: controller.maskMode
-    // Brush tool properties
-    property int brushSize: 20
-    property bool brushMode: true // true = brush is default tool
-    property bool isBrushing: false
-    property var currentStrokePoints: []
-    property bool currentStrokeIsExclude: false
     Component.onCompleted: {
-        controller.rulerHeight = root.zoomOffset
+        controller.rulerHeight = 0
     }
 
     onDisplayFrameChanged: {
@@ -83,39 +66,11 @@ Item {
         } else if (outsideLabel.visible) {
             outsideLabel.visible = false
         }
-        // Clear stale brush canvas on seek (but not mid-stroke)
-        if (!root.isBrushing) {
-            root.clearBrushCanvas()
-        }
     }
 
     onMaskModeChanged: {
         if (root.maskMode == K.MaskModeType.MaskPreview) {
             generateLabel.visible = false
-        }
-        // Reset brush state if mode changes mid-stroke
-        if (frameArea.isBrushEvent) {
-            frameArea.isBrushEvent = false
-            root.isBrushing = false
-            root.clearBrushCanvas()
-        }
-        updateKeyBindingTooltip()
-    }
-
-    onBrushModeChanged: {
-        updateKeyBindingTooltip()
-    }
-
-    function updateKeyBindingTooltip() {
-        if (!frameArea.containsMouse) {
-            return
-        }
-        if (root.maskMode === K.MaskModeType.MaskPreview) {
-            controller.setWidgetKeyBinding();
-        } else if (root.brushMode) {
-            controller.setWidgetKeyBinding(xi18nc("@info:whatsthis","<shortcut>Drag</shortcut> to paint a brush stroke, <shortcut>Alt+drag</shortcut> to exclude, <shortcut>Shift+click</shortcut> to add a point, <shortcut>Ctrl+drag</shortcut> to draw a box."));
-        } else {
-            controller.setWidgetKeyBinding(xi18nc("@info:whatsthis","<shortcut>Click</shortcut> to add a point, <shortcut>Alt+click</shortcut> to exclude, <shortcut>Ctrl+drag</shortcut> to draw a box, <shortcut>Shift+click</shortcut> to extend."));
         }
     }
 
@@ -134,20 +89,6 @@ Item {
         }
     }
 
-    function updateClickCapture() {
-        root.captureRightClick = false
-    }
-
-    function clearBrushCanvas() {
-        root.currentStrokePoints = []
-        brushCanvas.requestPaint()
-    }
-    
-    FontMetrics {
-        id: fontMetrics
-        font: fixedFont
-    }
-
     Timer {
         id: thumbTimer
         interval: 3000; running: false;
@@ -156,41 +97,20 @@ Item {
     signal moveControlPoint(int index, real x, real y)
     signal addControlPoint(real x, real y, bool extend, bool exclude)
     signal addControlRect(real x, real y, real width, real height, bool extend)
-    signal addControlStroke(var points, bool isExclude)
     signal generateMask()
     signal exitMaskPreview()
 
-    onDurationChanged: {
-        clipMonitorRuler.updateRuler()
-    }
-    onWidthChanged: {
-        clipMonitorRuler.updateRuler()
-    }
-    
-    onZoomOffsetChanged: {
-        controller.rulerHeight = root.zoomOffset
-    }
-    
     onHeightChanged: {
-        controller.rulerHeight = root.zoomOffset
+        controller.rulerHeight = 0
     }
 
     function updatePalette() {
         clipMonitorRuler.forceRepaint()
     }
 
-    function switchOverlay() {
-        if (controller.overlayType >= 5) {
-            controller.overlayType = 0
-        } else {
-            controller.overlayType = controller.overlayType + 1;
-        }
-        root.overlayType = controller.overlayType
-    }
-
     Item {
         id: monitorframe
-        height: root.height - controller.rulerHeight
+        height: root.height - root.controller.rulerHeight
         width: root.width
         Item {
             id: frame
@@ -203,13 +123,14 @@ Item {
             K.MonitorOverlay {
                 anchors.fill: frame
                 color: K.KdenliveSettings.overlayColor
-                overlayType: root.overlayType
+                overlayType: root.controller.overlayType
             }
             K.MonitorSafeZone {
                 id: safeZone
                 anchors.fill: frame
                 color: K.KdenliveSettings.safeColor
-                showSafeZone: controller.showSafezone
+                showSafeZone: root.controller.showSafezone
+                profile: root.controller.profile
             }
 
             MouseArea {
@@ -218,107 +139,109 @@ Item {
                 anchors.fill: frame
                 property bool shiftClick: false
                 property bool ctrlClick: false
-                property bool altClick: false
                 property bool handleEvent: false
+                // Pan is when user want to move the view
                 property bool isPanEvent: false
+                // Rect is when drawing a selection rect
                 property bool isRectEvent: false
-                property bool isBrushEvent: false
                 property real clickPointX: 0
                 property real clickPointY: 0
                 property real xPos: 0
                 property real yPos: 0
                 onPressed: mouse => {
+                    console.log('GOT FRAME HEIGHT: ', frame.height)
                     if (root.maskMode != K.MaskModeType.MaskPreview) {
                         shiftClick = mouse.modifiers & Qt.ShiftModifier
                         ctrlClick = mouse.modifiers & Qt.ControlModifier
-                        altClick = mouse.modifiers & Qt.AltModifier
                         clickPointX = mouseX
                         clickPointY = mouseY
                         selectionRect.x = mouseX
                         selectionRect.y = mouseY
                         isRectEvent = false
                         isPanEvent = false
-                        isBrushEvent = false
-                        // Start brush stroke if in brush mode and no Shift (point) or Ctrl (box)
-                        if (root.brushMode && !shiftClick && !ctrlClick) {
-                            isBrushEvent = true
-                            root.isBrushing = true
-                            root.currentStrokeIsExclude = altClick
-                            root.currentStrokePoints = [Qt.point(mouseX / frame.width, mouseY / frame.height)]
-                            brushCanvas.lastX = mouseX
-                            brushCanvas.lastY = mouseY
-                            brushCanvas.requestPaint()
-                        }
                     } else {
                         mouse.accepted = false;
                     }
                     handleEvent = mouse.button == Qt.LeftButton
                 }
                 onPositionChanged: mouse => {
-                    if (!pressed) return
-                    if (isBrushEvent) {
-                        // Accumulate brush stroke points
-                        var nx = mouseX / frame.width
-                        var ny = mouseY / frame.height
-                        var pts = root.currentStrokePoints
-                        pts.push(Qt.point(nx, ny))
-                        root.currentStrokePoints = pts
-                        brushCanvas.lastX = mouseX
-                        brushCanvas.lastY = mouseY
-                        brushCanvas.requestPaint()
-                        return
-                    }
-                    if (!isPanEvent && root.maskMode !== K.MaskModeType.MaskPreview && ctrlClick && (Math.abs(mouseX - selectionRect.x) + Math.abs(mouseY - selectionRect.y) > Qt.styleHints.startDragDistance)) {
-                        isRectEvent = true
-                        selectionRect.visible = true
+                    if (pressed && !isPanEvent && root.maskMode < 2 && ctrlClick && (Math.abs(mouseX - selectionRect.x) + Math.abs(mouseY - selectionRect.y) > Application.styleHints.startDragDistance)) {
+                        isPanEvent = true
                         mouse.accepted = true;
-                    }
-                    if (isRectEvent) {
-                        selectionRect.width = Math.abs(mouseX - clickPointX)
-                        if (mouseX < clickPointX) {
-                            selectionRect.x = mouseX
-                        }
-                        selectionRect.height = Math.abs(mouseY - clickPointY)
-                        if (mouseY < clickPointY) {
-                            selectionRect.y = mouseY
+                    } else if (!isPanEvent) {
+                        if (isRectEvent) {
+                            selectionRect.width = Math.abs(mouseX - clickPointX)
+                            if (mouseX < clickPointX) {
+                                selectionRect.x = mouseX
+                            }
+                            selectionRect.height = Math.abs(mouseY - clickPointY)
+                            if (mouseY < clickPointY) {
+                                selectionRect.y = mouseY
+                            }
+                        } else if (pressed && (Math.abs(mouseX - selectionRect.x) + Math.abs(mouseY - selectionRect.y) > Application.styleHints.startDragDistance)) {
+                            isRectEvent = true
+                            selectionRect.visible = true
+                            if (mouseX < selectionRect.x) {
+                                selectionRect.width = selectionRect.x + selectionRect.width - mouseX
+                                selectionRect.x = mouseX
+                            } else {
+                                selectionRect.width = mouseX - selectionRect.x
+                            }
+                            if (mouseY < selectionRect.y) {
+                                selectionRect.height = selectionRect.y + selectionRect.height - mouseY
+                                selectionRect.y = mouseY
+                            } else {
+                                selectionRect.height = mouseY - selectionRect.y
+                            }
                         }
                     }
                 }
                 onReleased: mouse => {
-                    if (root.maskMode === K.MaskModeType.MaskPreview) {
+                    console.log("Monitor SCENE RELEASED...")
+                    if (root.maskMode == 2) {
                         mouse.accepted = false
                         handleEvent = false
                         return;
                     }
-                    root.captureRightClick = false
                     selectionRect.visible = false
                     if (handleEvent) {
-                        if (isBrushEvent && root.currentStrokePoints.length > 0) {
-                            // Emit brush stroke
-                            root.addControlStroke(root.currentStrokePoints, root.currentStrokeIsExclude)
-                            root.isBrushing = false
-                            generateLabel.visible = true
-                        } else if (isRectEvent) {
+                        if (isRectEvent) {
+                            // Rect selection
                             xPos = selectionRect.x / frame.width
                             yPos = selectionRect.y / frame.height
-                            addControlRect(xPos, yPos, selectionRect.width / frame.width, selectionRect.height / frame.height, shiftClick)
+                            root.addControlRect(xPos, yPos, selectionRect.width / frame.width, selectionRect.height / frame.height, shiftClick)
                             generateLabel.visible = true
-                        } else if (!isPanEvent && !isBrushEvent) {
-                            // Single point selection (Shift+click)
+                        } else if (!isPanEvent) {
+                            // Single point selection
                             xPos = mouse.x / frame.width
                             yPos = mouse.y / frame.height
-                            addControlPoint(xPos, yPos, shiftClick, altClick)
+                            root.addControlPoint(xPos, yPos, shiftClick, ctrlClick)
                             generateLabel.visible = true
                         }
                     }
                     handleEvent = false
-                    isBrushEvent = false
                 }
+                /*onClicked: mouse => {
+                    if (root.maskMode == 1) {
+                        mouse.accepted = false;
+                        return;
+                    }
+                    if (mouse.button == Qt.LeftButton && !isDragEvent) {
+                        xPos = mouse.x / frame.width
+                        yPos = mouse.y / frame.height
+                        addControlPoint(xPos, yPos, shiftClick, ctrlClick)
+                        generateLabel.visible = true
+                    }
+                }*/
                 onEntered: {
-                    root.updateKeyBindingTooltip()
+                    if (root.maskMode === K.MaskModeType.MaskPreview) {
+                        root.controller.setWidgetKeyBinding();
+                        return
+                    }
+                    root.controller.setWidgetKeyBinding(KI18n.xi18nc("@info:whatsthis","<shortcut>Click</shortcut> or <shortcut>drag a box</shortcut> to start a mask, <shortcut>Shift+click</shortcut> to include another zone, <shortcut>Ctrl+click</shortcut> to exclude a zone."));
                 }
                 onExited: {
-                    controller.setWidgetKeyBinding();
+                    root.controller.setWidgetKeyBinding();
                 }
                 Rectangle {
                     id: selectionRect
@@ -327,46 +250,18 @@ Item {
                     border.width: 1
                 }
             }
-            // Brush stroke canvas overlay
-            Canvas {
-                id: brushCanvas
-                anchors.fill: frame
-                visible: root.maskMode != K.MaskModeType.MaskPreview
-                property real lastX: 0
-                property real lastY: 0
-                onPaint: {
-                    var ctx = getContext("2d")
-                    if (root.currentStrokePoints.length < 2) {
-                        ctx.reset()
-                        return
-                    }
-                    ctx.reset()
-                    ctx.lineWidth = root.brushSize * root.scalex
-                    ctx.lineCap = "round"
-                    ctx.lineJoin = "round"
-                    ctx.strokeStyle = root.currentStrokeIsExclude ? "rgba(200, 0, 0, 0.5)" : "rgba(0, 180, 0, 0.5)"
-                    ctx.beginPath()
-                    var pts = root.currentStrokePoints
-                    ctx.moveTo(pts[0].x * frame.width, pts[0].y * frame.height)
-                    for (var i = 1; i < pts.length; i++) {
-                        ctx.lineTo(pts[i].x * frame.width, pts[i].y * frame.height)
-                    }
-                    ctx.stroke()
-                }
-            }
             Image {
                 id: maskPreview
                 anchors.fill: frame
-                source: root.maskMode != K.MaskModeType.MaskPreview ? controller.previewOverlay : ''
+                source: root.maskMode != K.MaskModeType.MaskPreview ? root.controller.previewOverlay : ''
                 asynchronous: true
-                opacity: controller.maskOpacity / 100
+                opacity: root.controller.maskOpacity / 100
                 visible: root.maskMode != K.MaskModeType.MaskPreview
                 onSourceChanged: {
                     generateLabel.visible = false
-                    root.clearBrushCanvas()
-                    if (opacity == 0 && source != '') {
+                    if (opacity === 0 && source.toString() !== '') {
                         // Update opacity to ensure we see something
-                        controller.maskOpacity = 50
+                        root.controller.maskOpacity = 50
                     }
                 }
             }
@@ -382,7 +277,7 @@ Item {
                         x: root.centerPoints[index].x * frame.width - width / 2
                         y: root.centerPoints[index].y * frame.height - height / 2
                         color: isNegative ? "#FF990000" : "#FF006600"
-                        height: baseUnit * 1.5
+                        height: K.UiUtils.baseSizeMedium * 1.5
                         width: height
                         radius: 180
                         border.width: 2
@@ -410,14 +305,12 @@ Item {
                             drag.target: kfrPoint
                             drag.smoothed: false
                             onPressed: mouse => {
-                                root.captureRightClick = true
                                 mouse.accepted = true
                             }
                             onReleased: mouse => {
                                 mouse.accepted = true
-                                root.captureRightClick = false
                                 var positionInFrame = mapToItem(frame, mouse.x, mouse.y)
-                                moveControlPoint(index, positionInFrame.x / frame.width, positionInFrame.y / frame.height)
+                                root.moveControlPoint(kfrPoint.index, positionInFrame.x / frame.width, positionInFrame.y / frame.height)
                                 generateLabel.visible = true
                             }
 
@@ -438,6 +331,15 @@ Item {
             }
         }
     }
+    Timer {
+        id: hideGenerateLabelTimer
+        interval: 3000
+        running: false
+        repeat: false
+        onTriggered: {
+            generateLabel.visible = false
+        }
+    }
     Label {
         id: generateLabel
         anchors.top: parent.top
@@ -445,26 +347,19 @@ Item {
         anchors.leftMargin: 10
         anchors.topMargin: 10
         padding: 5
-        text: keyframes.length == 0 ? i18n("Select an object in the image first") : root.maskMode != K.MaskModeType.MaskPreview ? i18n("Generating image mask") : i18n("Generating video mask")
+        text: root.keyframes.length == 0 ? KI18n.i18n("Select an object in the image first") : root.maskMode != K.MaskModeType.MaskPreview ? KI18n.i18n("Generating image mask") : KI18n.i18n("Generating video mask")
         visible: false
         background: Rectangle {
-            color: keyframes.length == 0 ? "darkred" : Qt.rgba(activePalette.window.r, activePalette.window.g, activePalette.window.b, 0.8)
+            color: root.keyframes.length == 0 ? "darkred" : Qt.rgba(activePalette.window.r, activePalette.window.g, activePalette.window.b, 0.8)
             radius: 5
-        }
-        SequentialAnimation on opacity {
-            id: pulseAnim
-            running: generateLabel.visible && root.keyframes.length > 0
-            loops: Animation.Infinite
-            NumberAnimation { from: 1.0; to: 0.4; duration: 800; easing.type: Easing.InOutQuad }
-            NumberAnimation { from: 0.4; to: 1.0; duration: 800; easing.type: Easing.InOutQuad }
         }
     }
     Label {
         id: infoLabel
         anchors.centerIn: parent
         padding: 5
-        text: root.maskMode === K.MaskModeType.MaskPreview ? i18n("Previewing video mask") : root.brushMode ? i18n("Paint a brush stroke to select an object.\nAlt+drag to exclude a zone.\nShift+click to add a point, Ctrl+drag for a box.") : i18n("Click to add a point, Alt+click to exclude.\nCtrl+drag to draw a box.\nShift+click to extend selection.")
-        visible: root.centerPoints.length == 0 && !frameBox.visible && !frameArea.containsMouse && !generateLabel.visible && !outsideLabel.visible && keyframes.length == 0
+        text: root.maskMode != K.MaskModeType.MaskPreview ? KI18n.i18n("Click on an object or draw a box to start a mask.\nShift+click to include another zone.\nCtrl+click to exclude a zone.") : KI18n.i18n("Previewing video mask")
+        visible: root.centerPoints.length == 0 && !frameBox.visible && !frameArea.containsMouse && !generateLabel.visible && !outsideLabel.visible && root.keyframes.length == 0
         background: Rectangle {
             color: Qt.rgba(activePalette.window.r, activePalette.window.g, activePalette.window.b, 0.8)
             radius: 5
@@ -474,7 +369,7 @@ Item {
         id: outsideLabel
         anchors.centerIn: parent
         padding: 5
-        text: i18n("You are outside of the time zone defined\nfor the mask and cannot add keyframes.\n\n\n")
+        text: KI18n.i18n("You are outside of the time zone defined\nfor the mask and cannot add keyframes.\n\n\n")
         visible: false
         color: 'white'
         background: Rectangle {
@@ -484,29 +379,17 @@ Item {
         ToolButton {
             anchors.bottom: outsideLabel.bottom
             anchors.left: outsideLabel.left
-            text: i18n("Go to mask start")
-            onPressed: () =>{
-                root.captureRightClick = true
-            }
-            onReleased: () => {
-                root.updateClickCapture()
-            }
-            onClicked: controller.position = root.maskStart
+            text: KI18n.i18n("Go to mask start")
+            onClicked: root.controller.position = root.maskStart
         }
         ToolButton {
             anchors.bottom: outsideLabel.bottom
             anchors.right: outsideLabel.right
-            text: i18n("Go to mask end")
-            onPressed: () =>{
-                root.captureRightClick = true
-            }
-            onReleased: () => {
-                root.updateClickCapture()
-            }
-            onClicked: controller.position = root.maskEnd
+            text: KI18n.i18n("Go to mask end")
+            onClicked: root.controller.position = root.maskEnd
         }
     }
-    MaskToolBar {
+    K.MaskToolBar {
         id: sceneToolBar
         anchors {
             right: parent.right
@@ -514,6 +397,22 @@ Item {
             topMargin: 4
             rightMargin: 4
             leftMargin: 4
+        }
+        monitorController: root.controller
+        isClipMonitor: root.isClipMonitor
+        maskMode: root.maskMode
+
+        onExitMaskPreview: () => root.exitMaskPreview()
+        onGenerateMask: () => {
+            generateLabel.visible = true
+
+            var hasObjectSelected = root.keyframes.length > 0 || (root.boxCoords[2] > 0 && root.boxCoords[3] > 0)
+            if (hasObjectSelected) {
+                root.generateMask()
+            } else {
+                // Display the message for 3 seconds
+                hideGenerateLabelTimer.start()
+            }
         }
     }
     Timer {
@@ -528,7 +427,7 @@ Item {
         border.color: 'darkred'
         Label {
             anchors.horizontalCenter: monitoredge.horizontalCenter
-            text: i18n('Mask Mode')
+            text: KI18n.i18n('Mask Mode')
             padding: 5
             background: Rectangle {
                 color: 'darkred'
@@ -536,29 +435,7 @@ Item {
             visible: firstTimer.running
         }
     }
-    // Mask generation progress bar (span indicator)
-    Rectangle {
-        id: maskProgressBar
-        anchors {
-            left: root.left
-            right: root.right
-            bottom: clipMonitorRuler.top
-        }
-        height: 3
-        color: "transparent"
-        visible: controller.maskProgress >= 0
-        Rectangle {
-            anchors.left: parent.left
-            anchors.top: parent.top
-            anchors.bottom: parent.bottom
-            width: parent.width * Math.max(0, Math.min(controller.maskProgress, 100)) / 100
-            color: "#44bb44"
-            Behavior on width {
-                NumberAnimation { duration: 200; easing.type: Easing.OutQuad }
-            }
-        }
-    }
-    MonitorRuler {
+    K.MonitorRuler {
         id: clipMonitorRuler
         anchors {
             left: root.left
@@ -566,33 +443,32 @@ Item {
             bottom: root.bottom
         }
         visible: root.duration > 0
-        height: controller.rulerHeight
+        height: root.controller.rulerHeight
+        monitorController: root.controller
+        duration: root.duration
         Repeater {
             model:root.keyframes
             anchors.fill: parent
             Rectangle {
                 id: marker
+                required property var modelData
                 property int kf: modelData + root.maskStart
                 anchors.bottom: clipMonitorRuler.bottom
                 color: 'red'
                 width: clipMonitorRuler.height / 2
                 height: width
                 radius: width
-                x: kf * root.timeScale - (frame.width/root.zoomFactor * root.zoomStart) - width / 2
+                x: kf * clipMonitorRuler.timeScale - (frame.width/root.controller.timeZoomFactor * root.controller.timeZoomOffset) - width / 2
                 MouseArea {
                     anchors.fill: parent
                     acceptedButtons: Qt.LeftButton
                     cursorShape: Qt.PointingHandCursor
                     hoverEnabled: true
                     onPressed: mouse =>{
-                        root.captureRightClick = true
                         mouse.accepted = true
                     }
                     onClicked: {
-                        controller.position = marker.kf
-                    }
-                    onReleased: mouse => {
-                        root.updateClickCapture()
+                        root.controller.position = marker.kf
                     }
                 }
             }

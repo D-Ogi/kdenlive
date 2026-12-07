@@ -27,6 +27,7 @@
 #include <QMouseEvent>
 #include <QStack>
 #include <QStyle>
+#include <QTimer>
 #include <QWheelEvent>
 
 namespace {
@@ -257,8 +258,15 @@ double validateAndInterpret(const QString text, const QWidget *const spinBox, co
 void spinBoxSetToolTip(QWidget &self)
 {
     DragValue *parent = qobject_cast<DragValue *>(self.parent());
+    QString initialToolTip;
+    if (parent && parent->parentWidget()) {
+        initialToolTip = parent->parentWidget()->toolTip();
+        if (!initialToolTip.isEmpty()) {
+            initialToolTip.append(QStringLiteral("\n"));
+        }
+    }
     if (!parent || !parent->hasDataProviderCallback())
-        self.setToolTip(i18n("Support basic math expression"));
+        self.setToolTip(initialToolTip + i18n("Support basic math expression"));
     else {
         QMap<int, QPair<QString, double>> map = parent->runDataProviderCallback();
         QString str;
@@ -266,7 +274,7 @@ void spinBoxSetToolTip(QWidget &self)
             if (str != "") str += ", ";
             str += it.value().first;
         }
-        self.setToolTip(i18nc("", "Support basic math expression\nuse \"%1\" to reference other spinbox's value", str));
+        self.setToolTip(initialToolTip + i18nc("", "Support basic math expression\nuse \"%1\" to reference other spinbox's value", str));
     }
 }
 } // namespace
@@ -281,6 +289,8 @@ MySpinBox::MySpinBox(QWidget *parent)
 
 QValidator::State MySpinBox::validate(QString &text, int &pos) const
 {
+    Q_UNUSED(pos);
+
     if (m_cachedText == text && !text.isEmpty()) return m_cachedState;
 
     QValidator::State state;
@@ -411,9 +421,10 @@ bool MySpinBox::eventFilter(QObject *watched, QEvent *event)
                 m_dragging = false;
                 event->accept();
                 return true;
-            } else {
+            } else if (!m_editing) {
                 m_editing = true;
                 lineEdit()->setFocus(Qt::MouseFocusReason);
+                QTimer::singleShot(0, this, [this]{ lineEdit()->selectAll(); });
             }
         }
         if (type == QEvent::Enter) {
@@ -443,6 +454,8 @@ MyDoubleSpinBox::MyDoubleSpinBox(QWidget *parent)
 
 QValidator::State MyDoubleSpinBox::validate(QString &text, int &pos) const
 {
+    Q_UNUSED(pos);
+
     if (m_cachedText == text && !text.isEmpty()) return m_cachedState;
 
     QValidator::State state;
@@ -574,6 +587,7 @@ bool MyDoubleSpinBox::eventFilter(QObject *watched, QEvent *event)
             } else if (!m_editing) {
                 m_editing = true;
                 lineEdit()->setFocus(Qt::MouseFocusReason);
+                QTimer::singleShot(0, this, [this]{ lineEdit()->selectAll(); });
             }
         }
         if (type == QEvent::Enter) {

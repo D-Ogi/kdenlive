@@ -6,7 +6,6 @@
 
 #pragma once
 
-#include "assets/keyframes/model/keyframemodel.hpp"
 #include "assets/keyframes/model/keyframemodellist.hpp"
 #include <QWidget>
 #include <memory>
@@ -25,7 +24,7 @@ public:
     /** @brief Copy a keyframe parameter to selected keyframes. */
     void copyCurrentValue(const QModelIndex &ix, const QString &paramName);
     /** @brief Returns the index (position in model) of the currently selected keyframes. */
-    const QVector<int> selectedKeyframesIndexes();
+    const QVector<int> selectedKeyframesIndexes() const;
 
 public Q_SLOTS:
     /** @brief moves the current position*/
@@ -53,6 +52,8 @@ protected:
     void mouseMoveEvent(QMouseEvent *event) override;
     void mouseDoubleClickEvent(QMouseEvent *event) override;
     void wheelEvent(QWheelEvent *event) override;
+    void enterEvent(QEnterEvent *event) override;
+    void leaveEvent(QEvent *event) override;
 
 private:
     std::shared_ptr<KeyframeModelList> m_model;
@@ -67,7 +68,8 @@ private:
     double m_scale;
     double m_zoomFactor;
     double m_zoomStart;
-    bool m_moveKeyframeMode;
+    bool m_moveKeyframeMode{false};
+    bool m_scaledMove{false};
     bool m_keyframeZonePress;
     int m_clickPoint;
     int m_clickEnd;

@@ -5,10 +5,10 @@
 
 #pragma once
 
-#include "definitions.h"
 #include <memory>
 #include <unordered_map>
 
+#include <KMessageWidget>
 #include <QWidget>
 
 namespace Mlt {
@@ -39,17 +39,19 @@ public:
     void pauseMonitoring(bool pause);
     /** @brief Release the timeline model ownership */
     void unsetModel();
-    /** @brief Some features rely on a specific version of MLT's audiolevel filter, so check it */
-    void checkAudioLevelVersion();
     /** @brief Track currently monitored that will be used for recording */
     int recordTrack() const;
-    /** @brief Return true if we have MLT's audiolevel filter version 2 or above (fixes reading track audio level) */
-    bool audioLevelV2() const;
+    /** @brief Return true if the master audio mixer is muted */
+    bool isMasterMute() const;
 
 public Q_SLOTS:
     void recordStateChanged(int tid, bool recording);
+    void monitorFailed(int tid);
     /** @brief Enable/disable audio monitoring on a track */
     void monitorAudio(int tid, bool monitor);
+    void displayMessage(const QString &message, KMessageWidget::MessageType type);
+    /** @brief Enable/disable audio solo on a track */
+    void slotSwitchSoloMode(int tid);
 
 private Q_SLOTS:
     void resetSizePolicy();
@@ -57,7 +59,7 @@ private Q_SLOTS:
 Q_SIGNALS:
     void updateLevels(int);
     void purgeCache();
-    void clearMixers();
+
     void updateRecVolume();
     void showEffectStack(int tid);
 
@@ -75,10 +77,11 @@ private:
     QHBoxLayout *m_masterBox;
     QHBoxLayout *m_channelsLayout;
     QScrollArea *m_channelsBox;
+    KMessageWidget *m_messageWidget;
     bool m_visibleMixerManager;
     int m_expandedWidth;
     QVector<int> m_soloMuted;
+    QVector<int> m_soloTracks;
     int m_recommendedWidth;
     int m_monitorTrack;
-    bool m_filterIsV2;
 };

@@ -3,8 +3,12 @@
     SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 */
 
+pragma ComponentBehavior: Bound
+
 import QtQuick 2.15
 import QtQuick.Controls 2.15
+
+import org.kde.kdenlive as K
 
 Item {
     id: root
@@ -13,59 +17,55 @@ Item {
 
     // default size, but scalable by user
     height: 300; width: 400
+    required property K.MonitorProxy controller
+    property bool isClipMonitor: false
+    property int viewType: K.SceneType.MonitorSplitTrack
     property string comment
     property string framenum
     property rect framesize
     property point profile: controller.profile
-    property int overlayType: 0
-    property color overlayColor: controller.overlayColor
     property point center
     property double scalex
     property double scaley
-    property bool captureRightClick: false
-    // Zoombar properties
-    property double zoomStart: 0
-    property double zoomFactor: 1
-    property int zoomOffset: 0
-    property bool showZoomBar: false
     property double stretch : 1
     property double sourcedar : 1
     property double offsetx : 0
     property double offsety : 0
     property int activeTrack: 0
-    onSourcedarChanged: refreshdar()
     property int requestedKeyFrame
-    property real baseUnit: fontMetrics.font.pixelSize * 0.8
     property int duration: 300
-    property int mouseRulerPos: 0
-    property double frameSize: 10
-    property double timeScale: 1
     property var tracks: []
-
-    function updateClickCapture() {
-        root.captureRightClick = false
-    }
 
     signal activateTrack(int position)
 
-    onDurationChanged: {
-        clipMonitorRuler.updateRuler()
-    }
-    onWidthChanged: {
-        clipMonitorRuler.updateRuler()
+    function scheduleLayoutUpdate() {
+        if (root.tracks.length > 1) {
+            layoutUpdateTimer.restart();
+	}
     }
 
-    FontMetrics {
-        id: fontMetrics
-        font.family: "Arial"
+    Timer {
+       id: layoutUpdateTimer
+       interval: 120
+       repeat: false
+       onTriggered: {
+           const availableHeight = Math.round(root.height - root.controller.rulerHeight);
+	   root.controller.updateMultiTrackLayout(Math.round(root.width), availableHeight);
+        }
     }
+    onWidthChanged: scheduleLayoutUpdate()
+    onHeightChanged: scheduleLayoutUpdate()
+    onTracksChanged: scheduleLayoutUpdate()
+    onProfileChanged: scheduleLayoutUpdate()
+    Component.onCompleted: scheduleLayoutUpdate()
+
     MouseArea {
         id: barOverArea
         hoverEnabled: true
         acceptedButtons: Qt.NoButton
         anchors.fill: parent
         onWheel: wheel => {
-            controller.seek(wheel.angleDelta.x + wheel.angleDelta.y, wheel.modifiers)
+            root.controller.seek(wheel.angleDelta.x + wheel.angleDelta.y, wheel.modifiers)
         }
     }
 
@@ -78,23 +78,34 @@ Item {
         y: root.center.y - height / 2 - root.offsety
         Repeater {
             id: trackSeparators
-            model: tracks
-            property int rows: trackSeparators.count < 2 ? 1 : trackSeparators.count < 5 ? 2 : 3
-            property int columns: trackSeparators.count < 2 ? 1 : trackSeparators.count < 3 ? 1 : trackSeparators.count < 7 ? 2 : 3
+            model: root.tracks
+	    property real viewportHeight: Math.max(1, root.height - root.controller.rulerHeight)
+	    property real profileAspect: root.profile.x > 0 && root.profile.y > 0 ? root.profile.x / root.profile.y : (16 / 9)
+	    property real viewportAspect: root.width > 0 && root.height > root.controller.rulerHeight ? root.width / viewportHeight : profileAspect
+	    property int columns: trackSeparators.count > 0 ? Math.min(trackSeparators.count, Math.max(1, Math.ceil(Math.sqrt(trackSeparators.count) * Math.sqrt(viewportAspect / profileAspect)))) : 1
+	    property int rows: trackSeparators.count > 0 ? Math.ceil(trackSeparators.count / columns) : 1
+	    
             Rectangle {
-                width: parent.width / trackSeparators.rows
-                height: parent.height / trackSeparators.columns
-                x: width * (index % trackSeparators.rows)
-                y: height * (Math.floor(index / trackSeparators.rows))
+                id: trackSeperatorFrame
+                required property int index
+                required property string modelData
+		property int rowIndex: Math.floor(index / trackSeparators.columns)
+		property int columnIndex: index % trackSeparators.columns
+		property int itemsInRow: Math.min(trackSeparators.columns, trackSeparators.count - rowIndex * trackSeparators.columns)
+
+		width: parent.width / itemsInRow
+		height: parent.height / trackSeparators.rows
+		x: width * columnIndex
+		y: height * rowIndex
                 color: "transparent"
                 border.color: index == root.activeTrack ? "#ff0000" : "#00000000"
                 border.width: 2
                 Label {
-                    text: modelData
+                    text: trackSeperatorFrame.modelData
                     color: "#ffffff"
                     padding :4
                     background: Rectangle {
-                        color: index == root.activeTrack ? "#990000" : "#000066"
+                        color: trackSeperatorFrame.index == root.activeTrack ? "#990000" : "#000066"
                     }
                 }
                 MouseArea {
@@ -102,14 +113,14 @@ Item {
                     cursorShape: Qt.PointingHandCursor
                     acceptedButtons: Qt.LeftButton
                     onClicked: {
-                        root.activateTrack(index)
-                        controller.triggerAction('perform_multitrack_mode')
+                        root.activateTrack(trackSeperatorFrame.index)
+                        K.Core.triggerAction('perform_multitrack_mode')
                     }
                 }
             }
         }
     }
-    MultiScreenToolBar {
+    K.MultiScreenToolBar {
         id: sceneToolBar
         anchors {
             right: parent.right
@@ -118,14 +129,18 @@ Item {
             rightMargin: 4
             leftMargin: 4
         }
+        monitorController: root.controller
+        isClipMonitor: root.isClipMonitor
     }
-    MonitorRuler {
+    K.MonitorRuler {
         id: clipMonitorRuler
         anchors {
             left: root.left
             right: root.right
             bottom: root.bottom
         }
-        height: controller.rulerHeight
+        height: root.controller.rulerHeight
+        monitorController: root.controller
+        duration: root.duration
     }
 }

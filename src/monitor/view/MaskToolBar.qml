@@ -3,27 +3,26 @@
     SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 */
 
-import QtQuick.Controls
 import QtQuick
 
-import org.kde.kdenlive as Kdenlive
+import org.kde.ki18n
+
+import org.kde.kdenlive as K
 
 MouseArea {
     id: barZone
     hoverEnabled: true
+    required property K.MonitorProxy monitorController
+    required property bool isClipMonitor
+    required property int maskMode
     property bool rightSide: true
     acceptedButtons: Qt.NoButton
-    width: 2.4 * fontMetrics.font.pixelSize
+    width: 2.4 * K.UiUtils.baseSizeMedium
     height: parent.height
-    Timer {
-        id: hideTimer
-        interval: 3000
-        running: false
-        repeat: false
-        onTriggered: {
-            generateLabel.visible = false
-        }
-    }
+    SystemPalette { id: activePalette }
+
+    signal generateMask()
+    signal exitMaskPreview()
 
     Rectangle {
         id: effecttoolbar
@@ -52,91 +51,69 @@ MouseArea {
 
         Column {
             width: parent.width
-            Kdenlive.MonitorToolButton {
-                id: brushToolButton
-                objectName: "brushTool"
-                iconName: "draw-brush"
-                toolTipText: root.brushMode ? i18n("Brush Tool (Active) — Click to switch to Point mode") : i18n("Point Tool (Active) — Click to switch to Brush mode")
-                checked: root.brushMode
-                visible: root.maskMode != Kdenlive.MaskModeType.MaskPreview
-                onClicked: {
-                    root.brushMode = !root.brushMode
-                }
-            }
-            Kdenlive.MonitorToolButton {
+            K.MonitorToolButton {
                 id: fullscreenButton
                 objectName: "fullScreen"
                 iconName: "view-fullscreen"
-                toolTipText: i18n("Switch Full Screen")
-                onClicked: controller.triggerAction('monitor_fullscreen')
+                toolTipText: KI18n.i18n("Switch Full Screen")
+                onClicked: K.Core.triggerAction('monitor_fullscreen')
             }
-            Kdenlive.MonitorToolButton {
+            K.MonitorToolButton {
                 objectName: "generateFrames"
                 iconName: "media-record"
-                toolTipText: i18n("Generate Mask")
+                toolTipText: KI18n.i18n("Generate Mask")
                 checkable: false
-                visible: root.maskMode != Kdenlive.MaskModeType.MaskPreview
+                visible: barZone.maskMode != MaskModeType.MaskPreview
                 onClicked: {
-                    generateLabel.visible = true
-                    if (root.keyframes.length > 0 || (root.boxCoords[2] > 0 && root.boxCoords[3] > 0)) {
-                        root.generateMask()
-                    } else {
-                        // Display the message for 3 seconds
-                        hideTimer.start()
-                    }
+                    barZone.generateMask()
                 }
             }
-            Kdenlive.MonitorToolButton {
+            K.MonitorToolButton {
                 objectName: "switchOpacity"
                 iconName: "edit-opacity"
-                toolTipText: i18n("Change Opacity (0% - 25% - 50% - 100%)")
+                toolTipText: KI18n.i18n("Change Opacity (0% - 25% - 50% - 100%)")
                 onClicked: {
-                    if (controller.maskOpacity == 0) {
-                        controller.maskOpacity = 25;
-                    } else if (controller.maskOpacity == 100) {
-                        controller.maskOpacity = 0;
+                    if (barZone.monitorController.maskOpacity == 0) {
+                        barZone.monitorController.maskOpacity = 25;
+                    } else if (barZone.monitorController.maskOpacity == 100) {
+                        barZone.monitorController.maskOpacity = 0;
                     } else {
-                        controller.maskOpacity = controller.maskOpacity * 2;
+                        barZone.monitorController.maskOpacity = barZone.monitorController.maskOpacity * 2;
                     }
                 }
             }
-            Kdenlive.MonitorToolButton {
-                objectName: "overlayMode"
-                iconName: controller.maskOverlayMode === 0 ? "color-fill" : controller.maskOverlayMode === 1 ? "draw-polyline" : "visibility"
-                toolTipText: {
-                    if (controller.maskOverlayMode === 0) return i18n("Overlay: Color (click to switch to Boundary)")
-                    if (controller.maskOverlayMode === 1) return i18n("Overlay: Boundary (click to switch to Alpha)")
-                    return i18n("Overlay: Alpha Channel (click to switch to Color)")
-                }
-                onClicked: {
-                    controller.maskOverlayMode = (controller.maskOverlayMode + 1) % 3
-                }
-            }
-            Kdenlive.MonitorToolButton {
+            K.MonitorToolButton {
                 objectName: "invertMask"
                 iconName: "edit-select-invert"
-                toolTipText: i18n("Invert Mask")
+                toolTipText: KI18n.i18n("Invert Mask")
                 onClicked: {
-                    controller.maskInverted = !controller.maskInverted
+                    barZone.monitorController.maskInverted = !barZone.monitorController.maskInverted
                 }
             }
-            Kdenlive.MonitorToolButton {
+            K.MonitorToolButton {
                 objectName: "abortMask"
                 iconName: "dialog-close"
-                toolTipText: root.maskMode != Kdenlive.MaskModeType.MaskPreview ? i18n("Exit Mask Creation") : i18n("Exit Preview Mode")
+                toolTipText: barZone.maskMode != MaskModeType.MaskPreview ? KI18n.i18n("Exit Mask Creation") : KI18n.i18n("Exit Preview Mode")
                 checkable: false
                 onClicked: {
-                    root.exitMaskPreview()
+                    barZone.exitMaskPreview()
                 }
             }
-            Kdenlive.MonitorZoomButton {
+            K.MonitorZoomButton {
                 id: zoomButton
+                monitorController: barZone.monitorController
+                isClipMonitor: barZone.isClipMonitor
+                onPopupAboutToHide: {
+                    if (!barZone.containsMouse) {
+                        effecttoolbar.opacity = 0
+                    }
+                }
             }
 
-            Kdenlive.MonitorToolButton {
+            K.MonitorToolButton {
                 objectName: "moveBar"
                 iconName: "transform-move-horizontal"
-                toolTipText: i18n("Move Toolbar")
+                toolTipText: KI18n.i18n("Move Toolbar")
                 onClicked: {
                     if (barZone.rightSide) {
                         barZone.anchors.right = undefined

@@ -3,8 +3,8 @@
     SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 */
 
-import QtQuick 2.15
-import QtQuick.Controls 2.15
+import QtQuick
+import QtQuick.Controls
 
 
 ToolButton {
@@ -14,15 +14,9 @@ ToolButton {
     width: parent.width
     height: width
     focusPolicy: Qt.NoFocus
-    onPressed: {
-        root.captureRightClick = true
-    }
-    onReleased: {
-        root.captureRightClick = false
-    }
     ToolTip {
         visible: toolButton.hovered
-        delay: Qt.styleHints.mousePressAndHoldInterval
+        delay: Application.styleHints.mousePressAndHoldInterval
         text: toolButton.toolTipText
         timeout: 3000
     }

@@ -10,7 +10,6 @@ Rectangle {
     id: rotationHandle
     
     // Configuration properties
-    property real baseUnit: 10
     property bool rotatable: true
     property bool showHandle: true
     property int smallRectMargin: 0
@@ -24,7 +23,6 @@ Rectangle {
     signal rotationEnd()
     // Returns rotation angle between -360 and 360 (inclusive)
     signal handleRotationChanged(real angle)
-    signal captureRightClick(bool capture)
     signal addRemoveKeyframe()
     
     // Positioning
@@ -34,7 +32,7 @@ Rectangle {
         topMargin: parent.height / 4
     }
     
-    width: baseUnit
+    width: K.UiUtils.baseSizeMedium
     height: width
     radius: width / 2
     color: "#99ffffff"
@@ -82,7 +80,6 @@ Rectangle {
         }
         
         onPressed: mouse => {
-            rotationHandle.captureRightClick(true)
             rotationHandle.rotationStart()
             oldMouseX = mouseX
             oldMouseY = mouseY
@@ -105,7 +102,6 @@ Rectangle {
         }
         
         onReleased: {
-            rotationHandle.captureRightClick(false)
             rotationHandle.rotationEnd()
         }
         

@@ -1,0 +1,30 @@
+{
+  "matchName": "ADBE Optics Compensation",
+  "effectId": "ae.optics_compensation",
+  "displayName": "AE Optics Compensation",
+  "description": "GPU barrel/pincushion distortion",
+  "author": "D-Ogi",
+  "category": "Distort",
+  "status": "implemented",
+  "shader": "//!PARAM fov\n//!DESC Field of View\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 180.0\n45.0\n\n//!PARAM reverse_lens\n//!DESC Reverse Lens Distortion\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 1.0\n0.0\n\n//!HOOK MAIN\n//!BIND HOOKED\n//!DESC AE Optics Compensation\n\nvec4 hook() {\n    vec2 uv = HOOKED_pos;\n    vec2 center = vec2(0.5);\n    vec2 d = uv - center;\n    float r = length(d);\n    float strength = fov / 180.0;\n    if (strength < 0.001) return HOOKED_texOff(vec2(0.0));\n    float sign_dir = (reverse_lens > 0.5) ? -1.0 : 1.0;\n    float theta = atan(r * 2.0 * tan(strength * 1.5707963));\n    float newR = theta / (strength * 1.5707963);\n    if (reverse_lens > 0.5) {\n        newR = tan(r * strength * 1.5707963) / (2.0 * tan(strength * 1.5707963));\n    }\n    vec2 nuv = center + normalize(d) * newR * 0.5;\n    if (nuv.x < 0.0 || nuv.x > 1.0 || nuv.y < 0.0 || nuv.y > 1.0)\n        return vec4(0.0);\n    return HOOKED_tex(nuv);\n}\n",
+  "params": [
+    {
+      "name": "fov",
+      "displayName": "Field of View",
+      "type": "animated",
+      "min": 0,
+      "max": 180,
+      "default": 45,
+      "decimals": 1,
+      "suffix": "\u00b0"
+    },
+    {
+      "name": "reverse_lens",
+      "displayName": "Reverse Lens Distortion",
+      "type": "list",
+      "default": "0",
+      "paramlist": "0;1",
+      "paramlistdisplay": "Off,On"
+    }
+  ]
+}

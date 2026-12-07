@@ -6,7 +6,6 @@
 #include "test_utils.hpp"
 // test specific headers
 #include "core.h"
-#include "definitions.h"
 #include "doc/docundostack.hpp"
 #include "doc/kdenlivedoc.h"
 
@@ -50,7 +49,7 @@ TEST_CASE("Remove all spaces", "[Spacer]")
     REQUIRE(timeline->requestClipInsertion(binId, tid2, 20, cid4));
 
     auto state1 = [&]() {
-        REQUIRE(timeline->checkConsistency());
+        REQUIRE(timeline->checkConsistency(timeline->getGuideModel()->getSnapPoints()));
         REQUIRE(timeline->getTrackClipsCount(tid1) == 3);
         REQUIRE(timeline->getTrackClipsCount(tid2) == 1);
         REQUIRE(timeline->getClipsCount() == 4);
@@ -154,6 +153,35 @@ TEST_CASE("Remove all spaces", "[Spacer]")
         state1();
         undoStack->undo();
     }
+    SECTION("Remove all clips on track with grouped clips after the position")
+    {
+        REQUIRE(timeline->requestClipsGroup({cid2, cid3}) > -1);
+        REQUIRE(TimelineFunctions::requestDeleteAllClipsFrom(timeline, tid1, 20));
+        REQUIRE(timeline->getTrackClipsCount(tid1) == 0);
+        REQUIRE(timeline->checkConsistency(timeline->getGuideModel()->getSnapPoints()));
+        undoStack->undo();
+        state1();
+        undoStack->undo();
+    }
+    SECTION("Remove all clips on track with a group that has a clip on a locked track")
+    {
+        const int initialUndoIndex = undoStack->index();
+        REQUIRE(timeline->requestClipsGroup({cid2, cid4}) > -1);
+        timeline->setTrackLockedState(tid2, true);
+        const int lockedUndoIndex = undoStack->index();
+        // The locked group prevents the bulk deletion; any earlier deletions must be rolled back.
+        REQUIRE_FALSE(TimelineFunctions::requestDeleteAllClipsFrom(timeline, tid1, 70));
+        state1();
+        REQUIRE(undoStack->index() == lockedUndoIndex);
+        REQUIRE(timeline->trackIsLocked(tid2));
+        REQUIRE(timeline->getGroupElements(cid2).size() == 2);
+        REQUIRE(timeline->getGroupElements(cid2).count(cid4) == 1);
+        undoStack->undo(); // Lock tid2
+        undoStack->undo(); // Group cid2 and cid4
+        REQUIRE(undoStack->index() == initialUndoIndex);
+        state1();
+    }
+
     SECTION("Ensure delete blank works correctly with grouped clips")
     {
         // We have clips at 10, 80, 101 on track 1 (length 20 frames each)
@@ -206,6 +234,76 @@ TEST_CASE("Remove all spaces", "[Spacer]")
         undoStack->undo();
         state1();
     }
+    SECTION("Failed delete blank leaves no snap point nor selection")
+    {
+        // A clip right before cid1 prevents it from moving left, so its group with cid3 blocks the blank removal before cid2
+        QString shortBinId = KdenliveTests::createProducer(pCore->getProjectProfile(), "blue", binModel, 10);
+        int blockingClip;
+        REQUIRE(timeline->requestClipInsertion(shortBinId, tid1, 0, blockingClip));
+        REQUIRE(timeline->requestClipsGroup({cid1, cid3}) > -1);
+        REQUIRE_FALSE(TimelineFunctions::requestDeleteBlankAt(timeline, tid1, 50, false));
+        REQUIRE(timeline->checkConsistency(timeline->getGuideModel()->getSnapPoints()));
+        REQUIRE(timeline->getCurrentSelection().empty());
+        undoStack->undo();
+        undoStack->undo();
+        state1();
+    }
+    SECTION("Failed ripple trim restores the groups broken by the spacer")
+    {
+        // On tid2: grouped clips at 0, 40 and 60, cid4 at 20. Trimming the clip at 60 shifts the clip at 40 into cid4, while the clip at 0 is
+        // temporarily ungrouped by the spacer
+        int before;
+        int blocked;
+        int trimmed;
+        REQUIRE(timeline->requestClipInsertion(binId, tid2, 0, before));
+        REQUIRE(timeline->requestClipInsertion(binId, tid2, 40, blocked));
+        REQUIRE(timeline->requestClipInsertion(binId, tid2, 60, trimmed));
+        REQUIRE(timeline->requestClipsGroup({before, blocked, trimmed}) > -1);
+        REQUIRE(timeline->requestItemRippleResize(timeline, trimmed, 17, false, true, false, 0, false) == -1);
+        REQUIRE(timeline->getGroupElements(before) == std::unordered_set<int>({before, blocked, trimmed}));
+        REQUIRE(timeline->getClipPosition(blocked) == 40);
+        REQUIRE(timeline->getClipPosition(trimmed) == 60);
+        REQUIRE(timeline->getClipPlaytime(trimmed) == 20);
+        REQUIRE(timeline->checkConsistency(timeline->getGuideModel()->getSnapPoints()));
+        for (int i = 0; i < 4; i++) {
+            undoStack->undo();
+        }
+        state1();
+    }
+    SECTION("Failed spacer preserves incoming undo and redo")
+    {
+        auto guides = timeline->getGuideModel();
+        REQUIRE(guides->addMarker(GenTime(110, pCore->getCurrentFps()), QStringLiteral("guide")));
+        int undoCalls = 0;
+        int redoCalls = 0;
+        Fun undo = [&]() {
+            ++undoCalls;
+            return true;
+        };
+        Fun redo = [&]() {
+            ++redoCalls;
+            return true;
+        };
+        auto spacerOp = TimelineFunctions::requestSpacerStartOperation(timeline, tid1, 101);
+        REQUIRE(spacerOp.first > -1);
+        int start = timeline->getItemPosition(spacerOp.first);
+
+        // Guides move first, but the clip move collides with the clip at frame 80.
+        REQUIRE_FALSE(TimelineFunctions::requestSpacerEndOperation(timeline, spacerOp.first, start, 80, tid1, 101, undo, redo, false));
+        state1();
+        REQUIRE(guides->hasMarker(110));
+        REQUIRE_FALSE(guides->hasMarker(89));
+        REQUIRE(undoCalls == 0);
+        REQUIRE(redoCalls == 0);
+        REQUIRE(undo());
+        REQUIRE(undoCalls == 1);
+        REQUIRE(redo());
+        REQUIRE(redoCalls == 1);
+        REQUIRE(guides->hasMarker(110));
+        REQUIRE_FALSE(guides->hasMarker(89));
+        state1();
+    }
+
     SECTION("Insert space test with ungrouped clips")
     {
         // We have clips at 10, 80, 101 on track 1 (length 20 frames each)

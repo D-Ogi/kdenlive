@@ -7,14 +7,12 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "kdenlivesettingsdialog.h"
 #include "core.h"
 #include "dialogs/customcamcorderdialog.h"
-#include "dialogs/profilesdialog.h"
 #include "dialogs/wizard.h"
 #include "doc/kdenlivedoc.h"
 #include "filefilter.h"
 #include "kdenlivesettings.h"
 #include "mainwindow.h"
 #include "monitor/monitor.h"
-#include "monitor/monitorproxy.h"
 #include "pluginssettings.h"
 #include "profiles/profilemodel.hpp"
 #include "profiles/profilerepository.hpp"
@@ -39,10 +37,13 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <kddockwidgets/Config.h>
 
 #include <QAction>
+#include <QAudioDevice>
 #include <QButtonGroup>
 #include <QDir>
 #include <QGuiApplication>
+#include <QHBoxLayout>
 #include <QInputDialog>
+#include <QMediaDevices>
 #include <QRegularExpression>
 #include <QScreen>
 #include <QSize>
@@ -50,11 +51,10 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <QTimer>
 #include <QtConcurrent/QtConcurrentRun>
 
-#include <cstdio>
-#include <cstdlib>
 #include <fcntl.h>
 
 #ifdef USE_JOGSHUTTLE
+#include "jogshuttle/jogshuttle.h"
 #include "jogshuttle/jogshuttleconfig.h"
 #include <QStandardPaths>
 #include <linux/input.h>
@@ -72,7 +72,6 @@ KdenliveSettingsDialog::KdenliveSettingsDialog(QMap<QString, QString> mappable_a
 
     initMiscPage();
     initProjectPage();
-    initProxyPage();
 
     QWidget *p3 = new QWidget;
     m_configTimeline.setupUi(p3);
@@ -84,12 +83,7 @@ KdenliveSettingsDialog::KdenliveSettingsDialog(QMap<QString, QString> mappable_a
 
     initEnviromentPage();
 
-    QWidget *p11 = new QWidget;
-    m_configColors.setupUi(p11);
-    m_pageColors = addPage(p11, i18n("Colors and Markers"), QStringLiteral("color-management"));
-    m_guidesCategories = new GuideCategories(nullptr, this);
-    QVBoxLayout *guidesLayout = new QVBoxLayout(m_configColors.guides_box);
-    guidesLayout->addWidget(m_guidesCategories);
+    initColorsPage();
 
     m_pluginsPage = new PluginsSettings(this);
     connect(m_pluginsPage, &PluginsSettings::openBrowserUrl, this, &KdenliveSettingsDialog::openBrowserUrl);
@@ -171,6 +165,10 @@ bool KdenliveSettingsDialog::initAudioRecDevice()
     if (!selectedDevice.isEmpty() && selectedIndex > -1) {
         m_configCapture.defaultaudiocapture->setCurrentIndex(selectedIndex);
     }
+    connect(m_configCapture.defaultaudiocapture, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged), this, [&]() {
+        updateRecordProperties();
+        updateButtons();
+    });
     return true;
 }
 
@@ -235,13 +233,32 @@ void KdenliveSettingsDialog::initMiscPage()
 
 void KdenliveSettingsDialog::initProjectPage()
 {
-    QWidget *p9 = new QWidget;
-    m_configProject.setupUi(p9);
+    QWidget *pMain = new QWidget;
+    m_configProjectDefaults.setupUi(pMain);
+
+    // Settings tab
+    QWidget *pSettings = new QWidget;
+    m_configProject.setupUi(pSettings);
+
+    // Project folder
+    ProjectStorageType storageType = ProjectStorageType(KdenliveSettings::defaultprojectstoragetype());
+    switch (storageType) {
+    case StoreWithProjectFile:
+        m_configProject.sameproject_folder->setChecked(true);
+        break;
+    case StoreInCustomFolder:
+        m_configProject.customproject_folder->setChecked(true);
+        break;
+    default:
+        m_configProject.default_folder->setChecked(true);
+        break;
+    }
+
     // Timeline preview
     QString currentPreviewData = KdenliveSettings::previewparams().isEmpty()
                                      ? QString()
                                      : QStringLiteral("%1;%2").arg(KdenliveSettings::previewparams(), KdenliveSettings::previewextension());
-    m_tlPreviewProfiles = new EncodingTimelinePreviewProfilesChooser(p9, true, currentPreviewData, false);
+    m_tlPreviewProfiles = new EncodingTimelinePreviewProfilesChooser(pSettings, true, currentPreviewData, false);
     m_configProject.preview_profile_box->addWidget(m_tlPreviewProfiles);
     auto *vbox = new QVBoxLayout;
     m_pw = new ProfileWidget(this);
@@ -257,7 +274,7 @@ void KdenliveSettingsDialog::initProjectPage()
     m_configProject.projecturl->setMode(KFile::Directory);
     m_configProject.projecturl->setUrl(QUrl::fromLocalFile(KdenliveSettings::defaultprojectfolder()));
     connect(m_configProject.projecturl, &KUrlRequester::textChanged, this, &KdenliveSettingsDialog::slotDialogModified);
-    connect(m_configProject.kcfg_customprojectfolder, &QCheckBox::toggled, m_configProject.projecturl, &KUrlRequester::setEnabled);
+    connect(m_configProject.customproject_folder, &QCheckBox::toggled, m_configProject.projecturl, &KUrlRequester::setEnabled);
     connect(m_configProject.kcfg_videotracks, static_cast<void (QSpinBox::*)(int)>(&QSpinBox::valueChanged), this, [this]() {
         if (m_configProject.kcfg_videotracks->value() + m_configProject.kcfg_audiotracks->value() <= 0) {
             m_configProject.kcfg_videotracks->setValue(1);
@@ -269,24 +286,72 @@ void KdenliveSettingsDialog::initProjectPage()
         }
     });
 
-    m_pageProject = addPage(p9, i18n("Project Defaults"), QStringLiteral("project-defaults"));
-}
+    m_configProjectDefaults.layout_settings->addWidget(pSettings);
 
-void KdenliveSettingsDialog::initProxyPage()
-{
-    QWidget *p10 = new QWidget;
-    m_configProxy.setupUi(p10);
-    m_proxyProfiles = new EncodingProfilesChooser(p10, EncodingProfilesManager::ProxyClips, true, QStringLiteral("proxy_profile"));
+    // Proxy tab
+    QWidget *pProxy = new QWidget;
+    m_configProxy.setupUi(pProxy);
+
+    m_proxyProfiles = new EncodingProfilesChooser(pProxy, EncodingProfilesManager::ProxyClips, true, QStringLiteral("proxy_profile"));
     m_configProxy.proxy_profile_box->addWidget(m_proxyProfiles);
-    m_alphaProxyProfiles = new EncodingProfilesChooser(p10, EncodingProfilesManager::ProxyAlphaClips, true, QStringLiteral("alpha_profile"));
+
+    m_alphaProxyProfiles = new EncodingProfilesChooser(pProxy, EncodingProfilesManager::ProxyAlphaClips, true, QStringLiteral("alpha_profile"));
     m_configProxy.alpha_profile_box->addWidget(m_alphaProxyProfiles);
-    addPage(p10, i18n("Proxy Clips"), QStringLiteral("transform-scale"));
+
     connect(m_configProxy.kcfg_generateproxy, &QAbstractButton::toggled, m_configProxy.kcfg_proxyminsize, &QWidget::setEnabled);
     m_configProxy.kcfg_proxyminsize->setEnabled(KdenliveSettings::generateproxy());
     connect(m_configProxy.kcfg_generateimageproxy, &QAbstractButton::toggled, m_configProxy.kcfg_proxyimageminsize, &QWidget::setEnabled);
     m_configProxy.kcfg_proxyimageminsize->setEnabled(KdenliveSettings::generateimageproxy());
     loadExternalProxyProfiles();
     connect(m_configProxy.button_external, &QToolButton::clicked, this, &KdenliveSettingsDialog::configureExternalProxies);
+    QString allowedParams = KdenliveSettings::safeFFmpegParams().join(QLatin1Char(','));
+    m_configProxy.allowedProxyParams->setPlainText(allowedParams);
+    connect(m_configProxy.allowedProxyParams, &QPlainTextEdit::textChanged, this, &KdenliveSettingsDialog::slotDialogModified);
+    connect(m_configProxy.resetProxyParams, &QPushButton::clicked, this, [this]() {
+        // Default to empty
+        m_configProxy.allowedProxyParams->clear();
+    });
+
+    m_configProjectDefaults.layout_proxy->addWidget(pProxy);
+
+    // Markers tab
+    QWidget *pMarkers = new QWidget;
+    m_configMarkers.setupUi(pMarkers);
+
+    m_guidesCategories = new GuideCategories(nullptr, this);
+    m_projectBinTagsCategories = new GuideCategories(nullptr, this, true);
+    auto *categoriesLayout = new QHBoxLayout(m_configMarkers.guides_box);
+    categoriesLayout->setContentsMargins(0, 0, 0, 0);
+    categoriesLayout->setSpacing(12);
+    categoriesLayout->addWidget(m_guidesCategories, 1);
+    categoriesLayout->addWidget(m_projectBinTagsCategories, 1);
+    m_configProjectDefaults.layout_markers->addWidget(pMarkers);
+
+    m_pageProject = addPage(pMain, i18n("Project Defaults"), QStringLiteral("project-defaults"));
+}
+
+void KdenliveSettingsDialog::initColorsPage()
+{
+    QWidget *p11 = new QWidget;
+    m_configColors.setupUi(p11);
+
+    // Initialize clip color buttons with live computed colors
+    if (auto *tc = pCore->window()->getCurrentTimeline()->controller()) {
+        m_configColors.videoColor->setColor(tc->getTimelineClipColor(ClipType::Video));
+        m_configColors.audioColor->setColor(tc->getTimelineClipColor(ClipType::Audio));
+        m_configColors.titleColor->setColor(tc->getTimelineClipColor(ClipType::Text));
+        m_configColors.imageColor->setColor(tc->getTimelineClipColor(ClipType::Image));
+        m_configColors.slideshowColor->setColor(tc->getTimelineClipColor(ClipType::SlideShow));
+        connect(m_configColors.resetClipColors, &QPushButton::clicked, this, [this, tc]() {
+            m_configColors.videoColor->setColor(tc->getDefaultClipColor(ClipType::Video));
+            m_configColors.audioColor->setColor(tc->getDefaultClipColor(ClipType::Audio));
+            m_configColors.titleColor->setColor(tc->getDefaultClipColor(ClipType::Text));
+            m_configColors.imageColor->setColor(tc->getDefaultClipColor(ClipType::Image));
+            m_configColors.slideshowColor->setColor(tc->getDefaultClipColor(ClipType::SlideShow));
+        });
+    }
+
+    m_pageColors = addPage(p11, i18n("Colors and Grid"), QStringLiteral("color-management"));
 }
 
 void KdenliveSettingsDialog::configureExternalProxies()
@@ -313,12 +378,19 @@ void KdenliveSettingsDialog::initEnviromentPage()
     m_configEnv.tmppathurl->lineEdit()->setObjectName(QStringLiteral("kcfg_currenttmpfolder"));
     m_configEnv.capturefolderurl->setMode(KFile::Directory);
     m_configEnv.capturefolderurl->lineEdit()->setObjectName(QStringLiteral("kcfg_capturefolder"));
+
     KdenliveSettingsDialog::slotRevealCaptureFolder(KdenliveSettings::capturetoprojectfolder());
     m_configEnv.kcfg_capturetoprojectfolder->setItemText(0, i18n("Use default folder: %1", QStandardPaths::writableLocation(QStandardPaths::MoviesLocation)));
-    if (KdenliveSettings::customprojectfolder()) {
+
+    if (KdenliveSettings::defaultprojectstoragetype() == StoreWithProjectFile) {
+        m_configEnv.kcfg_videotodefaultfolder->setItemText(KdenliveDoc::SaveToProjectFolder, i18n("Always use active project folder"));
+        m_configEnv.kcfg_capturetoprojectfolder->setItemText(1, i18n("Always use active project folder"));
+    } else if (KdenliveSettings::defaultprojectstoragetype() == StoreInCustomFolder) {
+        m_configEnv.kcfg_videotodefaultfolder->setItemText(KdenliveDoc::SaveToProjectFolder,
+                                                           i18n("Always use project folder: %1", KdenliveSettings::defaultprojectfolder()));
         m_configEnv.kcfg_capturetoprojectfolder->setItemText(1, i18n("Always use project folder: %1", KdenliveSettings::defaultprojectfolder()));
     } else {
-        m_configEnv.kcfg_capturetoprojectfolder->setItemText(1, i18n("Always use active project folder"));
+        // Default
     }
     connect(m_configEnv.kcfg_capturetoprojectfolder, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             &KdenliveSettingsDialog::slotRevealCaptureFolder);
@@ -332,21 +404,49 @@ void KdenliveSettingsDialog::initEnviromentPage()
     connect(m_configEnv.kcfg_librarytodefaultfolder, &QAbstractButton::clicked, this, &KdenliveSettingsDialog::slotEnableLibraryFolder);
 
     m_configEnv.kcfg_proxythreads->setMaximum(qMax(1, QThread::idealThreadCount() - 1));
+    // Warn about too low values when the low memory threshold is not automatic
+    m_configEnv.lowMemoryWarning->setVisible(KdenliveSettings::lowMemoryThreshold() > 0);
+    connect(m_configEnv.kcfg_lowMemoryThreshold, &QSpinBox::valueChanged, this, [this](int value) { m_configEnv.lowMemoryWarning->setVisible(value > 0); });
 
     // Script rendering files folder
     m_configEnv.videofolderurl->setMode(KFile::Directory);
     m_configEnv.videofolderurl->lineEdit()->setObjectName(QStringLiteral("kcfg_videofolder"));
     m_configEnv.videofolderurl->setEnabled(KdenliveSettings::videotodefaultfolder() == KdenliveDoc::SaveToCustomFolder);
     m_configEnv.videofolderurl->setPlaceholderText(QStandardPaths::writableLocation(QStandardPaths::MoviesLocation));
-    m_configEnv.kcfg_videotodefaultfolder->setItemText(KdenliveDoc::SaveToVideoFolder,
-                                                       i18n("Use default folder: %1", QStandardPaths::writableLocation(QStandardPaths::MoviesLocation)));
-    if (KdenliveSettings::customprojectfolder()) {
+
+    if (KdenliveSettings::defaultprojectstoragetype() == StoreWithProjectFile) {
+        m_configEnv.kcfg_videotodefaultfolder->setItemText(KdenliveDoc::SaveToProjectFolder, i18n("Always use active project folder"));
+        m_configEnv.kcfg_capturetoprojectfolder->setItemText(1, i18n("Always use active project folder"));
+    } else if (KdenliveSettings::defaultprojectstoragetype() == StoreInCustomFolder) {
         m_configEnv.kcfg_videotodefaultfolder->setItemText(KdenliveDoc::SaveToProjectFolder,
                                                            i18n("Always use project folder: %1", KdenliveSettings::defaultprojectfolder()));
+        m_configEnv.kcfg_capturetoprojectfolder->setItemText(1, i18n("Always use project folder: %1", KdenliveSettings::defaultprojectfolder()));
     } else {
-        m_configEnv.kcfg_videotodefaultfolder->setItemText(KdenliveDoc::SaveToProjectFolder, i18n("Always use active project folder"));
+        // Default
     }
+
+    m_configEnv.kcfg_videotodefaultfolder->setItemText(KdenliveDoc::SaveToVideoFolder,
+                                                       i18n("Use default folder: %1", QStandardPaths::writableLocation(QStandardPaths::MoviesLocation)));
     connect(m_configEnv.kcfg_videotodefaultfolder, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &KdenliveSettingsDialog::slotEnableVideoFolder);
+
+    // Window drag behavior on non KDE desktops
+    if (qgetenv("XDG_CURRENT_DESKTOP") == QLatin1String("KDE")) {
+        m_configEnv.dragFromTitlebarOnly->setVisible(false);
+        m_configEnv.kcontextualhelpbutton->setVisible(false);
+    } else {
+        auto cfg = KSharedConfig::openConfig(QStringLiteral("breezerc"), KConfig::SimpleConfig, QStandardPaths::GenericConfigLocation);
+        KConfigGroup group(cfg, "Style");
+        if (group.readEntry(QStringLiteral("WindowDragMode")) == QLatin1String("WD_NONE")) {
+            m_configEnv.dragFromTitlebarOnly->setChecked(true);
+            m_breezeDragFromTitlebarOnly = true;
+        }
+        KSharedConfigPtr config = KSharedConfig::openConfig();
+        KConfigGroup settingsGroup(config, "KDE");
+        const QString currentStyle = settingsGroup.readEntry(QStringLiteral("widgetStyle")).toLower();
+        if (!currentStyle.isEmpty() && currentStyle != QLatin1String("breeze")) {
+            m_configEnv.dragFromTitlebarOnly->setEnabled(false);
+        }
+    }
 
     // Mime types
     QStringList mimes = FileFilter::getExtensions();
@@ -356,6 +456,7 @@ void KdenliveSettingsDialog::initEnviromentPage()
     connect(m_configEnv.kp_image, &QAbstractButton::clicked, this, &KdenliveSettingsDialog::slotEditImageApplication);
     connect(m_configEnv.kp_audio, &QAbstractButton::clicked, this, &KdenliveSettingsDialog::slotEditAudioApplication);
     connect(m_configEnv.kp_anim, &QAbstractButton::clicked, this, &KdenliveSettingsDialog::slotEditGlaxnimateApplication);
+    connect(m_configEnv.kp_video, &QAbstractButton::clicked, this, &KdenliveSettingsDialog::slotEditVideoApplication);
 
     m_pageEnv = addPage(p2, i18n("Environment"), QStringLiteral("application-x-executable-script"));
 #if defined Q_OS_MAC
@@ -364,43 +465,168 @@ void KdenliveSettingsDialog::initEnviromentPage()
 #endif
 }
 
+void KdenliveSettingsDialog::slotUpdateBreezeDrag(bool dragOnTitleBar)
+{
+    auto cfg = KSharedConfig::openConfig(QStringLiteral("breezerc"), KConfig::SimpleConfig, QStandardPaths::GenericConfigLocation);
+    KConfigGroup group(cfg, "Style");
+    if (!dragOnTitleBar) {
+        // Revert to default behavior
+        group.deleteEntry(QStringLiteral("WindowDragMode"));
+    } else {
+        // Drag through title bar only
+        group.writeEntry(QStringLiteral("WindowDragMode"), QStringLiteral("WD_NONE"));
+    }
+    cfg->sync();
+    // Ensure Breeze style directly updates its configuration
+    QEvent event(QEvent::ApplicationPaletteChange);
+    qApp->sendEvent(qApp, &event);
+}
+
 void KdenliveSettingsDialog::initCapturePage()
 {
-    m_configCapture.label->setVisible(false);
-    m_configCapture.kcfg_defaultcapture->setVisible(false);
-    m_configCapture.tabWidget->setCurrentIndex(KdenliveSettings::defaultcapture());
-#ifdef Q_WS_MAC
-    m_configCapture.tabWidget->setEnabled(false);
-    m_configCapture.kcfg_defaultcapture->setEnabled(false);
-    m_configCapture.label->setText(i18n("Capture is not yet available on Mac OS X."));
-#endif
+    m_configCapture.tabWidget->setTabVisible(2, false);
 
     connect(m_configCapture.kcfg_grab_capture_type, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged), this,
             &KdenliveSettingsDialog::slotUpdateGrabRegionStatus);
 
     slotUpdateGrabRegionStatus();
 
-    // audio capture channels
-    m_configCapture.audiocapturechannels->clear();
-    m_configCapture.audiocapturechannels->addItem(i18n("Mono (1 channel)"), 1);
-    m_configCapture.audiocapturechannels->addItem(i18n("Stereo (2 channels)"), 2);
+    // Init audio capture device
+    initAudioRecDevice();
 
-    int channelsIndex = m_configCapture.audiocapturechannels->findData(KdenliveSettings::audiocapturechannels());
-    m_configCapture.audiocapturechannels->setCurrentIndex(qMax(channelsIndex, 0));
+    // Fill channels and sample rate with supported values
+    updateRecordProperties();
+
+    // Ensure changes to channels / sample rate trigger a changed signal
     connect(m_configCapture.audiocapturechannels, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged), this, [&]() { updateButtons(); });
-    // audio capture sample rate
-    m_configCapture.audiocapturesamplerate->clear();
-    m_configCapture.audiocapturesamplerate->addItem(i18n("44100 Hz"), 44100);
-    m_configCapture.audiocapturesamplerate->addItem(i18n("48000 Hz"), 48000);
-
-    int sampleRateIndex = m_configCapture.audiocapturesamplerate->findData(KdenliveSettings::audiocapturesamplerate());
-    m_configCapture.audiocapturesamplerate->setCurrentIndex(qMax(sampleRateIndex, 0));
     connect(m_configCapture.audiocapturesamplerate, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged), this, [&]() { updateButtons(); });
+    connect(m_configCapture.audiocapturesampleformat, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged), this, [&]() { updateButtons(); });
 
     m_configCapture.labelNoAudioDevices->setVisible(false);
 
-    initAudioRecDevice();
+    connect(m_configCapture.audiocapturedefaults, &QPushButton::clicked, this, &KdenliveSettingsDialog::useRecordDefault);
+
     getBlackMagicDeviceList(m_configCapture.kcfg_decklink_capturedevice);
+}
+
+void KdenliveSettingsDialog::useRecordDefault()
+{
+    const QString device = m_configCapture.defaultaudiocapture->currentText();
+    QAudioDevice deviceInfo = QMediaDevices::defaultAudioInput();
+    const auto deviceInfos = QMediaDevices::audioInputs();
+    for (const QAudioDevice &devInfo : deviceInfos) {
+        qDebug() << "Found device : " << devInfo.description();
+        if (devInfo.description() == device) {
+            deviceInfo = devInfo;
+            qDebug() << "Monitoring using device : " << devInfo.description();
+            break;
+        }
+    }
+    if (deviceInfo.isNull()) {
+        return;
+    }
+    QAudioFormat defaultFormat = deviceInfo.preferredFormat();
+    int ix = m_configCapture.audiocapturechannels->findData(defaultFormat.channelCount());
+    if (ix > -1) {
+        m_configCapture.audiocapturechannels->setCurrentIndex(ix);
+    }
+    ix = m_configCapture.audiocapturesamplerate->findData(defaultFormat.sampleRate());
+    if (ix > -1) {
+        m_configCapture.audiocapturesamplerate->setCurrentIndex(ix);
+    }
+    ix = m_configCapture.audiocapturesampleformat->findData(defaultFormat.sampleFormat());
+    if (ix > -1) {
+        m_configCapture.audiocapturesampleformat->setCurrentIndex(ix);
+    }
+}
+
+void KdenliveSettingsDialog::updateRecordProperties()
+{
+    // Find active device
+    const QString device = m_configCapture.defaultaudiocapture->currentText();
+    QAudioDevice deviceInfo = QMediaDevices::defaultAudioInput();
+    const auto deviceInfos = QMediaDevices::audioInputs();
+    for (const QAudioDevice &devInfo : deviceInfos) {
+        qDebug() << "Found device : " << devInfo.description();
+        if (devInfo.description() == device) {
+            deviceInfo = devInfo;
+            qDebug() << "Monitoring using device : " << devInfo.description();
+            break;
+        }
+    }
+    if (deviceInfo.isNull()) {
+        m_configCapture.audiocapturechannels->setEnabled(false);
+        m_configCapture.audiocapturesamplerate->setEnabled(false);
+        m_configCapture.audiocapturesampleformat->setEnabled(false);
+        m_configCapture.audiocapturedefaults->setEnabled(false);
+    }
+    m_configCapture.audiocapturechannels->setEnabled(true);
+    m_configCapture.audiocapturesamplerate->setEnabled(true);
+    m_configCapture.audiocapturesampleformat->setEnabled(true);
+    m_configCapture.audiocapturedefaults->setEnabled(true);
+
+    // Supported audio channels
+    m_configCapture.audiocapturechannels->clear();
+    int min = deviceInfo.minimumChannelCount();
+    // Max channel count seems to frequently go up to 32, which is probably incorrect, limit to 6
+    int max = qMin(6, deviceInfo.maximumChannelCount());
+    if (min < 2) {
+        m_configCapture.audiocapturechannels->addItem(i18n("Mono (1 channel)"), 1);
+    }
+    if (max > 1) {
+        m_configCapture.audiocapturechannels->addItem(i18n("Stereo (2 channels)"), 2);
+    }
+    for (int i = 3; i <= max; i++) {
+        m_configCapture.audiocapturechannels->addItem(i18n("%1 channels", i), i);
+    }
+    int channelsIndex = m_configCapture.audiocapturechannels->findData(KdenliveSettings::audiocapturechannels());
+    m_configCapture.audiocapturechannels->setCurrentIndex(qMax(channelsIndex, 0));
+
+    // Default audio capture sample rate
+    m_configCapture.audiocapturesamplerate->clear();
+    min = deviceInfo.minimumSampleRate();
+    max = deviceInfo.maximumSampleRate();
+
+    if (max < 44100) {
+        m_configCapture.audiocapturesamplerate->addItem(i18n("%1 Hz", max), max);
+    } else {
+        if (min <= 44100) {
+            m_configCapture.audiocapturesamplerate->addItem(i18n("44100 Hz"), 44100);
+        }
+        if (max >= 48000) {
+            m_configCapture.audiocapturesamplerate->addItem(i18n("48000 Hz"), 48000);
+        }
+        if (max >= 96000) {
+            m_configCapture.audiocapturesamplerate->addItem(i18n("96000 Hz"), 96000);
+        }
+    }
+
+    int sampleRateIndex = m_configCapture.audiocapturesamplerate->findData(KdenliveSettings::audiocapturesamplerate());
+    m_configCapture.audiocapturesamplerate->setCurrentIndex(qMax(sampleRateIndex, 0));
+
+    // Default audio capture sample formats
+    m_configCapture.audiocapturesampleformat->clear();
+    QList<QAudioFormat::SampleFormat> sampleFormats = deviceInfo.supportedSampleFormats();
+    for (auto &fm : sampleFormats) {
+        switch (fm) {
+        case QAudioFormat::UInt8:
+            m_configCapture.audiocapturesampleformat->addItem(i18n("Unsigned 8 bit"), QAudioFormat::UInt8);
+            break;
+        case QAudioFormat::Int16:
+            m_configCapture.audiocapturesampleformat->addItem(i18n("Signed 16 bit"), QAudioFormat::Int16);
+            break;
+        case QAudioFormat::Int32:
+            m_configCapture.audiocapturesampleformat->addItem(i18n("Signed 32 bit"), QAudioFormat::Int32);
+            break;
+        case QAudioFormat::Float:
+            m_configCapture.audiocapturesampleformat->addItem(i18n("Float"), QAudioFormat::Float);
+            break;
+        default:
+            break;
+        }
+    }
+    int sampleFormatIndex = m_configCapture.audiocapturesampleformat->findData(KdenliveSettings::audiocapturesampleformat());
+    m_configCapture.audiocapturesampleformat->setCurrentIndex(qMax(sampleFormatIndex, 0));
 }
 
 void KdenliveSettingsDialog::initJogShuttlePage()
@@ -408,11 +634,7 @@ void KdenliveSettingsDialog::initJogShuttlePage()
     QWidget *p6 = new QWidget;
     m_configShuttle.setupUi(p6);
 #ifdef USE_JOGSHUTTLE
-#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
     connect(m_configShuttle.kcfg_enableshuttle, &QCheckBox::checkStateChanged, this, &KdenliveSettingsDialog::slotCheckShuttle);
-#else
-    connect(m_configShuttle.kcfg_enableshuttle, &QCheckBox::stateChanged, this, &KdenliveSettingsDialog::slotCheckShuttle);
-#endif
     connect(m_configShuttle.shuttledevicelist, SIGNAL(activated(int)), this, SLOT(slotUpdateShuttleDevice(int)));
     connect(m_configShuttle.toolBtnReload, &QAbstractButton::clicked, this, &KdenliveSettingsDialog::slotReloadShuttleDevices);
 
@@ -448,7 +670,7 @@ void KdenliveSettingsDialog::initJogShuttlePage()
 #if defined(Q_OS_WIN)
     m_configShuttle.shuttledisabled->setText(i18n("For device configuration see <a "
                                                   "href=\"https://docs.kdenlive.org/getting_started/configure_kdenlive/configuration_jogshuttle.html"
-                                                  "#windows?mtm_campaign=kdenlive_inapp&mtm_kwd=jogshuttle_settings\">our "
+                                                  "#windows?utm_campaign=kdenlive_inapp&utm_term=jogshuttle_settings\">our "
                                                   "documentation</a>."));
     connect(m_configShuttle.shuttledisabled, &QLabel::linkActivated, this, &KdenliveSettingsDialog::openBrowserUrl);
 #endif
@@ -477,11 +699,7 @@ void KdenliveSettingsDialog::initTranscodePage()
     connect(m_configTranscode.profile_description, &QLineEdit::textChanged, this, &KdenliveSettingsDialog::slotEnableTranscodeUpdate);
     connect(m_configTranscode.profile_extension, &QLineEdit::textChanged, this, &KdenliveSettingsDialog::slotEnableTranscodeUpdate);
     connect(m_configTranscode.profile_parameters, &QPlainTextEdit::textChanged, this, &KdenliveSettingsDialog::slotEnableTranscodeUpdate);
-#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
     connect(m_configTranscode.profile_audioonly, &QCheckBox::checkStateChanged, this, &KdenliveSettingsDialog::slotEnableTranscodeUpdate);
-#else
-    connect(m_configTranscode.profile_audioonly, &QCheckBox::stateChanged, this, &KdenliveSettingsDialog::slotEnableTranscodeUpdate);
-#endif
 
     connect(m_configTranscode.button_update, &QAbstractButton::pressed, this, &KdenliveSettingsDialog::slotUpdateTranscodingProfile);
 
@@ -812,6 +1030,7 @@ void KdenliveSettingsDialog::showPage(Kdenlive::ConfigPage page, int option)
         break;
     case Kdenlive::PageProjectDefaults:
         setCurrentPage(m_pageProject);
+        m_configProjectDefaults.tabWidget->setCurrentIndex(option);
         break;
     case Kdenlive::PageColorsGuides:
         setCurrentPage(m_pageColors);
@@ -850,6 +1069,14 @@ void KdenliveSettingsDialog::slotEditGlaxnimateApplication()
     QUrl url = KUrlRequesterDialog::getUrl(QUrl::fromLocalFile(KdenliveSettings::glaxnimatePath()), this, i18n("Enter path to the Glaxnimate application"));
     if (!url.isEmpty()) {
         m_configEnv.kcfg_glaxnimatePath->setText(url.toLocalFile());
+    }
+}
+
+void KdenliveSettingsDialog::slotEditVideoApplication()
+{
+    QUrl url = KUrlRequesterDialog::getUrl(QUrl::fromLocalFile(KdenliveSettings::defaultvideoapp()), this, i18n("Enter path to the video editing application"));
+    if (!url.isEmpty()) {
+        m_configEnv.kcfg_defaultvideoapp->setText(url.toLocalFile());
     }
 }
 
@@ -969,6 +1196,7 @@ void KdenliveSettingsDialog::updateExternalApps()
     m_configEnv.kcfg_defaultimageapp->setText(KdenliveSettings::defaultimageapp());
     m_configEnv.kcfg_defaultaudioapp->setText(KdenliveSettings::defaultaudioapp());
     m_configEnv.kcfg_glaxnimatePath->setText(KdenliveSettings::glaxnimatePath());
+    m_configEnv.kcfg_defaultvideoapp->setText(KdenliveSettings::defaultvideoapp());
 }
 
 void KdenliveSettingsDialog::updateSettings()
@@ -1014,34 +1242,43 @@ void KdenliveSettingsDialog::updateSettings()
     if (KdenliveSettings::guidesCategories() != updatedGuides) {
         KdenliveSettings::setGuidesCategories(updatedGuides);
     }
-
+    // Persist Project Bin tag defaults independently of marker categories.
+    const QStringList updatedProjectBinTags = m_projectBinTagsCategories->updatedGuides();
+    if (KdenliveSettings::projectBinTags() != updatedProjectBinTags) {
+        KdenliveSettings::setProjectBinTags(updatedProjectBinTags);
+    }
     /*if (m_configShuttle.shuttledevicelist->count() > 0) {
     QString device = m_configShuttle.shuttledevicelist->itemData(m_configShuttle.shuttledevicelist->currentIndex()).toString();
     if (device != KdenliveSettings::shuttledevice()) KdenliveSettings::setShuttledevice(device);
     }*/
     m_tlPreviewProfiles->hideMessage();
-    if (m_configProject.projecturl->url().toLocalFile() != KdenliveSettings::defaultprojectfolder()) {
-        KdenliveSettings::setDefaultprojectfolder(m_configProject.projecturl->url().toLocalFile());
-        if (!KdenliveSettings::sameprojectfolder()) {
-            m_configEnv.kcfg_videotodefaultfolder->setItemText(KdenliveDoc::SaveToProjectFolder,
-                                                               i18n("Always use project folder: %1", KdenliveSettings::defaultprojectfolder()));
-            m_configEnv.kcfg_capturetoprojectfolder->setItemText(1, i18n("Always use project folder: %1", KdenliveSettings::defaultprojectfolder()));
-        }
+
+    ProjectStorageType storageType = StoreUndefined;
+    if (m_configProject.default_folder->isChecked()) {
+        storageType = StoreInDefaultLocation;
+    } else if (m_configProject.sameproject_folder->isChecked()) {
+        storageType = StoreWithProjectFile;
+    } else if (m_configProject.customproject_folder->isChecked()) {
+        storageType = StoreInCustomFolder;
     }
+
+    KdenliveSettings::setDefaultprojectstoragetype(int(storageType));
 
     if (m_configMisc.kcfg_enableBuiltInEffects->isChecked() != KdenliveSettings::enableBuiltInEffects()) {
         KdenliveSettings::setEnableBuiltInEffects(m_configMisc.kcfg_enableBuiltInEffects->isChecked());
         pCore->window()->reloadAssetPanel();
     }
 
-    if (m_configProject.kcfg_customprojectfolder->isChecked() != KdenliveSettings::customprojectfolder()) {
-        if (KdenliveSettings::customprojectfolder()) {
+    if (storageType != KdenliveSettings::defaultprojectstoragetype()) {
+        if (storageType == StoreWithProjectFile) {
             m_configEnv.kcfg_videotodefaultfolder->setItemText(KdenliveDoc::SaveToProjectFolder, i18n("Always use active project folder"));
             m_configEnv.kcfg_capturetoprojectfolder->setItemText(1, i18n("Always use active project folder"));
-        } else {
+        } else if (storageType == StoreInCustomFolder) {
             m_configEnv.kcfg_videotodefaultfolder->setItemText(KdenliveDoc::SaveToProjectFolder,
                                                                i18n("Always use project folder: %1", KdenliveSettings::defaultprojectfolder()));
             m_configEnv.kcfg_capturetoprojectfolder->setItemText(1, i18n("Always use project folder: %1", KdenliveSettings::defaultprojectfolder()));
+        } else {
+            // Default
         }
     }
 
@@ -1084,12 +1321,16 @@ void KdenliveSettingsDialog::updateSettings()
     // Check audio capture changes
     if (KdenliveSettings::audiocapturechannels() != m_configCapture.audiocapturechannels->currentData().toInt() ||
         KdenliveSettings::audiocapturevolume() != m_configCapture.kcfg_audiocapturevolume->value() ||
-        KdenliveSettings::audiocapturesamplerate() != m_configCapture.audiocapturesamplerate->currentData().toInt()) {
+        KdenliveSettings::audiocapturesamplerate() != m_configCapture.audiocapturesamplerate->currentData().toInt() ||
+        KdenliveSettings::audiocapturesampleformat() != m_configCapture.audiocapturesampleformat->currentData().toInt()) {
         KdenliveSettings::setAudiocapturechannels(m_configCapture.audiocapturechannels->currentData().toInt());
         KdenliveSettings::setAudiocapturevolume(m_configCapture.kcfg_audiocapturevolume->value());
         KdenliveSettings::setAudiocapturesamplerate(m_configCapture.audiocapturesamplerate->currentData().toInt());
-        pCore->resetAudioMonitoring();
-    } else if (audioRecDeviceChanged) {
+        KdenliveSettings::setAudiocapturesampleformat(m_configCapture.audiocapturesampleformat->currentData().toInt());
+        audioRecDeviceChanged = true;
+    }
+
+    if (audioRecDeviceChanged) {
         pCore->resetAudioMonitoring();
     }
 
@@ -1147,6 +1388,11 @@ void KdenliveSettingsDialog::updateSettings()
     string = m_tlPreviewProfiles->currentExtension();
     if (string != KdenliveSettings::previewextension()) {
         KdenliveSettings::setPreviewextension(string);
+    }
+
+    // Breeze drag
+    if (m_configEnv.dragFromTitlebarOnly->isChecked() != m_breezeDragFromTitlebarOnly) {
+        slotUpdateBreezeDrag(m_configEnv.dragFromTitlebarOnly->isChecked());
     }
 
     // Autosave
@@ -1211,6 +1457,53 @@ void KdenliveSettingsDialog::updateSettings()
         KdenliveSettings::setThumbColor2(m_configColors.kcfg_thumbColor2->color());
     }
 
+    bool colorsChanged = false;
+    if (auto *tc = pCore->window()->getCurrentTimeline()->controller()) {
+        QColor videoCol = m_configColors.videoColor->color();
+        QColor videoDefault = tc->getDefaultClipColor(ClipType::Video);
+        QColor videoToStore = (videoCol == videoDefault) ? QColor(0,0,0,0) : videoCol;
+        if (videoToStore != KdenliveSettings::videoColor()) {
+            KdenliveSettings::setVideoColor(videoToStore);
+            colorsChanged = true;
+        }
+
+        QColor audioCol = m_configColors.audioColor->color();
+        QColor audioDefault = tc->getDefaultClipColor(ClipType::Audio);
+        QColor audioToStore = (audioCol == audioDefault) ? QColor(0,0,0,0) : audioCol;
+        if (audioToStore != KdenliveSettings::audioColor()) {
+            KdenliveSettings::setAudioColor(audioToStore);
+            colorsChanged = true;
+        }
+
+        QColor titleCol = m_configColors.titleColor->color();
+        QColor titleDefault = tc->getDefaultClipColor(ClipType::Text);
+        QColor titleToStore = (titleCol == titleDefault) ? QColor(0,0,0,0) : titleCol;
+        if (titleToStore != KdenliveSettings::titleColor()) {
+            KdenliveSettings::setTitleColor(titleToStore);
+            colorsChanged = true;
+        }
+
+        QColor imageCol = m_configColors.imageColor->color();
+        QColor imageDefault = tc->getDefaultClipColor(ClipType::Image);
+        QColor imageToStore = (imageCol == imageDefault) ? QColor(0,0,0,0) : imageCol;
+        if (imageToStore != KdenliveSettings::imageColor()) {
+            KdenliveSettings::setImageColor(imageToStore);
+            colorsChanged = true;
+        }
+
+        QColor slideshowCol = m_configColors.slideshowColor->color();
+        QColor slideshowDefault = tc->getDefaultClipColor(ClipType::SlideShow);
+        QColor slideshowToStore = (slideshowCol == slideshowDefault) ? QColor(0,0,0,0) : slideshowCol;
+        if (slideshowToStore != KdenliveSettings::slideshowColor()) {
+            KdenliveSettings::setSlideshowColor(slideshowToStore);
+            colorsChanged = true;
+        }
+
+        if (colorsChanged) {
+            Q_EMIT tc->colorsChanged();
+        }
+    }
+
     if (m_configColors.kcfg_overlayColor->color() != KdenliveSettings::overlayColor()) {
         KdenliveSettings::setOverlayColor(m_configColors.kcfg_overlayColor->color());
     }
@@ -1236,6 +1529,11 @@ void KdenliveSettingsDialog::updateSettings()
         // The transcoding profiles were modified, save.
         m_modified = false;
         saveTranscodeProfiles();
+    }
+
+    const QStringList proxyParams = m_configProxy.allowedProxyParams->toPlainText().split(QLatin1Char(','));
+    if (proxyParams != KdenliveSettings::safeFFmpegParams()) {
+        KdenliveSettings::setSafeFFmpegParams(proxyParams);
     }
 
 #ifdef USE_JOGSHUTTLE
@@ -1496,10 +1794,17 @@ bool KdenliveSettingsDialog::hasChanged()
     if (m_modified || m_shuttleModified) {
         return true;
     }
+
+    if (KdenliveSettings::defaultaudiocapture() != m_configCapture.defaultaudiocapture->currentText()) {
+        return true;
+    }
     if (KdenliveSettings::audiocapturechannels() != m_configCapture.audiocapturechannels->currentData().toInt()) {
         return true;
     }
     if (KdenliveSettings::audiocapturesamplerate() != m_configCapture.audiocapturesamplerate->currentData().toInt()) {
+        return true;
+    }
+    if (KdenliveSettings::audiocapturesampleformat() != m_configCapture.audiocapturesampleformat->currentData().toInt()) {
         return true;
     }
     return KConfigDialog::hasChanged();

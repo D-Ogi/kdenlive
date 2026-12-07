@@ -150,6 +150,7 @@ private:
     AbstractMonitor *m_activeMonitor{nullptr};
     QList<AbstractMonitor *> m_monitorsList;
     KDualAction *m_muteAction;
+    KDualAction *m_playAction{nullptr};
     QAction *m_multiTrack{nullptr};
     /** @brief The currently active track for multitrack mode */
     int m_activeMultiTrack;
@@ -166,8 +167,6 @@ Q_SIGNALS:
     void updateOverlayInfos(int, int);
     /** @brief info is available for audio spectrum widget */
     void frameDisplayed(const SharedFrame &);
-    /** @brief Triggered when the project monitor is paused (used to reset stored audiomixer data */
-    void cleanMixer();
     /** @brief Update monitor preview resolution */
     void updatePreviewScaling();
     /** @brief monitor scaling was changed, update select action */

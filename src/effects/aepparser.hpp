@@ -12,7 +12,8 @@
 /**
  * @brief Single parameter extracted from an AE effect.
  */
-struct AEParam {
+struct AEParam
+{
     QString id;          ///< e.g. "ADBE Optics Compensation-0001"
     QString displayName; ///< e.g. "Field Of View (FOV)"
     double value{0.0};   ///< First BE double from cdat chunk
@@ -21,7 +22,8 @@ struct AEParam {
 /**
  * @brief One After Effects effect with its match-name and parameters.
  */
-struct AEEffect {
+struct AEEffect
+{
     QString matchName; ///< e.g. "ADBE Optics Compensation"
     QVector<AEParam> params;
 };
@@ -29,7 +31,8 @@ struct AEEffect {
 /**
  * @brief An Effect Parade — one per AE layer, contains a chain of effects.
  */
-struct AEEffectParade {
+struct AEEffectParade
+{
     QVector<AEEffect> effects;
 };
 

@@ -3,6 +3,8 @@
     SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 */
 
+pragma ComponentBehavior: Bound
+
 import QtQuick.Controls 2.15
 import QtQuick 2.15
 
@@ -12,6 +14,7 @@ Rectangle {
     property int subcount: 0
     anchors.fill: parent
     property int size: Math.min(width, height)
+    signal stopCountdown()
     color: Qt.rgba(0, 0, 0, 0.5)
     Timer {
         id: countdownTimer
@@ -24,7 +27,7 @@ Rectangle {
                 counter.subcount = 0
                 counter.countdown--
                 if (counter.countdown == 0) {
-                    root.stopCountdown()
+                    counter.stopCountdown()
                 }
             }
         }
@@ -43,6 +46,8 @@ Rectangle {
         model: 4
         anchors.fill: parent
         delegate: Label {
+            required property int index
+            required property int modelData
             anchors.centerIn: parent
             visible: counter.countdown <= index
             opacity: counter.countdown == index ? 1 : 0.4

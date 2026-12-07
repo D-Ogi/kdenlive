@@ -13,10 +13,6 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "core.h"
 #include "effects/effectsrepository.hpp"
 #include "mainwindow.h"
-#include "widgets/doublewidget.h"
-#include "widgets/positionwidget.h"
-
-#include "kdenlivesettings.h"
 #include <KIO/RenameDialog>
 #include <KMessageBox>
 #include <QPushButton>
@@ -57,6 +53,9 @@ ClipStabilize::ClipStabilize(const std::vector<QString> &binIds, QString filterN
         preset_button->setMenu(m_view->presetMenu());
     }
     connect(config_button, &QToolButton::clicked, this, [&]() { pCore->window()->manageClipJobs(AbstractTask::STABILIZEJOB, this); });
+
+    connect(buttonBox->button(QDialogButtonBox::Help), &QPushButton::clicked, this,
+            []() { pCore->openLink(QUrl(QStringLiteral("https://docs.kdenlive.org/en/user_interface/menu/media_menu.html#stabilize"))); });
 
     connect(buttonBox->button(QDialogButtonBox::Ok), &QPushButton::clicked, this, &QDialog::accept);
     adjustSize();

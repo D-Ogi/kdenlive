@@ -71,8 +71,6 @@ public:
     void addRemoveKeyframe();
     /** @brief Used to pass a standard action like copy or paste to the effect stack widget */
     void sendStandardCommand(int command);
-    /** @brief WHen in mask mode, don't allow switching */
-    bool isLocked() const;
     /** @brief The drag pos, null if not dragging */
     QPoint dragPos;
 
@@ -125,7 +123,7 @@ private:
     QSize m_sourceFrameSize;
     const QString getStyleSheet();
     /** @brief Start drag operation on a CollapsibleEffectView */
-    void startDrag(const QPixmap pix, const QString assetId, ObjectId sourceObject, int row, bool singleTarget = false);
+    void startDrag(const QPixmap pix, const QString assetId, ObjectId sourceObject, int row, Qt::KeyboardModifiers modifiers);
 
     void destroyBuildinWidget();
     void constructBuildinWidget();

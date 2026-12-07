@@ -14,8 +14,8 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "cropcalculator.h"
 #include "doc/kdenlivedoc.h"
 #include "filewatcher.hpp"
-#include "jobs/audiolevels/audiolevelstask.h"
 #include "jobs/cliploadtask.h"
+#include "kdenlive_debug.h"
 #include "kdenlivesettings.h"
 #include "lib/localeHandling.h"
 #include "macros.hpp"
@@ -27,6 +27,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "projectfolder.h"
 #include "projectsubclip.h"
 #include "sequenceclip.h"
+#include "titler/titlewidget.h"
 #include "utils/thumbnailcache.hpp"
 #include "xml/xml.hpp"
 
@@ -38,10 +39,10 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <QJsonObject>
 #include <QMimeData>
 #include <QProgressDialog>
+#include <QSet>
 #include <QStorageInfo>
 #include <QTemporaryFile>
 
-#include <cmath>
 #include <mlt++/Mlt.h>
 #include <queue>
 #include <qvarlengtharray.h>
@@ -131,6 +132,9 @@ int ProjectItemModel::mapToColumn(int column) const
     case 8:
         return AbstractProjectItem::UsageCount;
         break;
+    case 9:
+        return AbstractProjectItem::DataFPS;
+        break;
     default:
         return AbstractProjectItem::DataName;
     }
@@ -170,6 +174,9 @@ QList<int> ProjectItemModel::mapDataToColumn(AbstractProjectItem::DataType type)
         break;
     case AbstractProjectItem::UsageCount:
         return {0, 8};
+        break;
+    case AbstractProjectItem::DataFPS:
+        return {9};
         break;
     default:
         return {};
@@ -348,6 +355,9 @@ QVariant ProjectItemModel::headerData(int section, Qt::Orientation orientation, 
         case 8:
             columnName = i18n("Usage");
             break;
+        case 9:
+            columnName = i18n("FPS");
+            break;
         default:
             columnName = i18n("Unknown");
             break;
@@ -505,6 +515,30 @@ std::shared_ptr<ProjectClip> ProjectItemModel::getClipByBinID(const QString &bin
         return search->second;
     }
     return nullptr;
+}
+
+QList<std::shared_ptr<ProjectClip>> ProjectItemModel::sourceClips(const QList<std::shared_ptr<AbstractProjectItem>> &items)
+{
+    QList<std::shared_ptr<ProjectClip>> sources;
+    QSet<QString> seen;
+    for (const auto &item : items) {
+        if (!item) {
+            continue;
+        }
+        std::shared_ptr<ProjectClip> clip;
+        if (item->itemType() == AbstractProjectItem::ClipItem) {
+            clip = std::static_pointer_cast<ProjectClip>(item);
+        } else if (item->itemType() == AbstractProjectItem::SubClipItem) {
+            clip = std::static_pointer_cast<ProjectSubClip>(item)->getMasterClip();
+        } else if (item->itemType() == AbstractProjectItem::SubSequenceItem) {
+            clip = std::static_pointer_cast<PlaylistSubClip>(item)->getMasterClip();
+        }
+        if (clip && !seen.contains(clip->clipId())) {
+            seen.insert(clip->clipId());
+            sources.push_back(clip);
+        }
+    }
+    return sources;
 }
 
 const QVector<MaskInfo> ProjectItemModel::getClipMasks(const QString &binId) const
@@ -1061,11 +1095,6 @@ bool ProjectItemModel::requestAddBinClip(QString &id, std::shared_ptr<Mlt::Produ
         new_clip->importEffects(producer);
         const std::function<void()> readyCallBackExec = std::bind(readyCallBack, id);
         QMetaObject::invokeMethod(qApp, [readyCallBackExec] { readyCallBackExec(); });
-        // Generate audio thumbnail
-        if (type == ClipType::Timeline && KdenliveSettings::audiothumbnails() && producer->get_int("kdenlive:duration") > 0) {
-            ObjectId oid(KdenliveObjectType::BinClip, new_clip->clipId().toInt(), QUuid());
-            AudioLevelsTask::start(oid, new_clip.get(), false);
-        }
     }
     return res;
 }
@@ -1155,6 +1184,7 @@ Fun ProjectItemModel::requestRenameFolder_lambda(const std::shared_ptr<AbstractP
         }
         currentFolder->setName(newName);
         m_binPlaylist->manageBinFolderRename(currentFolder);
+        Q_EMIT folderNameChanged(currentFolder->clipId(), newName);
         auto index = getIndexFromItem(currentFolder);
         Q_EMIT dataChanged(index, index, {AbstractProjectItem::DataName});
         return true;
@@ -1186,14 +1216,19 @@ bool ProjectItemModel::requestRenameFolder(std::shared_ptr<AbstractProjectItem> 
     return res;
 }
 
-const QStringList ProjectItemModel::getUnusedClipIds() const
+const QMap<QString, QString> ProjectItemModel::getUnusedClipIds() const
 {
-    QStringList unusedIds;
+    QMap<QString, QString> unusedIds;
     // Iterate to find clips that are not in timeline
     for (const auto &clip : m_allItems) {
         auto c = std::static_pointer_cast<AbstractProjectItem>(clip.second.lock());
         if (c->itemType() == AbstractProjectItem::ClipItem && !c->isIncludedInTimeline() && c->clipType() != ClipType::Timeline) {
-            unusedIds << std::static_pointer_cast<ProjectClip>(c)->getProducerProperty(QStringLiteral("id"));
+            auto projectClip = std::static_pointer_cast<ProjectClip>(c);
+            QString kdenliveId = projectClip->getProducerProperty(QStringLiteral("kdenlive:id"));
+            if (kdenliveId.isEmpty()) {
+                kdenliveId = projectClip->binId();
+            }
+            unusedIds.insert(projectClip->getProducerProperty(QStringLiteral("id")), kdenliveId);
         }
     }
     return unusedIds;
@@ -1743,6 +1778,7 @@ const std::pair<QString, QString> ProjectItemModel::sceneList(const QString &roo
     if (!xmlConsumer.is_valid()) {
         return {};
     }
+    xmlConsumer.set("no_root", 1);
     xmlConsumer.set("store", "kdenlive");
     xmlConsumer.set("time_format", "clock");
     // Disabling meta creates cleaner files, but then we don't have access to metadata on the fly (meta channels, etc)
@@ -2097,4 +2133,28 @@ const QString ProjectItemModel::getBinClipIdByUuid(const QString uuid)
         }
     }
     return QString();
+}
+
+std::pair<PlaylistState::ClipState, ClipType::ProducerType> ProjectItemModel::getClipState(int itemId) const
+{
+    std::shared_ptr<ProjectClip> clip = getClipByBinID(QString::number(itemId));
+    Q_ASSERT(clip != nullptr);
+    bool audio = clip->hasAudio();
+    bool video = clip->hasVideo();
+    return {audio ? (video ? PlaylistState::Disabled : PlaylistState::AudioOnly) : PlaylistState::VideoOnly, clip->clipType()};
+}
+
+void ProjectItemModel::ensureRelativeTitlerPaths(const QString updatedRoot)
+{
+    QList<std::shared_ptr<ProjectClip>> clips = getRootFolder()->childClips();
+    for (auto &clip : clips) {
+        auto type = clip->clipType();
+        if (type != ClipType::Text && type != ClipType::TextTemplate) {
+            continue;
+        }
+        const QString updatedXml = TitleWidget::ensureRelativePaths(clip->getProducerProperty(QStringLiteral("xmldata")), updatedRoot);
+        if (!updatedXml.isEmpty()) {
+            clip->setProducerProperty(QStringLiteral("xmldata"), updatedXml);
+        }
+    }
 }

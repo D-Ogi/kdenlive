@@ -3,81 +3,87 @@
     SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 */
 
-import QtQuick 2.15
-import QtQuick.Controls 2.15
-import QtQml.Models 2.15
+pragma ComponentBehavior: Bound
 
-import org.kde.kdenlive as Kdenlive
+import QtQuick 2.15
+
+import org.kde.kdenlive as K
 
 Row {
     id: thumbRow
     anchors.fill: parent
-    visible: !isAudio
+
     clip: true
-    property real initialSpeed: 1
-    opacity: clipState === Kdenlive.PlaylistState.Disabled ? 0.2 : 1
-    property bool fixedThumbs: clipRoot.itemType === Kdenlive.ClipType.Image || clipRoot.itemType === Kdenlive.ClipType.Text || clipRoot.itemType === Kdenlive.ClipType.TextTemplate
-    property int thumbWidth: container.height * root.dar
-    property bool enableCache: clipRoot.itemType === Kdenlive.ClipType.Video || clipRoot.itemType === Kdenlive.ClipType.AV
+    // On Qt 6.10.x, using Clip type creates a dependency loop between Clip and ClipThumbs.
+    // When increasing the Qt dependency, we can revert to use :
+    // required property Clip parentClip
+    required property var parentClip
+    required property int thumbsFormat
+    required property real timeScale
+    required property int timelineScrollViewWidth
+    readonly property bool fixedThumbs: parentClip.itemType === K.ClipType.Image || parentClip.itemType === K.ClipType.Text || parentClip.itemType === K.ClipType.TextTemplate
+    readonly property int thumbWidth: parent.height * K.Core.getCurrentDar()
+    readonly property bool enableCache: parentClip.itemType === K.ClipType.Video || parentClip.itemType === K.ClipType.AV
 
     Repeater {
         id: thumbRepeater
         // switching the model allows one to have different view modes.
         // We set the model to the number of frames we want to show
-        model: switch (parentTrack.trackThumbsFormat) {
+        model: {
+            switch (thumbRow.thumbsFormat) {
                    case 0:
                        // in/out
                        if (parent.width > thumbRow.thumbWidth) {
-                           2 // 2: will display start / end thumbs
+                           return 2 // 2: will display start / end thumbs
                        } else {
-                           1 // 1: if the width of the container is to small, only show first thumbnail
+                           return 1 // 1: if the width of the container is to small, only show first thumbnail
                        }
-                       break;
                    case 1:
                        // All frames
                        // display as many thumbnails as can fit into the container
-                       Math.ceil(parent.width / thumbRow.thumbWidth)
-                       break;
+                       return Math.ceil(parent.width / thumbRow.thumbWidth)
                    case 2:
                        // In frame only
-                       1 // 1: only show first thumbnail
-                       break;
+                       return 1 // 1: only show first thumbnail
                    case 3:
                    default:
                        // No thumbs
-                       0 // 0: will disable thumbnails
+                       return 0 // 0: will disable thumbnails
                }
-        property int startFrame: clipRoot.inPoint
-        property int endFrame: clipRoot.outPoint
+        }
+        property int startFrame: thumbRow.parentClip.inPoint
+        property int endFrame: thumbRow.parentClip.outPoint
         property real imageWidth: Math.max(thumbRow.thumbWidth, parent.width / thumbRepeater.count)
-        property int thumbStartFrame: fixedThumbs ? 0 :
-                                                    (clipRoot.speed >= 0)
-                                                    ? Math.round(clipRoot.inPoint * thumbRow.initialSpeed)
-                                                    : Math.round((clipRoot.maxDuration - clipRoot.inPoint) * -thumbRow.initialSpeed - 1)
-        property int thumbEndFrame: fixedThumbs ? 0 :
-                                                  (clipRoot.speed >= 0)
-                                                  ? Math.round(clipRoot.outPoint * thumbRow.initialSpeed)
-                                                  : Math.round((clipRoot.maxDuration - clipRoot.outPoint) * -thumbRow.initialSpeed - 1)
+        property int thumbStartFrame: thumbRow.fixedThumbs ? 0 :
+                                                    (thumbRow.parentClip.speed >= 0)
+                                                    ? Math.round(thumbRow.parentClip.inPoint * thumbRow.parentClip.speed)
+                                                    : Math.round((thumbRow.parentClip.maxDuration - thumbRow.parentClip.inPoint) * -thumbRow.parentClip.speed - 1)
+        property int thumbEndFrame: thumbRow.fixedThumbs ? 0 :
+                                                  (thumbRow.parentClip.speed >= 0)
+                                                  ? Math.round(thumbRow.parentClip.outPoint * thumbRow.parentClip.speed)
+                                                  : Math.round((thumbRow.parentClip.maxDuration - thumbRow.parentClip.outPoint) * -thumbRow.parentClip.speed - 1)
 
         Image {
+            id: thumbImage
+            required property int index
             width: thumbRepeater.imageWidth
-            height: container.height
+            height: thumbRow.height
             fillMode: Image.PreserveAspectFit
             asynchronous: true
-            cache: enableCache
+            cache: thumbRow.enableCache
             //sourceSize.width: width
             //sourceSize.height: height
-            property int currentFrame: fixedThumbs
+            readonly property string thumbPath: thumbRow.parentClip.baseThumbPath + currentThumbFrame
+            property int currentThumbFrame: thumbRow.fixedThumbs
                                        ? 0
                                        : thumbRepeater.count < 3
                                          ? (index === 0 ? thumbRepeater.thumbStartFrame : thumbRepeater.thumbEndFrame)
-                                         : Math.floor(clipRoot.inPoint * thumbRow.initialSpeed + Math.round((index) * width / timeline.scaleFactor)* clipRoot.speed)
+                                         : Math.floor((thumbRow.parentClip.inPoint + Math.round(index * width / thumbRow.timeScale))* thumbRow.parentClip.speed)
             horizontalAlignment: thumbRepeater.count < 3
                                  ? (index === 0 ? Image.AlignLeft : Image.AlignRight)
                                  : Image.AlignLeft
-            source: thumbRepeater.count < 3
-                    ? (clipRoot.baseThumbPath + currentFrame)
-                    : (index * width < clipRoot.scrollStart - width || index * width > clipRoot.scrollStart + scrollView.width) ? '' : clipRoot.baseThumbPath + currentFrame
+            source: thumbRepeater.count < 3 ? thumbPath
+                                            : (index * width < thumbRow.parentClip.scrollStart - width || index * width > thumbRow.parentClip.scrollStart + thumbRow.timelineScrollViewWidth) ? '' : thumbPath
             onStatusChanged: {
                 if (status === Image.Ready && (index === 0  || index === thumbRepeater.count - 1)) {
                     thumbPlaceholder.source = source
@@ -85,9 +91,9 @@ Row {
             }
             Image {
                 id: thumbPlaceholder
-                visible: parent.status != Image.Ready && (index === 0  || index === thumbRepeater.count - 1)
+                visible: parent.status != Image.Ready && (thumbImage.index === 0  || thumbImage.index === thumbRepeater.count - 1)
                 anchors.left: parent.left
-                anchors.leftMargin: index < thumbRepeater.count - 1 ? 0 : parent.width - thumbRow.thumbWidth - 1
+                anchors.leftMargin: thumbImage.index < thumbRepeater.count - 1 ? 0 : parent.width - thumbRow.thumbWidth - 1
                 width: parent.width
                 height: parent.height
                 horizontalAlignment: Image.AlignLeft
@@ -97,8 +103,8 @@ Row {
             Rectangle {
                 visible: thumbRepeater.count < 3
                 anchors.left: parent.left
-                anchors.leftMargin: index === 0 ? thumbRow.thumbWidth: parent.width - thumbRow.thumbWidth - 1
-                color: clipRoot.color.darker()
+                anchors.leftMargin: thumbImage.index === 0 ? thumbRow.thumbWidth: parent.width - thumbRow.thumbWidth - 1
+                color: thumbRow.parentClip.color.darker()
                 width: 2
                 height: parent.height
             }

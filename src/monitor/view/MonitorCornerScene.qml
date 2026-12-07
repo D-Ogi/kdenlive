@@ -3,6 +3,8 @@
     SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 */
 
+pragma ComponentBehavior: Bound
+
 import QtQuick 2.15
 
 import org.kde.kdenlive as K
@@ -15,20 +17,15 @@ Item {
 
     // default size, but scalable by user
     height: 300; width: 400
+    required property K.MonitorProxy controller
+    property int viewType: K.SceneType.MonitorSceneCorners
     property string comment
     property string framenum
     property rect framesize
     property point profile: controller.profile
-    property int overlayType: controller.overlayType
     property point center
     property double scalex
     property double scaley
-    property bool captureRightClick: false
-    // Zoombar properties
-    property double zoomStart: 0
-    property double zoomFactor: 1
-    property int zoomOffset: 0
-    property bool showZoomBar: false
     property double stretch : 1
     property double sourcedar : 1
     onScalexChanged: canvas.requestPaint()
@@ -40,16 +37,11 @@ Item {
     onSourcedarChanged: refreshdar()
     property bool cursorOutsideEffect: controller.cursorOutsideEffect
     property int requestedKeyFrame
-    property real baseUnit: fontMetrics.font.pixelSize * 0.8
     property int duration: 300
-    property int mouseRulerPos: 0
-    property double frameSize: 10
-    property double timeScale: 1
     property var centerPoints: []
     signal effectPolygonChanged()
     Component.onCompleted: {
-        // adjust monitor image size if audio thumb is displayed
-        controller.rulerHeight = root.zoomOffset
+        controller.rulerHeight = 0
     }
 
     function updatePoints(types, points) {
@@ -67,33 +59,18 @@ Item {
         return SnappingLogic.getSnappedPoint(position, K.KdenliveSettings.monitorGridH, K.KdenliveSettings.monitorGridV)
     }
 
-    function updateClickCapture() {
-        root.captureRightClick = false
-    }
-
     function refreshdar() {
         canvas.darOffset = root.sourcedar < root.profile.x * root.stretch / root.profile.y ? (root.profile.x * root.stretch - root.profile.y * root.sourcedar) / (2 * root.profile.x * root.stretch) :(root.profile.y - root.profile.x * root.stretch / root.sourcedar) / (2 * root.profile.y);
         canvas.requestPaint()
     }
 
-    onDurationChanged: {
-        clipMonitorRuler.updateRuler()
-    }
-    onWidthChanged: {
-        clipMonitorRuler.updateRuler()
-    }
     onCursorOutsideEffectChanged: {
         canvas.requestPaint()
     }
 
-    FontMetrics {
-        id: fontMetrics
-        font.family: "Arial"
-    }
-
     Canvas {
       id: canvas
-      property double handleSize: root.baseUnit * 0.5
+      property double handleSize: K.UiUtils.baseSizeMedium * 0.5
       property double darOffset : 0
       property color fillColor: Qt.rgba(1, 1, 1, 0.5)
       property color selectedColor: activePalette.highlight
@@ -119,7 +96,7 @@ Item {
             //console.log('paint' + p1);
 
           // Handles
-          if (controller.isKeyframe && !root.cursorOutsideEffect) {
+          if ((root.controller.isKeyframe || K.KdenliveSettings.autoKeyframe) && !root.cursorOutsideEffect) {
             if (root.requestedKeyFrame == 0) {
                 ctx.fillStyle = canvas.selectedColor
                 ctx.fillRect(p1.x - handleSize, p1.y - handleSize, 2 * handleSize, 2 * handleSize);
@@ -231,13 +208,14 @@ Item {
         K.MonitorOverlay {
             anchors.fill: frame
             color: K.KdenliveSettings.overlayColor
-            overlayType: root.overlayType
+            overlayType: root.controller.overlayType
         }
         K.MonitorSafeZone {
             id: safeZone
             anchors.fill: frame
             color: K.KdenliveSettings.safeColor
-            showSafeZone: controller.showSafezone
+            showSafeZone: root.controller.showSafezone
+            profile: root.controller.profile
         }
     }
     MouseArea {
@@ -248,26 +226,27 @@ Item {
         hoverEnabled: true
         cursorShape: kfrContainsMouse ? Qt.PointingHandCursor : Qt.ArrowCursor
         onWheel: wheel => {
-            controller.seek(wheel.angleDelta.x + wheel.angleDelta.y, wheel.modifiers)
+            root.controller.seek(wheel.angleDelta.x + wheel.angleDelta.y, wheel.modifiers)
         }
         onDoubleClicked: {
-            controller.addRemoveKeyframe()
+            root.controller.addRemoveKeyframe()
         }
 
         onPositionChanged: {
-            if (controller.isKeyframe == false) return;
+            if (root.controller.isKeyframe == false && !K.KdenliveSettings.autoKeyframe) return;
             if (pressed && root.requestedKeyFrame >= 0) {
-                var mousePos = Qt.point(mouseX - frame.x, mouseY - frame.y)
-                var logicalMousePos = Qt.point(mousePos.x / root.scalex, mousePos.y / root.scaley)
-                var adjustedMouse = getSnappedPos(logicalMousePos)
+                const mousePos = Qt.point(mouseX - frame.x, mouseY - frame.y)
+                const logicalMousePos = Qt.point(mousePos.x / root.scalex, mousePos.y / root.scaley)
+                const adjustedMouse = root.getSnappedPos(logicalMousePos)
                 root.centerPoints[root.requestedKeyFrame].x = adjustedMouse.x;
                 root.centerPoints[root.requestedKeyFrame].y = adjustedMouse.y;
                 canvas.requestPaint()
                 root.effectPolygonChanged()
             } else {
-              for(var i = 0; i < root.centerPoints.length; i++)
+              let p1
+              for(let i = 0; i < root.centerPoints.length; i++)
               {
-                var p1 = canvas.convertPoint(root.centerPoints[i])
+                p1 = canvas.convertPoint(root.centerPoints[i])
                 if (Math.abs(p1.x - mouseX) <= canvas.handleSize && Math.abs(p1.y - mouseY) <= canvas.handleSize) {
                     if (i == root.requestedKeyFrame) {
                         kfrContainsMouse = true;
@@ -297,6 +276,8 @@ Item {
             rightMargin: 4
             leftMargin: 4
         }
+        monitorController: root.controller
+        isClipMonitor: false
     }
     MonitorRuler {
         id: clipMonitorRuler
@@ -305,6 +286,8 @@ Item {
             right: root.right
             bottom: root.bottom
         }
-        height: controller.rulerHeight
+        height: root.controller.rulerHeight
+        monitorController: root.controller
+        duration: root.duration
     }
 }

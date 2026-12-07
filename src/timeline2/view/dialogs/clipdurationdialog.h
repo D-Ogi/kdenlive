@@ -8,7 +8,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 
 #include "definitions.h"
 #include "ui_clipdurationdialog_ui.h"
-#include "widgets/timecodedisplay.h"
+
 #include <unordered_set>
 
 class TimelineItemModel;
@@ -39,6 +39,7 @@ private:
     double m_fps;
     int m_minPos{-1};
     int m_maxPos{-1};
+    int m_groupMaxDuration{-1};
     std::shared_ptr<TimelineItemModel> m_model;
     ItemInfo m_firstItemInfo;
     QStringList m_infoMessageStrings;

@@ -1,0 +1,2227 @@
+{
+  "_comment": "AE First-Party Effects Registry. Source: after-effects-scripting-guide/docs/matchnames/effects/firstparty.md",
+  "_statuses": {
+    "implemented": "Has a dedicated ae.* GPU shader effect in Kdenlive",
+    "stub": "Known effect, recognized by mapper, but no shader implementation yet (passthrough)",
+    "skip": "UI-only or causes problems — intentionally excluded",
+    "unsupported": "Cannot be meaningfully mapped (3D, simulation, particle, audio, etc.)"
+  },
+  "effects": [
+    {
+      "matchName": "ADBE AUX CHANNEL EXTRACT",
+      "displayName": "3D Channel Extract",
+      "category": "3D Channel",
+      "bpc": 8,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE DEPTH MATTE",
+      "displayName": "Depth Matte",
+      "category": "3D Channel",
+      "bpc": 32,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE DEPTH FIELD",
+      "displayName": "Depth of Field",
+      "category": "3D Channel",
+      "bpc": 32,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "EXtractoR",
+      "displayName": "EXtractoR",
+      "category": "3D Channel",
+      "bpc": 32,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE FOG_3D",
+      "displayName": "Fog 3D",
+      "category": "3D Channel",
+      "bpc": 32,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE ID MATTE",
+      "displayName": "ID Matte",
+      "category": "3D Channel",
+      "bpc": 32,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "IDentifier",
+      "displayName": "IDentifier",
+      "category": "3D Channel",
+      "bpc": 32,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE Aud Reverse",
+      "displayName": "Backwards",
+      "category": "Audio",
+      "bpc": null,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE Aud BT",
+      "displayName": "Bass & Treble",
+      "category": "Audio",
+      "bpc": null,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE Aud Delay",
+      "displayName": "Delay",
+      "category": "Audio",
+      "bpc": null,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE Aud_Flange",
+      "displayName": "Flange & Chorus",
+      "category": "Audio",
+      "bpc": null,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE Aud HiLo",
+      "displayName": "High-Low Pass",
+      "category": "Audio",
+      "bpc": null,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE Aud Modulator",
+      "displayName": "Modulator",
+      "category": "Audio",
+      "bpc": null,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE Param EQ",
+      "displayName": "Parametric EQ",
+      "category": "Audio",
+      "bpc": null,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE Aud Reverb",
+      "displayName": "Reverb",
+      "category": "Audio",
+      "bpc": null,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE Aud Stereo Mixer",
+      "displayName": "Stereo Mixer",
+      "category": "Audio",
+      "bpc": null,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE Aud Tone",
+      "displayName": "Tone",
+      "category": "Audio",
+      "bpc": null,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE Bilateral",
+      "displayName": "Bilateral Blur",
+      "category": "Blur & Sharpen",
+      "bpc": 32,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE Camera Lens Blur",
+      "displayName": "Camera Lens Blur",
+      "category": "Blur & Sharpen",
+      "bpc": 32,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE CameraShakeDeblur",
+      "displayName": "Camera-Shake Deblur",
+      "category": "Blur & Sharpen",
+      "bpc": 32,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "CS CrossBlur",
+      "displayName": "CC Cross Blur",
+      "category": "Blur & Sharpen",
+      "bpc": 32,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "CC Radial Blur",
+      "displayName": "CC Radial Blur",
+      "category": "Blur & Sharpen",
+      "bpc": 32,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "CC Radial Fast Blur",
+      "displayName": "CC Radial Fast Blur",
+      "category": "Blur & Sharpen",
+      "bpc": 16,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "CC Vector Blur",
+      "displayName": "CC Vector Blur",
+      "category": "Blur & Sharpen",
+      "bpc": 16,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE Channel Blur",
+      "displayName": "Channel Blur",
+      "category": "Blur & Sharpen",
+      "bpc": 32,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE Compound Blur",
+      "displayName": "Compound Blur",
+      "category": "Blur & Sharpen",
+      "bpc": 32,
+      "gpu": null,
+      "status": "implemented"
+    },
+    {
+      "matchName": "ADBE Motion Blur",
+      "displayName": "Directional Blur",
+      "category": "Blur & Sharpen",
+      "bpc": 32,
+      "gpu": "15.0",
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE Box Blur2",
+      "displayName": "Fast Box Blur",
+      "category": "Blur & Sharpen",
+      "bpc": 32,
+      "gpu": "14.2",
+      "status": "implemented"
+    },
+    {
+      "matchName": "ADBE Gaussian Blur 2",
+      "displayName": "Gaussian Blur",
+      "category": "Blur & Sharpen",
+      "bpc": 32,
+      "gpu": "13.8",
+      "status": "implemented"
+    },
+    {
+      "matchName": "ADBE Radial Blur",
+      "displayName": "Radial Blur",
+      "category": "Blur & Sharpen",
+      "bpc": 32,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE Sharpen",
+      "displayName": "Sharpen",
+      "category": "Blur & Sharpen",
+      "bpc": 32,
+      "gpu": "13.8",
+      "status": "implemented"
+    },
+    {
+      "matchName": "ADBE Smart Blur",
+      "displayName": "Smart Blur",
+      "category": "Blur & Sharpen",
+      "bpc": 16,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE Unsharp Mask2",
+      "displayName": "Unsharp Mask",
+      "category": "Blur & Sharpen",
+      "bpc": 32,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE Arithmetic",
+      "displayName": "Arithmetic",
+      "category": "Channel",
+      "bpc": 8,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE Blend",
+      "displayName": "Blend",
+      "category": "Channel",
+      "bpc": 16,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE Calculations",
+      "displayName": "Calculations",
+      "category": "Channel",
+      "bpc": 16,
+      "gpu": null,
+      "status": "implemented"
+    },
+    {
+      "matchName": "CC Composite",
+      "displayName": "CC Composite",
+      "category": "Channel",
+      "bpc": 16,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE Channel Combiner",
+      "displayName": "Channel Combiner",
+      "category": "Channel",
+      "bpc": 8,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE Compound Arithmetic",
+      "displayName": "Compound Arithmetic",
+      "category": "Channel",
+      "bpc": 8,
+      "gpu": null,
+      "status": "implemented"
+    },
+    {
+      "matchName": "ADBE Invert",
+      "displayName": "Invert",
+      "category": "Channel",
+      "bpc": 32,
+      "gpu": "14.1",
+      "status": "implemented"
+    },
+    {
+      "matchName": "ADBE Minimax",
+      "displayName": "Minimax",
+      "category": "Channel",
+      "bpc": 16,
+      "gpu": null,
+      "status": "implemented"
+    },
+    {
+      "matchName": "ADBE Remove Color Matting",
+      "displayName": "Remove Color Matting",
+      "category": "Channel",
+      "bpc": 32,
+      "gpu": null,
+      "status": "implemented"
+    },
+    {
+      "matchName": "ADBE Set Channels",
+      "displayName": "Set Channels",
+      "category": "Channel",
+      "bpc": 16,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE Set Matte3",
+      "displayName": "Set Matte",
+      "category": "Channel",
+      "bpc": 32,
+      "gpu": null,
+      "status": "implemented"
+    },
+    {
+      "matchName": "ADBE Shift Channels",
+      "displayName": "Shift Channels",
+      "category": "Channel",
+      "bpc": 32,
+      "gpu": null,
+      "status": "implemented"
+    },
+    {
+      "matchName": "ADBE Solid Composite",
+      "displayName": "Solid Composite",
+      "category": "Channel",
+      "bpc": 32,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "CINEMA 4D Effect",
+      "displayName": "CINEWARE",
+      "category": "CINEMA 4D",
+      "bpc": 32,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE AutoColor",
+      "displayName": "Auto Color",
+      "category": "Color Correction",
+      "bpc": 16,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE AutoContrast",
+      "displayName": "Auto Contrast",
+      "category": "Color Correction",
+      "bpc": 16,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE AutoLevels",
+      "displayName": "Auto Levels",
+      "category": "Color Correction",
+      "bpc": 16,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE Black&White",
+      "displayName": "Black & White",
+      "category": "Color Correction",
+      "bpc": 16,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE Brightness & Contrast 2",
+      "displayName": "Brightness & Contrast",
+      "category": "Color Correction",
+      "bpc": 32,
+      "gpu": "14.1",
+      "status": "implemented"
+    },
+    {
+      "matchName": "ADBE Broadcast Colors",
+      "displayName": "Broadcast Colors",
+      "category": "Color Correction",
+      "bpc": 8,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "CS Color Neutralizer",
+      "displayName": "CC Color Neutralizer",
+      "category": "Color Correction",
+      "bpc": 32,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "CC Color Offset",
+      "displayName": "CC Color Offset",
+      "category": "Color Correction",
+      "bpc": 16,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "CS Kernel",
+      "displayName": "CC Kernel",
+      "category": "Color Correction",
+      "bpc": 32,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "CC Toner",
+      "displayName": "CC Toner",
+      "category": "Color Correction",
+      "bpc": 32,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE Change Color",
+      "displayName": "Change Color",
+      "category": "Color Correction",
+      "bpc": 16,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE Change To Color",
+      "displayName": "Change to Color",
+      "category": "Color Correction",
+      "bpc": 16,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE CHANNEL MIXER",
+      "displayName": "Channel Mixer",
+      "category": "Color Correction",
+      "bpc": 32,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE Color Balance 2",
+      "displayName": "Color Balance",
+      "category": "Color Correction",
+      "bpc": 16,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE Color Balance (HLS)",
+      "displayName": "Color Balance (HLS)",
+      "category": "Color Correction",
+      "bpc": 16,
+      "gpu": null,
+      "status": "implemented"
+    },
+    {
+      "matchName": "ADBE Color Link",
+      "displayName": "Color Link",
+      "category": "Color Correction",
+      "bpc": 8,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE Deflicker",
+      "displayName": "Color Stabilizer",
+      "category": "Color Correction",
+      "bpc": 16,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "APC Colorama",
+      "displayName": "Colorama",
+      "category": "Color Correction",
+      "bpc": 16,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE CurvesCustom",
+      "displayName": "Curves",
+      "category": "Color Correction",
+      "bpc": 32,
+      "gpu": null,
+      "status": "implemented"
+    },
+    {
+      "matchName": "ADBE Equalize",
+      "displayName": "Equalize",
+      "category": "Color Correction",
+      "bpc": 8,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE Exposure2",
+      "displayName": "Exposure",
+      "category": "Color Correction",
+      "bpc": 32,
+      "gpu": null,
+      "status": "implemented"
+    },
+    {
+      "matchName": "ADBE Gamma/Pedestal/Gain2",
+      "displayName": "Gamma/Pedestal/Gain",
+      "category": "Color Correction",
+      "bpc": 8,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE HUE SATURATION",
+      "displayName": "Hue/Saturation",
+      "category": "Color Correction",
+      "bpc": 32,
+      "gpu": "14.1",
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE Leave Color",
+      "displayName": "Leave Color",
+      "category": "Color Correction",
+      "bpc": 8,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE Easy Levels2",
+      "displayName": "Levels",
+      "category": "Color Correction",
+      "bpc": 32,
+      "gpu": "14.2",
+      "status": "implemented"
+    },
+    {
+      "matchName": "ADBE Pro Levels2",
+      "displayName": "Levels (Individual Controls)",
+      "category": "Color Correction",
+      "bpc": 32,
+      "gpu": "14.2",
+      "status": "implemented"
+    },
+    {
+      "matchName": "ADBE Lumetri",
+      "displayName": "Lumetri Color",
+      "category": "Color Correction",
+      "bpc": 32,
+      "gpu": "13.8",
+      "status": "implemented"
+    },
+    {
+      "matchName": "ADBE PhotoFilterPS",
+      "displayName": "Photo Filter",
+      "category": "Color Correction",
+      "bpc": 32,
+      "gpu": null,
+      "status": "implemented"
+    },
+    {
+      "matchName": "ADBE PS Arbitrary Map",
+      "displayName": "PS Arbitrary Map",
+      "category": "Color Correction",
+      "bpc": 8,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE SelectiveColor",
+      "displayName": "Selective Color",
+      "category": "Color Correction",
+      "bpc": 16,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE ShadowHighlight",
+      "displayName": "Shadow/Highlight",
+      "category": "Color Correction",
+      "bpc": 16,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE Tint",
+      "displayName": "Tint",
+      "category": "Color Correction",
+      "bpc": 32,
+      "gpu": "14.1",
+      "status": "implemented"
+    },
+    {
+      "matchName": "ADBE Tritone",
+      "displayName": "Tritone",
+      "category": "Color Correction",
+      "bpc": 32,
+      "gpu": null,
+      "status": "implemented"
+    },
+    {
+      "matchName": "ADBE Vibrance",
+      "displayName": "Vibrance",
+      "category": "Color Correction",
+      "bpc": 16,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE BEZMESH",
+      "displayName": "Bezier Warp",
+      "category": "Distort",
+      "bpc": 16,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE Bulge",
+      "displayName": "Bulge",
+      "category": "Distort",
+      "bpc": 16,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "CC Bend It",
+      "displayName": "CC Bend It",
+      "category": "Distort",
+      "bpc": 16,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "CC Bender",
+      "displayName": "CC Bender",
+      "category": "Distort",
+      "bpc": 16,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "CC Blobbylize",
+      "displayName": "CC Blobbylize",
+      "category": "Distort",
+      "bpc": 16,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "CC Flo Motion",
+      "displayName": "CC Flo Motion",
+      "category": "Distort",
+      "bpc": 32,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "CC Griddler",
+      "displayName": "CC Griddler",
+      "category": "Distort",
+      "bpc": 32,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "CC Lens",
+      "displayName": "CC Lens",
+      "category": "Distort",
+      "bpc": 32,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "CC Page Turn",
+      "displayName": "CC Page Turn",
+      "category": "Distort",
+      "bpc": 16,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "CC Power Pin",
+      "displayName": "CC Power Pin",
+      "category": "Distort",
+      "bpc": 32,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "CC Ripple Pulse",
+      "displayName": "CC Ripple Pulse",
+      "category": "Distort",
+      "bpc": 32,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "CC Slant",
+      "displayName": "CC Slant",
+      "category": "Distort",
+      "bpc": 16,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "CC Smear",
+      "displayName": "CC Smear",
+      "category": "Distort",
+      "bpc": 32,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "CC Split",
+      "displayName": "CC Split",
+      "category": "Distort",
+      "bpc": 16,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "CC Split 2",
+      "displayName": "CC Split 2",
+      "category": "Distort",
+      "bpc": 16,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "CC Tiler",
+      "displayName": "CC Tiler",
+      "category": "Distort",
+      "bpc": 32,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE Corner Pin",
+      "displayName": "Corner Pin",
+      "category": "Distort",
+      "bpc": 32,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE Upscale",
+      "displayName": "Detail-preserving Upscale",
+      "category": "Distort",
+      "bpc": 32,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE Displacement Map",
+      "displayName": "Displacement Map",
+      "category": "Distort",
+      "bpc": 32,
+      "gpu": null,
+      "status": "implemented"
+    },
+    {
+      "matchName": "ADBE LIQUIFY",
+      "displayName": "Liquify",
+      "category": "Distort",
+      "bpc": 16,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE Magnify",
+      "displayName": "Magnify",
+      "category": "Distort",
+      "bpc": 8,
+      "gpu": null,
+      "status": "implemented"
+    },
+    {
+      "matchName": "ADBE MESH WARP",
+      "displayName": "Mesh Warp",
+      "category": "Distort",
+      "bpc": 16,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE Mirror",
+      "displayName": "Mirror",
+      "category": "Distort",
+      "bpc": 16,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE Offset",
+      "displayName": "Offset",
+      "category": "Distort",
+      "bpc": 16,
+      "gpu": "14.2",
+      "status": "implemented"
+    },
+    {
+      "matchName": "ADBE Optics Compensation",
+      "displayName": "Optics Compensation",
+      "category": "Distort",
+      "bpc": 32,
+      "gpu": null,
+      "status": "implemented"
+    },
+    {
+      "matchName": "ADBE Polar Coordinates",
+      "displayName": "Polar Coordinates",
+      "category": "Distort",
+      "bpc": 32,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE RESHAPE",
+      "displayName": "Reshape",
+      "category": "Distort",
+      "bpc": 16,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE Ripple",
+      "displayName": "Ripple",
+      "category": "Distort",
+      "bpc": 16,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE Rolling Shutter",
+      "displayName": "Rolling Shutter Repair",
+      "category": "Distort",
+      "bpc": 32,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE SCHMEAR",
+      "displayName": "Smear",
+      "category": "Distort",
+      "bpc": 16,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE Spherize",
+      "displayName": "Spherize",
+      "category": "Distort",
+      "bpc": 16,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE Geometry2",
+      "displayName": "Transform",
+      "category": "Distort",
+      "bpc": 32,
+      "gpu": "15.0",
+      "status": "skip"
+    },
+    {
+      "matchName": "ADBE Turbulent Displace",
+      "displayName": "Turbulent Displace",
+      "category": "Distort",
+      "bpc": 32,
+      "gpu": null,
+      "status": "implemented"
+    },
+    {
+      "matchName": "ADBE Twirl",
+      "displayName": "Twirl",
+      "category": "Distort",
+      "bpc": 32,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE WRPMESH",
+      "displayName": "Warp",
+      "category": "Distort",
+      "bpc": 16,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE SubspaceStabilizer",
+      "displayName": "Warp Stabilizer VFX",
+      "category": "Distort",
+      "bpc": 32,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE Wave Warp",
+      "displayName": "Wave Warp",
+      "category": "Distort",
+      "bpc": 16,
+      "gpu": null,
+      "status": "implemented"
+    },
+    {
+      "matchName": "ADBE Point3D Control",
+      "displayName": "3D Point Control",
+      "category": "Expression Controls",
+      "bpc": 32,
+      "gpu": null,
+      "status": "skip"
+    },
+    {
+      "matchName": "ADBE Angle Control",
+      "displayName": "Angle Control",
+      "category": "Expression Controls",
+      "bpc": 32,
+      "gpu": null,
+      "status": "skip"
+    },
+    {
+      "matchName": "ADBE Checkbox Control",
+      "displayName": "Checkbox Control",
+      "category": "Expression Controls",
+      "bpc": 32,
+      "gpu": null,
+      "status": "skip"
+    },
+    {
+      "matchName": "ADBE Color Control",
+      "displayName": "Color Control",
+      "category": "Expression Controls",
+      "bpc": 32,
+      "gpu": null,
+      "status": "skip"
+    },
+    {
+      "matchName": "ADBE Dropdown Control",
+      "displayName": "Dropdown Control",
+      "category": "Expression Controls",
+      "bpc": 32,
+      "gpu": null,
+      "status": "skip"
+    },
+    {
+      "matchName": "ADBE Layer Control",
+      "displayName": "Layer Control",
+      "category": "Expression Controls",
+      "bpc": 32,
+      "gpu": null,
+      "status": "skip"
+    },
+    {
+      "matchName": "ADBE Point Control",
+      "displayName": "Point Control",
+      "category": "Expression Controls",
+      "bpc": 32,
+      "gpu": null,
+      "status": "skip"
+    },
+    {
+      "matchName": "ADBE Slider Control",
+      "displayName": "Slider Control",
+      "category": "Expression Controls",
+      "bpc": 32,
+      "gpu": null,
+      "status": "skip"
+    },
+    {
+      "matchName": "ADBE 4ColorGradient",
+      "displayName": "4-Color Gradient",
+      "category": "Generate",
+      "bpc": 16,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE Lightning 2",
+      "displayName": "Advanced Lightning",
+      "category": "Generate",
+      "bpc": 8,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE AudSpect",
+      "displayName": "Audio Spectrum",
+      "category": "Generate",
+      "bpc": 32,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE AudWave",
+      "displayName": "Audio Waveform",
+      "category": "Generate",
+      "bpc": 32,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE Laser",
+      "displayName": "Beam",
+      "category": "Generate",
+      "bpc": 32,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "CC Glue Gun",
+      "displayName": "CC Glue Gun",
+      "category": "Generate",
+      "bpc": 32,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "CC Light Burst 2.5",
+      "displayName": "CC Light Burst 2.5",
+      "category": "Generate",
+      "bpc": 32,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "CC Light Rays",
+      "displayName": "CC Light Rays",
+      "category": "Generate",
+      "bpc": 32,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "CC Light Sweep",
+      "displayName": "CC Light Sweep",
+      "category": "Generate",
+      "bpc": 32,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "CS Threads",
+      "displayName": "CC Threads",
+      "category": "Generate",
+      "bpc": 32,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE Cell Pattern",
+      "displayName": "Cell Pattern",
+      "category": "Generate",
+      "bpc": 8,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE Checkerboard",
+      "displayName": "Checkerboard",
+      "category": "Generate",
+      "bpc": 8,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE Circle",
+      "displayName": "Circle",
+      "category": "Generate",
+      "bpc": 8,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE ELLIPSE",
+      "displayName": "Ellipse",
+      "category": "Generate",
+      "bpc": 32,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE Eyedropper Fill",
+      "displayName": "Eyedropper Fill",
+      "category": "Generate",
+      "bpc": 8,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE Fill",
+      "displayName": "Fill",
+      "category": "Generate",
+      "bpc": 32,
+      "gpu": null,
+      "status": "implemented"
+    },
+    {
+      "matchName": "ADBE Fractal",
+      "displayName": "Fractal",
+      "category": "Generate",
+      "bpc": 16,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE Ramp",
+      "displayName": "Gradient Ramp",
+      "category": "Generate",
+      "bpc": 32,
+      "gpu": "14.2",
+      "status": "implemented"
+    },
+    {
+      "matchName": "ADBE Grid",
+      "displayName": "Grid",
+      "category": "Generate",
+      "bpc": 8,
+      "gpu": null,
+      "status": "implemented"
+    },
+    {
+      "matchName": "ADBE Lens Flare",
+      "displayName": "Lens Flare",
+      "category": "Generate",
+      "bpc": 8,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE Paint Bucket",
+      "displayName": "Paint Bucket",
+      "category": "Generate",
+      "bpc": 8,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "APC Radio Waves",
+      "displayName": "Radio Waves",
+      "category": "Generate",
+      "bpc": 8,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE Scribble Fill",
+      "displayName": "Scribble",
+      "category": "Generate",
+      "bpc": 8,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE Stroke",
+      "displayName": "Stroke",
+      "category": "Generate",
+      "bpc": 8,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "APC Vegas",
+      "displayName": "Vegas",
+      "category": "Generate",
+      "bpc": 8,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE Write-on",
+      "displayName": "Write-on",
+      "category": "Generate",
+      "bpc": 8,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE Spill2",
+      "displayName": "Advanced Spill Suppressor",
+      "category": "Keying",
+      "bpc": 32,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "CC Simple Wire Removal",
+      "displayName": "CC Simple Wire Removal",
+      "category": "Keying",
+      "bpc": 32,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE Color Difference Key",
+      "displayName": "Color Difference Key",
+      "category": "Keying",
+      "bpc": 16,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE Color Range",
+      "displayName": "Color Range",
+      "category": "Keying",
+      "bpc": 8,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE Difference Matte2",
+      "displayName": "Difference Matte",
+      "category": "Keying",
+      "bpc": 16,
+      "gpu": null,
+      "status": "implemented"
+    },
+    {
+      "matchName": "ADBE Extract",
+      "displayName": "Extract",
+      "category": "Keying",
+      "bpc": 16,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE ATG Extract",
+      "displayName": "Inner/Outer Key",
+      "category": "Keying",
+      "bpc": 16,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE KeyCleaner",
+      "displayName": "Key Cleaner",
+      "category": "Keying",
+      "bpc": 32,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "Keylight 906",
+      "displayName": "Keylight (1.2)",
+      "category": "Keying",
+      "bpc": 32,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE Linear Color Key2",
+      "displayName": "Linear Color Key",
+      "category": "Keying",
+      "bpc": 32,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE Unmult",
+      "displayName": "Unmult",
+      "category": "Keying",
+      "bpc": 32,
+      "gpu": "26.0",
+      "status": "implemented"
+    },
+    {
+      "matchName": "ADBE Matte Choker",
+      "displayName": "Matte Choker",
+      "category": "Matte",
+      "bpc": 16,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ISL MochaShapeImporter",
+      "displayName": "mocha shape",
+      "category": "Matte",
+      "bpc": 32,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE RefineRBMatte",
+      "displayName": "Refine Hard Matte",
+      "category": "Matte",
+      "bpc": 32,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE RefineMatte2",
+      "displayName": "Refine Soft Matte",
+      "category": "Matte",
+      "bpc": 32,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE Simple Choker",
+      "displayName": "Simple Choker",
+      "category": "Matte",
+      "bpc": 32,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "VISINF Grain Implant",
+      "displayName": "Add Grain",
+      "category": "Noise & Grain",
+      "bpc": 16,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE Dust & Scratches",
+      "displayName": "Dust & Scratches",
+      "category": "Noise & Grain",
+      "bpc": 16,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE Fractal Noise",
+      "displayName": "Fractal Noise",
+      "category": "Noise & Grain",
+      "bpc": 32,
+      "gpu": "14.2",
+      "status": "implemented"
+    },
+    {
+      "matchName": "VISINF Grain Duplication",
+      "displayName": "Match Grain",
+      "category": "Noise & Grain",
+      "bpc": 16,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE Median",
+      "displayName": "Median",
+      "category": "Noise & Grain",
+      "bpc": 16,
+      "gpu": null,
+      "status": "implemented"
+    },
+    {
+      "matchName": "ADBE Noise",
+      "displayName": "Noise",
+      "category": "Noise & Grain",
+      "bpc": 32,
+      "gpu": null,
+      "status": "implemented"
+    },
+    {
+      "matchName": "ADBE Noise Alpha2",
+      "displayName": "Noise Alpha",
+      "category": "Noise & Grain",
+      "bpc": 8,
+      "gpu": null,
+      "status": "implemented"
+    },
+    {
+      "matchName": "ADBE Noise HLS2",
+      "displayName": "Noise HLS",
+      "category": "Noise & Grain",
+      "bpc": 8,
+      "gpu": null,
+      "status": "implemented"
+    },
+    {
+      "matchName": "ADBE Noise HLS Auto2",
+      "displayName": "Noise HLS Auto",
+      "category": "Noise & Grain",
+      "bpc": 8,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "VISINF Grain Removal",
+      "displayName": "Remove Grain",
+      "category": "Noise & Grain",
+      "bpc": 16,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE AIF Perlin Noise 3D",
+      "displayName": "Turbulent Noise",
+      "category": "Noise & Grain",
+      "bpc": 32,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE Luma Key",
+      "displayName": "Luma Key",
+      "category": "Obsolete",
+      "bpc": 16,
+      "gpu": null,
+      "status": "implemented"
+    },
+    {
+      "matchName": "ADBE Basic 3D",
+      "displayName": "Basic 3D",
+      "category": "Obsolete",
+      "bpc": 8,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE Basic Text2",
+      "displayName": "Basic Text",
+      "category": "Obsolete",
+      "bpc": 8,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE Color Key",
+      "displayName": "Color Key",
+      "category": "Obsolete",
+      "bpc": 16,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE Fast Blur",
+      "displayName": "Fast Blur (Legacy)",
+      "category": "Obsolete",
+      "bpc": 32,
+      "gpu": null,
+      "status": "implemented"
+    },
+    {
+      "matchName": "ADBE Gaussian Blur",
+      "displayName": "Gaussian Blur (Legacy)",
+      "category": "Obsolete",
+      "bpc": 32,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE Lightning",
+      "displayName": "Lightning",
+      "category": "Obsolete",
+      "bpc": 8,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE Path Text",
+      "displayName": "Path Text",
+      "category": "Obsolete",
+      "bpc": 8,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE Reduce Interlace Flicker",
+      "displayName": "Reduce Interlace Flicker",
+      "category": "Obsolete",
+      "bpc": 32,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE Spill Suppressor",
+      "displayName": "Spill Suppressor",
+      "category": "Obsolete",
+      "bpc": 32,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE 3D Tracker",
+      "displayName": "3D Camera Tracker",
+      "category": "Perspective",
+      "bpc": 32,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE 3D Glasses2",
+      "displayName": "3D Glasses",
+      "category": "Perspective",
+      "bpc": 32,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE Bevel Alpha",
+      "displayName": "Bevel Alpha",
+      "category": "Perspective",
+      "bpc": 16,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE Bevel Edges",
+      "displayName": "Bevel Edges",
+      "category": "Perspective",
+      "bpc": 8,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "CC Cylinder",
+      "displayName": "CC Cylinder",
+      "category": "Perspective",
+      "bpc": 16,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "CC Environment",
+      "displayName": "CC Environment",
+      "category": "Perspective",
+      "bpc": 32,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "CC Sphere",
+      "displayName": "CC Sphere",
+      "category": "Perspective",
+      "bpc": 32,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "CC Spotlight",
+      "displayName": "CC Spotlight",
+      "category": "Perspective",
+      "bpc": 16,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE Drop Shadow",
+      "displayName": "Drop Shadow",
+      "category": "Perspective",
+      "bpc": 32,
+      "gpu": "14.2",
+      "status": "implemented"
+    },
+    {
+      "matchName": "ADBE Radial Shadow",
+      "displayName": "Radial Shadow",
+      "category": "Perspective",
+      "bpc": 8,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "APC CardDanceCam",
+      "displayName": "Card Dance",
+      "category": "Simulation",
+      "bpc": 8,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "APC Caustics",
+      "displayName": "Caustics",
+      "category": "Simulation",
+      "bpc": 8,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "CC Ball Action",
+      "displayName": "CC Ball Action",
+      "category": "Simulation",
+      "bpc": 16,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "CC Bubbles",
+      "displayName": "CC Bubbles",
+      "category": "Simulation",
+      "bpc": 32,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "CC Drizzle",
+      "displayName": "CC Drizzle",
+      "category": "Simulation",
+      "bpc": 32,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "CC Hair",
+      "displayName": "CC Hair",
+      "category": "Simulation",
+      "bpc": 16,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "CC Mr. Mercury",
+      "displayName": "CC Mr. Mercury",
+      "category": "Simulation",
+      "bpc": 32,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "CC Particle Systems II",
+      "displayName": "CC Particle Systems II",
+      "category": "Simulation",
+      "bpc": 32,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "CC Particle World",
+      "displayName": "CC Particle World",
+      "category": "Simulation",
+      "bpc": 16,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "CC Pixel Polly",
+      "displayName": "CC Pixel Polly",
+      "category": "Simulation",
+      "bpc": 16,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "CSRainfall",
+      "displayName": "CC Rainfall",
+      "category": "Simulation",
+      "bpc": 32,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "CC Scatterize",
+      "displayName": "CC Scatterize",
+      "category": "Simulation",
+      "bpc": 16,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "CSSnowfall",
+      "displayName": "CC Snowfall",
+      "category": "Simulation",
+      "bpc": 32,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "CC Star Burst",
+      "displayName": "CC Star Burst",
+      "category": "Simulation",
+      "bpc": 16,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "APC Foam",
+      "displayName": "Foam",
+      "category": "Simulation",
+      "bpc": 8,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE Playgnd",
+      "displayName": "Particle Playground",
+      "category": "Simulation",
+      "bpc": 8,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "APC Shatter",
+      "displayName": "Shatter",
+      "category": "Simulation",
+      "bpc": 8,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "APC Wave World",
+      "displayName": "Wave World",
+      "category": "Simulation",
+      "bpc": 8,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE Brush Strokes",
+      "displayName": "Brush Strokes",
+      "category": "Stylize",
+      "bpc": 8,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE Cartoonify",
+      "displayName": "Cartoon",
+      "category": "Stylize",
+      "bpc": 32,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "CS BlockLoad",
+      "displayName": "CC Block Load",
+      "category": "Stylize",
+      "bpc": 32,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "CC Burn Film",
+      "displayName": "CC Burn Film",
+      "category": "Stylize",
+      "bpc": 32,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "CC Glass",
+      "displayName": "CC Glass",
+      "category": "Stylize",
+      "bpc": 16,
+      "gpu": null,
+      "status": "implemented"
+    },
+    {
+      "matchName": "CS HexTile",
+      "displayName": "CC HexTile",
+      "category": "Stylize",
+      "bpc": 32,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "CC Kaleida",
+      "displayName": "CC Kaleida",
+      "category": "Stylize",
+      "bpc": 32,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "CC Mr. Smoothie",
+      "displayName": "CC Mr. Smoothie",
+      "category": "Stylize",
+      "bpc": 16,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "CC Plastic",
+      "displayName": "CC Plastic",
+      "category": "Stylize",
+      "bpc": 16,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "CC RepeTile",
+      "displayName": "CC RepeTile",
+      "category": "Stylize",
+      "bpc": 32,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "CC Threshold",
+      "displayName": "CC Threshold",
+      "category": "Stylize",
+      "bpc": 32,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "CC Threshold RGB",
+      "displayName": "CC Threshold RGB",
+      "category": "Stylize",
+      "bpc": 32,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "CS Vignette",
+      "displayName": "CC Vignette",
+      "category": "Stylize",
+      "bpc": 32,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE Color Emboss",
+      "displayName": "Color Emboss",
+      "category": "Stylize",
+      "bpc": 16,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE Emboss",
+      "displayName": "Emboss",
+      "category": "Stylize",
+      "bpc": 16,
+      "gpu": null,
+      "status": "implemented"
+    },
+    {
+      "matchName": "ADBE Find Edges",
+      "displayName": "Find Edges",
+      "category": "Stylize",
+      "bpc": 8,
+      "gpu": "14.1",
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE Glo2",
+      "displayName": "Glow",
+      "category": "Stylize",
+      "bpc": 32,
+      "gpu": "14.1",
+      "status": "implemented"
+    },
+    {
+      "matchName": "ADBE Mosaic",
+      "displayName": "Mosaic",
+      "category": "Stylize",
+      "bpc": 16,
+      "gpu": null,
+      "status": "implemented"
+    },
+    {
+      "matchName": "ADBE Tile",
+      "displayName": "Motion Tile",
+      "category": "Stylize",
+      "bpc": 8,
+      "gpu": null,
+      "status": "implemented"
+    },
+    {
+      "matchName": "ADBE Posterize",
+      "displayName": "Posterize",
+      "category": "Stylize",
+      "bpc": 32,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE Roughen Edges",
+      "displayName": "Roughen Edges",
+      "category": "Stylize",
+      "bpc": 8,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE Scatter",
+      "displayName": "Scatter",
+      "category": "Stylize",
+      "bpc": 16,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE Strobe",
+      "displayName": "Strobe Light",
+      "category": "Stylize",
+      "bpc": 8,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE Texturize",
+      "displayName": "Texturize",
+      "category": "Stylize",
+      "bpc": 8,
+      "gpu": null,
+      "status": "implemented"
+    },
+    {
+      "matchName": "ADBE Threshold2",
+      "displayName": "Threshold",
+      "category": "Stylize",
+      "bpc": 32,
+      "gpu": null,
+      "status": "implemented"
+    },
+    {
+      "matchName": "SYNTHAP CF Color Finesse 2",
+      "displayName": "SA Color Finesse 3",
+      "category": "Synthetic Aperture",
+      "bpc": 32,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE Numbers2",
+      "displayName": "Numbers",
+      "category": "Text",
+      "bpc": 8,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE Timecode",
+      "displayName": "Timecode",
+      "category": "Text",
+      "bpc": 8,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "CC Force Motion Blur",
+      "displayName": "CC Force Motion Blur",
+      "category": "Time",
+      "bpc": 32,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "CC Wide Time",
+      "displayName": "CC Wide Time",
+      "category": "Time",
+      "bpc": 32,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE Echo",
+      "displayName": "Echo",
+      "category": "Time",
+      "bpc": 32,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE OFMotionBlur",
+      "displayName": "Pixel Motion Blur",
+      "category": "Time",
+      "bpc": 32,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE Posterize Time",
+      "displayName": "Posterize Time",
+      "category": "Time",
+      "bpc": 32,
+      "gpu": null,
+      "status": "implemented"
+    },
+    {
+      "matchName": "ADBE Difference",
+      "displayName": "Time Difference",
+      "category": "Time",
+      "bpc": 8,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE Time Displacement",
+      "displayName": "Time Displacement",
+      "category": "Time",
+      "bpc": 16,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE Timewarp",
+      "displayName": "Timewarp",
+      "category": "Time",
+      "bpc": 32,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE Block Dissolve",
+      "displayName": "Block Dissolve",
+      "category": "Transition",
+      "bpc": 16,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "APC CardWipeCam",
+      "displayName": "Card Wipe",
+      "category": "Transition",
+      "bpc": 8,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "CC Glass Wipe",
+      "displayName": "CC Glass Wipe",
+      "category": "Transition",
+      "bpc": 16,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "CC Grid Wipe",
+      "displayName": "CC Grid Wipe",
+      "category": "Transition",
+      "bpc": 32,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "CC Image Wipe",
+      "displayName": "CC Image Wipe",
+      "category": "Transition",
+      "bpc": 16,
+      "gpu": null,
+      "status": "implemented"
+    },
+    {
+      "matchName": "CC Jaws",
+      "displayName": "CC Jaws",
+      "category": "Transition",
+      "bpc": 32,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "CC Light Wipe",
+      "displayName": "CC Light Wipe",
+      "category": "Transition",
+      "bpc": 16,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "CS LineSweep",
+      "displayName": "CC Line Sweep",
+      "category": "Transition",
+      "bpc": 32,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "CC Radial ScaleWipe",
+      "displayName": "CC Radial ScaleWipe",
+      "category": "Transition",
+      "bpc": 16,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "CC Scale Wipe",
+      "displayName": "CC Scale Wipe",
+      "category": "Transition",
+      "bpc": 32,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "CC Twister",
+      "displayName": "CC Twister",
+      "category": "Transition",
+      "bpc": 16,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "CC WarpoMatic",
+      "displayName": "CC WarpoMatic",
+      "category": "Transition",
+      "bpc": 16,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE Gradient Wipe",
+      "displayName": "Gradient Wipe",
+      "category": "Transition",
+      "bpc": 16,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE IRIS_WIPE",
+      "displayName": "Iris Wipe",
+      "category": "Transition",
+      "bpc": 32,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE Linear Wipe",
+      "displayName": "Linear Wipe",
+      "category": "Transition",
+      "bpc": 32,
+      "gpu": null,
+      "status": "implemented"
+    },
+    {
+      "matchName": "ADBE Radial Wipe",
+      "displayName": "Radial Wipe",
+      "category": "Transition",
+      "bpc": 32,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE Venetian Blinds",
+      "displayName": "Venetian Blinds",
+      "category": "Transition",
+      "bpc": 32,
+      "gpu": null,
+      "status": "implemented"
+    },
+    {
+      "matchName": "ADBE Apply Color LUT2",
+      "displayName": "Apply Color LUT",
+      "category": "Utility",
+      "bpc": 32,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "CC Overbrights",
+      "displayName": "CC Overbrights",
+      "category": "Utility",
+      "bpc": 32,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE Cineon Converter2",
+      "displayName": "Cineon Converter",
+      "category": "Utility",
+      "bpc": 32,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE ProfileToProfile",
+      "displayName": "Color Profile Converter",
+      "category": "Utility",
+      "bpc": 32,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE GROW BOUNDS",
+      "displayName": "Grow Bounds",
+      "category": "Utility",
+      "bpc": 32,
+      "gpu": null,
+      "status": "unsupported"
+    },
+    {
+      "matchName": "ADBE Compander",
+      "displayName": "HDR Compander",
+      "category": "Utility",
+      "bpc": 32,
+      "gpu": null,
+      "status": "stub"
+    },
+    {
+      "matchName": "ADBE HDR ToneMap",
+      "displayName": "HDR Highlight Compression",
+      "category": "Utility",
+      "bpc": 32,
+      "gpu": null,
+      "status": "stub"
+    }
+  ]
+}

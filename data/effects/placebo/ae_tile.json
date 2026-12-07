@@ -1,0 +1,60 @@
+{
+  "matchName": "ADBE Tile",
+  "effectId": "ae.tile",
+  "displayName": "AE Tile",
+  "description": "GPU image tiling effect. Repeats image as tiles with optional mirror.",
+  "author": "D-Ogi",
+  "category": "Stylize",
+  "status": "implemented",
+  "shader": "//!PARAM center_x\n//!DESC Tile Center X\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 1.0\n0.5\n\n//!PARAM center_y\n//!DESC Tile Center Y\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 1.0\n0.5\n\n//!PARAM tile_width\n//!DESC Tile Width\n//!TYPE DYNAMIC float\n//!MINIMUM 1.0\n//!MAXIMUM 400.0\n100.0\n\n//!PARAM tile_height\n//!DESC Tile Height\n//!TYPE DYNAMIC float\n//!MINIMUM 1.0\n//!MAXIMUM 400.0\n100.0\n\n//!PARAM mirror_edges\n//!DESC Mirror Edges\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 1.0\n0.0\n\n//!HOOK MAIN\n//!BIND HOOKED\n//!DESC AE Tile\n\nvec4 hook() {\n    vec2 pos = HOOKED_pos;\n    vec2 center = vec2(center_x, center_y);\n\n    float scaleX = 100.0 / max(tile_width, 0.1);\n    float scaleY = 100.0 / max(tile_height, 0.1);\n\n    // Scale around center\n    vec2 scaled = (pos - center) * vec2(scaleX, scaleY) + center;\n\n    // Tile index and position within tile\n    vec2 tileIdx = floor(scaled);\n    vec2 tilePos = fract(scaled);\n\n    // Mirror edges: flip on odd tile indices\n    if (mirror_edges > 0.5) {\n        if (mod(tileIdx.x, 2.0) >= 1.0) tilePos.x = 1.0 - tilePos.x;\n        if (mod(tileIdx.y, 2.0) >= 1.0) tilePos.y = 1.0 - tilePos.y;\n    }\n\n    // Sample via offset from current position\n    vec2 offset = (tilePos - pos) * HOOKED_size;\n    return HOOKED_texOff(offset);\n}\n",
+  "params": [
+    {
+      "name": "center_x",
+      "displayName": "Tile Center X",
+      "type": "animated",
+      "min": 0,
+      "max": 1,
+      "default": 0.5,
+      "decimals": 3,
+      "suffix": ""
+    },
+    {
+      "name": "center_y",
+      "displayName": "Tile Center Y",
+      "type": "animated",
+      "min": 0,
+      "max": 1,
+      "default": 0.5,
+      "decimals": 3,
+      "suffix": ""
+    },
+    {
+      "name": "tile_width",
+      "displayName": "Tile Width",
+      "type": "animated",
+      "min": 1,
+      "max": 400,
+      "default": 100,
+      "decimals": 1,
+      "suffix": "%"
+    },
+    {
+      "name": "tile_height",
+      "displayName": "Tile Height",
+      "type": "animated",
+      "min": 1,
+      "max": 400,
+      "default": 100,
+      "decimals": 1,
+      "suffix": "%"
+    },
+    {
+      "name": "mirror_edges",
+      "displayName": "Mirror Edges",
+      "type": "list",
+      "default": "0",
+      "paramlist": "0;1",
+      "paramlistdisplay": "Off,On"
+    }
+  ]
+}

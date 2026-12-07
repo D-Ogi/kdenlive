@@ -1,0 +1,23 @@
+<kdenlivetitle width="1920" height="1080" out="200" LC_NUMERIC="C">
+ <item z-index="5" type="QGraphicsTextItem">
+  <position x="260" y="400">
+   <transform>1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content font-color="255,255,248,255" font-outline-color="0,0,0,0" font-pixel-size="96" font-italic="0" font-underline="0" font-weight="75" font="Georgia" font-outline="0" letter-spacing="6" alignment="4" box-width="1400" box-height="130" shadow="1;#00000088;12;4;4">%s</content>
+ </item>
+ <item z-index="4" type="QGraphicsRectItem">
+  <position x="810" y="545">
+   <transform zoom="100">1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content pencolor="0,0,0,0" rect="0,0,300,3" penwidth="0" brushcolor="225,180,75,200"/>
+ </item>
+ <item z-index="3" type="QGraphicsTextItem">
+  <position x="460" y="575">
+   <transform>1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content font-color="200,195,185,220" font-outline-color="0,0,0,0" font-pixel-size="28" font-italic="0" font-underline="0" font-weight="50" font="Arial" font-outline="0" letter-spacing="8" alignment="4" box-width="1000" box-height="50">SUBTITLE TEXT</content>
+ </item>
+ <startviewport rect="0,0,1920,1080"/>
+ <endviewport rect="0,0,1920,1080"/>
+ <background color="0,0,0,0"/>
+</kdenlivetitle>

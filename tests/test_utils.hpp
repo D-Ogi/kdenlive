@@ -30,13 +30,10 @@
 #include "bin/model/markerlistmodel.hpp"
 #include "bin/model/subtitlemodel.hpp"
 #include "bin/projectclip.h"
-#include "bin/projectfolder.h"
 #include "bin/projectitemmodel.h"
 #include "core.h"
 #include "doc/docundostack.hpp"
 #include "effects/effectlist/model/effectfilter.hpp"
-#include "effects/effectsrepository.hpp"
-#include "effects/effectstack/model/effectitemmodel.hpp"
 #include "effects/effectstack/model/effectstackmodel.hpp"
 #include "project/projectmanager.h"
 #include "src/render/renderrequest.h"
@@ -47,7 +44,13 @@
 #include "timeline2/model/timelineitemmodel.hpp"
 #include "timeline2/model/timelinemodel.hpp"
 #include "timeline2/model/trackmodel.hpp"
-#include "transitions/transitionsrepository.hpp"
+
+namespace Catch {
+template <> struct StringMaker<QString>
+{
+    static std::string convert(const QString &s) { return s.toUtf8().constData(); }
+};
+} // namespace Catch
 
 using namespace fakeit;
 #define RESET(mock)                                                                                                                                            \
@@ -124,10 +127,15 @@ public:
     static void destructGroupItem(std::shared_ptr<TimelineItemModel> timeline, int id, bool update, Fun &undo, Fun &redo);
     static std::shared_ptr<KeyframeModel> cloneModel(std::shared_ptr<KeyframeModel> original);
     static const std::shared_ptr<TrackModel> getTrackById_const(std::shared_ptr<TimelineItemModel> timeline, int tid);
+    static int isOnCut(const std::shared_ptr<TrackModel> &track, int cid);
     static QDomDocument getDocument(KdenliveDoc *openedDoc);
     static int downLinks(std::shared_ptr<TimelineItemModel> timeline, int gid);
     static int downLinksSize(std::shared_ptr<TimelineItemModel> timeline);
     static std::shared_ptr<ClipModel> getClipPtr(std::shared_ptr<TimelineItemModel> timeline, int clipId);
+    /** @brief Resize a clip on its track without any mix handling, to build inconsistent states */
+    static bool requestRawClipResize(std::shared_ptr<TimelineItemModel> timeline, int clipId, int size, bool right, Fun &undo, Fun &redo);
+    /** @brief Shortens the footage of a bin clip to length frames and reloads its timeline instances, as when its file is replaced by a shorter one */
+    static void reloadShorterBinClip(const QString &binId, int length);
     static bool addKeyframe(std::shared_ptr<KeyframeModel> model, GenTime pos, KeyframeType::KeyframeEnum type, QVariant value);
     static bool removeKeyframe(std::shared_ptr<KeyframeModel> model, GenTime pos);
     static bool removeAllKeyframes(std::shared_ptr<KeyframeModel> model);
@@ -145,4 +153,6 @@ public:
     static bool checkModelConsistency(std::shared_ptr<AbstractTreeModel> model);
     static int modelSize(std::shared_ptr<AbstractTreeModel> model);
     static bool effectFilterName(EffectFilter &filter, std::shared_ptr<TreeItem> item);
+    static void updateProjectProfile(KdenliveDoc *doc, bool reloadProducers = false) { doc->updateProjectProfile(reloadProducers, false); }
+    static const QString folderForProjectFiles(KdenliveDoc *doc) { return doc->folderForProjectFiles(); }
 };

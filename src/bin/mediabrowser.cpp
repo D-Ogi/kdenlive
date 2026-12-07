@@ -42,7 +42,19 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <QVBoxLayout>
 
 MediaBrowser::MediaBrowser(QWidget *parent)
-    : QWidget(parent)
+    : QScrollArea(parent)
+{
+    QString clipFolder = KRecentDirs::dir(QStringLiteral(":KdenliveClipFolder"));
+    if (clipFolder.isEmpty() || !QFile::exists(clipFolder)) {
+        clipFolder = QStandardPaths::writableLocation(QStandardPaths::MoviesLocation);
+        if (!QFile::exists(clipFolder)) {
+            clipFolder = QDir::homePath();
+        }
+    }
+    m_startUrl = QUrl::fromLocalFile(clipFolder);
+}
+
+void MediaBrowser::initializeView()
 {
     QVBoxLayout *lay = new QVBoxLayout(this);
     lay->setSpacing(0);
@@ -50,7 +62,6 @@ MediaBrowser::MediaBrowser(QWidget *parent)
     int size = style()->pixelMetric(QStyle::PM_SmallIconSize);
     QSize iconSize(size, size);
     tb->setIconSize(iconSize);
-    QString clipFolder = KRecentDirs::dir(QStringLiteral(":KdenliveClipFolder"));
     KFilePlacesModel *places = new KFilePlacesModel(this);
     QAction *zoomIn = new QAction(QIcon::fromTheme("zoom-in"), i18n("Zoom In"));
     QAction *zoomOut = new QAction(QIcon::fromTheme("zoom-out"), i18n("Zoom Out"));
@@ -65,10 +76,11 @@ MediaBrowser::MediaBrowser(QWidget *parent)
     autoPlay->setCheckable(true);
     autoPlay->setChecked(KdenliveSettings::mediaBrowserAutoPlay());
     connect(autoPlay, &QAction::triggered, this, [](bool enable) { KdenliveSettings::setMediaBrowserAutoPlay(enable); });
-
     // Create View
-    m_op = new KDirOperator(QUrl(), parent);
+    m_op = new KDirOperator(m_startUrl, this);
+    m_op->setSupportedSchemes({QStringLiteral("file")});
     m_op->dirLister()->setAutoUpdate(false);
+    m_op->dirLister()->stop();
     // Ensure shortcuts are only active on this widget to avoid conflicts with app shortcuts
     QAction *trash = m_op->action(KDirOperator::Trash);
     QAction *up = m_op->action(KDirOperator::Up);
@@ -77,7 +89,7 @@ MediaBrowser::MediaBrowser(QWidget *parent)
     m_inlinePreview = m_op->action(KDirOperator::ShowPreview);
     m_inlinePreview->setShortcut({});
     m_inlinePreview->setChecked(KdenliveSettings::mediaBrowserInlinePreview());
-    connect(m_inlinePreview, &QAction::triggered, this, [this](bool enable) { KdenliveSettings::setMediaBrowserInlinePreview(enable); });
+    connect(m_inlinePreview, &QAction::triggered, this, [](bool enable) { KdenliveSettings::setMediaBrowserInlinePreview(enable); });
     QAction *previewPanel = m_op->action(KDirOperator::ShowPreviewPanel);
     previewPanel->setEnabled(false);
     previewPanel->setShortcut({});
@@ -150,9 +162,7 @@ MediaBrowser::MediaBrowser(QWidget *parent)
         } else {
             const QString fileName = item.url().fileName();
             if (!fileName.isEmpty()) {
-                QUrl url = QUrl::fromLocalFile(fileName);
                 m_filenameEdit->setUrl(QUrl(fileName));
-                // m_fileLabel->setText(fileName);
             }
         }
         m_previewPanel->fileSelected(files);
@@ -179,9 +189,6 @@ MediaBrowser::MediaBrowser(QWidget *parent)
     m_filterDelayTimer.setInterval(300);
     connect(m_filterCombo, &QComboBox::editTextChanged, &m_filterDelayTimer, qOverload<>(&QTimer::start));
     connect(&m_filterDelayTimer, &QTimer::timeout, this, [this]() { slotFilterChanged(); });
-
-    // Load initial folder
-    m_op->setUrl(QUrl::fromLocalFile(clipFolder), true);
 
     // Setup file name field
     m_filenameEdit->setSizeAdjustPolicy(QComboBox::AdjustToContentsOnFirstShow);
@@ -285,12 +292,15 @@ MediaBrowser::MediaBrowser(QWidget *parent)
         preview->setChecked(true);
     }
     connectView();
+    detectShortcutConflicts();
 }
 
 MediaBrowser::~MediaBrowser()
 {
-    KConfigGroup grp(KSharedConfig::openConfig(), "Media Browser");
-    m_op->writeConfig(grp);
+    if (m_op) {
+        KConfigGroup grp(KSharedConfig::openConfig(), "Media Browser");
+        m_op->writeConfig(grp);
+    }
 }
 
 void MediaBrowser::connectView()
@@ -333,6 +343,9 @@ void MediaBrowser::slotViewDoubleClicked()
 
 void MediaBrowser::detectShortcutConflicts()
 {
+    if (!m_op) {
+        return;
+    }
     QList<QAction *> actions = m_op->allActions();
     QList<QKeySequence> shortcutsList;
     m_browserActions.clear();
@@ -399,29 +412,53 @@ void MediaBrowser::importSelection()
 
 const QUrl MediaBrowser::url() const
 {
+    if (!m_op) {
+        return m_startUrl;
+    }
     return m_op->url();
 }
 
-bool MediaBrowser::eventFilter(QObject *watched, QEvent *event)
+void MediaBrowser::showEvent(QShowEvent *event)
 {
-    // To avoid shortcut conflicts between the media browser and main app, we dis/enable actions when we gain/lose focus
-    if (event->type() == QEvent::FocusIn) {
-        disableAppShortcuts();
-    } else if (event->type() == QEvent::FocusOut) {
-        enableAppShortcuts();
-    } else if (event->type() == QEvent::Hide) {
+    if (!m_op) {
+        initializeView();
+    } else {
+        // Refresh since jobs are aborted on hide
+        m_op->dirLister()->updateDirectory(m_op->url());
+    }
+    if (KdenliveSettings::mediaBrowserInlinePreview()) {
+        m_inlinePreview->setChecked(true);
+    }
+    if (!m_op->dirLister()->autoUpdate()) {
+        m_op->dirLister()->setAutoUpdate(true);
+    }
+    QWidget::showEvent(event);
+}
+
+void MediaBrowser::hideEvent(QHideEvent *event)
+{
+    if (m_op) {
         if (KdenliveSettings::mediaBrowserInlinePreview()) {
             m_inlinePreview->setChecked(false);
         }
         if (m_op->dirLister()->autoUpdate()) {
             m_op->dirLister()->setAutoUpdate(false);
         }
-    } else if (event->type() == QEvent::Show) {
-        if (KdenliveSettings::mediaBrowserInlinePreview()) {
-            m_inlinePreview->setChecked(true);
+        m_op->dirLister()->stop();
+    }
+    QWidget::hideEvent(event);
+}
+
+bool MediaBrowser::eventFilter(QObject *watched, QEvent *event)
+{
+    // To avoid shortcut conflicts between the media browser and main app, we dis/enable actions when we gain/lose focus
+    if (event->type() == QEvent::FocusIn) {
+        if (m_op) {
+            disableAppShortcuts();
         }
-        if (!m_op->dirLister()->autoUpdate()) {
-            m_op->dirLister()->setAutoUpdate(true);
+    } else if (event->type() == QEvent::FocusOut) {
+        if (m_op) {
+            enableAppShortcuts();
         }
     }
     const bool res = QWidget::eventFilter(watched, event);
@@ -433,7 +470,7 @@ bool MediaBrowser::eventFilter(QObject *watched, QEvent *event)
     const auto type = event->type();
     const auto key = keyEvent->key();
 
-    if (watched == m_op && type == QEvent::KeyPress && (key == Qt::Key_Return || key == Qt::Key_Enter)) {
+    if (m_op && watched == m_op && type == QEvent::KeyPress && (key == Qt::Key_Return || key == Qt::Key_Enter)) {
         // ignore return events from the KDirOperator
         importSelection();
         event->accept();
@@ -483,6 +520,14 @@ void MediaBrowser::slotUrlEntered(const QUrl &url)
 
 void MediaBrowser::setUrl(const QUrl url)
 {
+    if (!url.isValid() || !QFile::exists(url.toLocalFile())) {
+        // Don't allow setting an invalid start folder
+        return;
+    }
+    if (!m_op) {
+        m_startUrl = url;
+        return;
+    }
     m_op->setUrl(url, true);
     m_op->setIconSize(KdenliveSettings::mediaIconSize());
 }

@@ -1,0 +1,19 @@
+<?xml version="1.0"?>
+<!DOCTYPE kpartgui>
+<transition tag="difference_matte" id="difference_matte">
+    <name>Difference Matte</name>
+    <description>Key out areas that match a reference layer</description>
+    <author>D-Ogi</author>
+    <parameter type="animated" name="matching_tolerance" default="10" min="0" max="100">
+        <name>Matching Tolerance</name>
+    </parameter>
+    <parameter type="animated" name="matching_softness" default="10" min="0" max="100">
+        <name>Matching Softness</name>
+    </parameter>
+    <parameter type="animated" name="blur_before_difference" default="0" min="0" max="50">
+        <name>Blur Before Difference</name>
+    </parameter>
+    <parameter type="bool" name="stretch_to_fit" default="1">
+        <name>Stretch to Fit</name>
+    </parameter>
+</transition>

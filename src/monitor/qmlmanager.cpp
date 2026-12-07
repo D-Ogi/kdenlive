@@ -7,21 +7,23 @@
 
 #include "qmlmanager.h"
 #include "monitor.h"
+#include "monitorproxy.h"
+#include "videowidget.h"
 
 #include <QFontDatabase>
 #include <QQmlContext>
 #include <QQuickItem>
 #include <QQuickWidget>
 
-QmlManager::QmlManager(QQuickWidget *view, Monitor *monitor)
+QmlManager::QmlManager(VideoWidget *view, Monitor *monitor)
     : QObject(monitor)
     , m_view(view)
     , m_monitor(monitor)
-    , m_sceneType(MonitorSceneNone)
+    , m_sceneType(SceneType::MonitorSceneNone)
 {
 }
 
-MonitorSceneType QmlManager::sceneType() const
+SceneType::MonitorSceneType QmlManager::sceneType() const
 {
     return m_sceneType;
 }
@@ -38,10 +40,10 @@ void QmlManager::blockSceneChange(bool block)
 
 void QmlManager::clearSceneType()
 {
-    m_sceneType = MonitorSceneNone;
+    m_sceneType = SceneType::MonitorSceneNone;
 }
 
-bool QmlManager::setScene(Kdenlive::MonitorId id, MonitorSceneType type, QSize profile, double profileStretch, int duration)
+bool QmlManager::setScene(Kdenlive::MonitorId id, SceneType::MonitorSceneType type, QSize profile, double profileStretch, int duration)
 {
     if (type == m_sceneType || m_sceneChangeBlocked) {
         // Scene type already active
@@ -49,60 +51,54 @@ bool QmlManager::setScene(Kdenlive::MonitorId id, MonitorSceneType type, QSize p
     }
     m_sceneType = type;
     QQuickItem *root = nullptr;
-    m_view->rootContext()->setContextProperty("fixedFont", QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    m_view->setInitialProperties({{QStringLiteral("controller"), QVariant::fromValue(m_view->getControllerProxy())}});
     switch (type) {
-    case MonitorSceneGeometry:
+    case SceneType::MonitorSceneGeometry:
         m_view->setSource(QUrl(QStringLiteral("qrc:/qt/qml/org/kde/kdenlive/MonitorGeometryScene.qml")));
         root = m_view->rootObject();
         QObject::connect(root, SIGNAL(effectChanged(QRectF)), m_monitor, SIGNAL(effectChanged(QRectF)), Qt::UniqueConnection);
         QObject::connect(root, SIGNAL(centersChanged()), this, SLOT(effectPolygonChanged()), Qt::UniqueConnection);
-        root->setProperty("profile", QPoint(profile.width(), profile.height()));
         root->setProperty("framesize", QRect(0, 0, profile.width(), profile.height()));
         break;
-    case MonitorSceneRotatedGeometry:
+    case SceneType::MonitorSceneRotatedGeometry:
         m_view->setSource(QUrl(QStringLiteral("qrc:/qt/qml/org/kde/kdenlive/MonitorGeometryScene.qml")));
         root = m_view->rootObject();
         QObject::connect(root, SIGNAL(effectChanged(QRectF)), m_monitor, SIGNAL(effectChanged(QRectF)), Qt::UniqueConnection);
         QObject::connect(root, SIGNAL(centersChanged()), this, SLOT(effectPolygonChanged()), Qt::UniqueConnection);
         QObject::connect(root, SIGNAL(effectRotationChanged(double)), m_monitor, SIGNAL(effectRotationChanged(double)), Qt::UniqueConnection);
-        root->setProperty("profile", QPoint(profile.width(), profile.height()));
         root->setProperty("framesize", QRect(0, 0, profile.width(), profile.height()));
         root->setProperty("rotatable", true);
         break;
-    case MonitorSceneCorners:
+    case SceneType::MonitorSceneCorners:
         m_view->setSource(QUrl(QStringLiteral("qrc:/qt/qml/org/kde/kdenlive/MonitorCornerScene.qml")));
         root = m_view->rootObject();
         QObject::connect(root, SIGNAL(effectPolygonChanged()), this, SLOT(effectPolygonChanged()), Qt::UniqueConnection);
-        root->setProperty("profile", QPoint(profile.width(), profile.height()));
         root->setProperty("framesize", QRect(0, 0, profile.width(), profile.height()));
         root->setProperty("stretch", profileStretch);
         break;
-    case MonitorSceneRoto:
+    case SceneType::MonitorSceneRoto:
         m_view->setSource(QUrl(QStringLiteral("qrc:/qt/qml/org/kde/kdenlive/MonitorRotoScene.qml")));
         root = m_view->rootObject();
         QObject::connect(root, SIGNAL(effectPolygonChanged(QVariant, QVariant)), this, SLOT(effectRotoChanged(QVariant, QVariant)), Qt::UniqueConnection);
-        root->setProperty("profile", QPoint(profile.width(), profile.height()));
         root->setProperty("framesize", QRect(0, 0, profile.width(), profile.height()));
         root->setProperty("stretch", profileStretch);
         break;
-    case MonitorSplitTrack:
+    case SceneType::MonitorSplitTrack:
         m_view->setSource(QUrl(QStringLiteral("qrc:/qt/qml/org/kde/kdenlive/MonitorSplitTracks.qml")));
         root = m_view->rootObject();
         QObject::connect(root, SIGNAL(activateTrack(int)), this, SIGNAL(activateTrack(int)), Qt::UniqueConnection);
-        root->setProperty("profile", QPoint(profile.width(), profile.height()));
         root->setProperty("framesize", QRect(0, 0, profile.width(), profile.height()));
         root->setProperty("stretch", profileStretch);
         break;
-    case MonitorSceneSplit:
+    case SceneType::MonitorSceneSplit:
         m_view->setSource(QUrl(QStringLiteral("qrc:/qt/qml/org/kde/kdenlive/MonitorSplit.qml")));
         root = m_view->rootObject();
-        root->setProperty("profile", QPoint(profile.width(), profile.height()));
         break;
-    case MonitorSceneTrimming:
+    case SceneType::MonitorSceneTrimming:
         m_view->setSource(QUrl(QStringLiteral("qrc:/qt/qml/org/kde/kdenlive/MonitorTrimming.qml")));
         root = m_view->rootObject();
         break;
-    case MonitorSceneAutoMask:
+    case SceneType::MonitorSceneAutoMask:
         m_view->setSource(QUrl(QStringLiteral("qrc:/qt/qml/org/kde/kdenlive/MonitorAutomask.qml")));
         root = m_view->rootObject();
         QObject::connect(root, SIGNAL(moveControlPoint(int, double, double)), m_monitor, SLOT(moveControlPoint(int, double, double)), Qt::UniqueConnection);
@@ -110,10 +106,8 @@ bool QmlManager::setScene(Kdenlive::MonitorId id, MonitorSceneType type, QSize p
                          Qt::UniqueConnection);
         QObject::connect(root, SIGNAL(addControlRect(double, double, double, double, bool)), m_monitor,
                          SLOT(addControlRect(double, double, double, double, bool)), Qt::UniqueConnection);
-        QObject::connect(root, SIGNAL(addControlStroke(QVariant, bool)), m_monitor, SLOT(addControlStroke(QVariant, bool)), Qt::UniqueConnection);
         QObject::connect(root, SIGNAL(generateMask()), m_monitor, SIGNAL(generateMask()), Qt::UniqueConnection);
         QObject::connect(root, SIGNAL(exitMaskPreview()), m_monitor, SIGNAL(disablePreviewMask()), Qt::UniqueConnection);
-        root->setProperty("profile", QPoint(profile.width(), profile.height()));
         root->setProperty("maskStart", m_monitor->getZoneStart());
         root->setProperty("maskEnd", m_monitor->getZoneEnd());
         break;
@@ -124,7 +118,6 @@ bool QmlManager::setScene(Kdenlive::MonitorId id, MonitorSceneType type, QSize p
             m_view->setSource(QUrl(QStringLiteral("qrc:/qt/qml/org/kde/kdenlive/ProjectMonitor.qml")));
         }
         root = m_view->rootObject();
-        root->setProperty("profile", QPoint(profile.width(), profile.height()));
         break;
     }
     if (root && duration > 0) {

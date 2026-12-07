@@ -18,12 +18,13 @@ EffectFilter::EffectFilter(QObject *parent)
 
 void EffectFilter::setFilterType(bool enabled, AssetListType::AssetType type)
 {
+    beginFilterChange();
     m_type_enabled = enabled;
     m_type_value = type;
     if (!m_deprecatedCategory.isValid()) {
         getDeprecatedCategory();
     }
-    invalidateFilter();
+    endFilterChange(QSortFilterProxyModel::Direction::Rows);
 }
 
 bool EffectFilter::lessThan(const QModelIndex &left, const QModelIndex &right) const
@@ -42,7 +43,8 @@ bool EffectFilter::lessThan(const QModelIndex &left, const QModelIndex &right) c
 void EffectFilter::reloadFilterOnFavorite()
 {
     if (m_type_enabled && m_type_value == AssetListType::AssetType::Favorites) {
-        invalidateFilter();
+        beginFilterChange();
+        endFilterChange(QSortFilterProxyModel::Direction::Rows);
     }
 }
 

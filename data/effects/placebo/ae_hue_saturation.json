@@ -1,0 +1,86 @@
+{
+  "matchName": "ADBE HUE SATURATION",
+  "effectId": "ae.hue_saturation",
+  "displayName": "AE Hue/Saturation",
+  "description": "GPU hue, saturation, and lightness adjustment with colorize mode.",
+  "author": "D-Ogi",
+  "category": "Color Correction",
+  "status": "implemented",
+  "shader": "//!PARAM channel_control\n//!DESC Channel Control\n//!TYPE DYNAMIC float\n//!MINIMUM 1.0\n//!MAXIMUM 7.0\n1.0\n\n//!PARAM master_hue\n//!DESC Master Hue\n//!TYPE DYNAMIC float\n//!MINIMUM -180.0\n//!MAXIMUM 180.0\n0.0\n\n//!PARAM master_saturation\n//!DESC Master Saturation\n//!TYPE DYNAMIC float\n//!MINIMUM -100.0\n//!MAXIMUM 100.0\n0.0\n\n//!PARAM master_lightness\n//!DESC Master Lightness\n//!TYPE DYNAMIC float\n//!MINIMUM -100.0\n//!MAXIMUM 100.0\n0.0\n\n//!PARAM colorize\n//!DESC Colorize\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 1.0\n0.0\n\n//!PARAM colorize_hue\n//!DESC Colorize Hue\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 360.0\n0.0\n\n//!PARAM colorize_saturation\n//!DESC Colorize Saturation\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 100.0\n25.0\n\n//!PARAM colorize_lightness\n//!DESC Colorize Lightness\n//!TYPE DYNAMIC float\n//!MINIMUM -100.0\n//!MAXIMUM 100.0\n0.0\n\n//!HOOK MAIN\n//!BIND HOOKED\n//!DESC AE Hue/Saturation\n\nvec3 rgb2hsl(vec3 rgb) {\n    float maxC = max(max(rgb.r, rgb.g), rgb.b);\n    float minC = min(min(rgb.r, rgb.g), rgb.b);\n    float delta = maxC - minC;\n    float L = (maxC + minC) / 2.0;\n    float H = 0.0;\n    float S = 0.0;\n    if (delta > 0.00001) {\n        S = (L < 0.5) ? delta / (maxC + minC) : delta / (2.0 - maxC - minC);\n        if (rgb.r >= maxC) {\n            H = (rgb.g - rgb.b) / delta + (rgb.g < rgb.b ? 6.0 : 0.0);\n        } else if (rgb.g >= maxC) {\n            H = (rgb.b - rgb.r) / delta + 2.0;\n        } else {\n            H = (rgb.r - rgb.g) / delta + 4.0;\n        }\n        H /= 6.0;\n    }\n    return vec3(H, S, L);\n}\n\nfloat hue2rgb(float p, float q, float t) {\n    if (t < 0.0) t += 1.0;\n    if (t > 1.0) t -= 1.0;\n    if (t < 1.0/6.0) return p + (q - p) * 6.0 * t;\n    if (t < 0.5) return q;\n    if (t < 2.0/3.0) return p + (q - p) * (2.0/3.0 - t) * 6.0;\n    return p;\n}\n\nvec3 hsl2rgb(vec3 hsl) {\n    float H = hsl.x;\n    float S = hsl.y;\n    float L = hsl.z;\n    if (S < 0.00001) {\n        return vec3(L);\n    }\n    float q = (L < 0.5) ? L * (1.0 + S) : L + S - L * S;\n    float p = 2.0 * L - q;\n    return vec3(\n        hue2rgb(p, q, H + 1.0/3.0),\n        hue2rgb(p, q, H),\n        hue2rgb(p, q, H - 1.0/3.0)\n    );\n}\n\nvec4 hook() {\n    vec4 color = HOOKED_texOff(vec2(0.0));\n    vec3 hsl = rgb2hsl(color.rgb);\n    \n    if (colorize > 0.5) {\n        // Colorize mode: replace hue and saturation\n        hsl.x = colorize_hue / 360.0;\n        hsl.y = colorize_saturation / 100.0;\n        // Apply colorize lightness\n        float cl = colorize_lightness / 100.0;\n        if (cl > 0.0) {\n            hsl.z = hsl.z + (1.0 - hsl.z) * cl;\n        } else {\n            hsl.z = hsl.z + hsl.z * cl;\n        }\n    } else {\n        // Standard HSL adjustment\n        // Hue rotation\n        hsl.x = fract(hsl.x + master_hue / 360.0);\n        \n        // Saturation adjustment\n        float sat_adj = master_saturation / 100.0;\n        if (sat_adj > 0.0) {\n            hsl.y = hsl.y + (1.0 - hsl.y) * sat_adj;\n        } else {\n            hsl.y = hsl.y + hsl.y * sat_adj;\n        }\n        hsl.y = clamp(hsl.y, 0.0, 1.0);\n        \n        // Lightness adjustment\n        float light_adj = master_lightness / 100.0;\n        if (light_adj > 0.0) {\n            hsl.z = hsl.z + (1.0 - hsl.z) * light_adj;\n        } else {\n            hsl.z = hsl.z + hsl.z * light_adj;\n        }\n        hsl.z = clamp(hsl.z, 0.0, 1.0);\n    }\n    \n    vec3 result = hsl2rgb(hsl);\n    return vec4(result, color.a);\n}\n",
+  "params": [
+    {
+      "name": "channel_control",
+      "displayName": "Channel Control",
+      "type": "list",
+      "default": "1",
+      "paramlist": "1;2;3;4;5;6;7",
+      "paramlistdisplay": "Master,Reds,Yellows,Greens,Cyans,Blues,Magentas"
+    },
+    {
+      "name": "master_hue",
+      "displayName": "Master Hue",
+      "type": "animated",
+      "min": -180,
+      "max": 180,
+      "default": 0,
+      "decimals": 1,
+      "suffix": "°"
+    },
+    {
+      "name": "master_saturation",
+      "displayName": "Master Saturation",
+      "type": "animated",
+      "min": -100,
+      "max": 100,
+      "default": 0,
+      "decimals": 0,
+      "suffix": ""
+    },
+    {
+      "name": "master_lightness",
+      "displayName": "Master Lightness",
+      "type": "animated",
+      "min": -100,
+      "max": 100,
+      "default": 0,
+      "decimals": 0,
+      "suffix": ""
+    },
+    {
+      "name": "colorize",
+      "displayName": "Colorize",
+      "type": "bool",
+      "default": false
+    },
+    {
+      "name": "colorize_hue",
+      "displayName": "Colorize Hue",
+      "type": "animated",
+      "min": 0,
+      "max": 360,
+      "default": 0,
+      "decimals": 1,
+      "suffix": "°"
+    },
+    {
+      "name": "colorize_saturation",
+      "displayName": "Colorize Saturation",
+      "type": "animated",
+      "min": 0,
+      "max": 100,
+      "default": 25,
+      "decimals": 0,
+      "suffix": ""
+    },
+    {
+      "name": "colorize_lightness",
+      "displayName": "Colorize Lightness",
+      "type": "animated",
+      "min": -100,
+      "max": 100,
+      "default": 0,
+      "decimals": 0,
+      "suffix": ""
+    }
+  ]
+}

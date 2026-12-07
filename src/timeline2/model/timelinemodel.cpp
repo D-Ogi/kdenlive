@@ -23,11 +23,13 @@
 #include "profiles/profilemodel.hpp"
 #include "snapmodel.hpp"
 #include "timeline2/view/previewmanager.h"
+#include "timeline2/view/dialogs/autotrackcreationdialog.h"
 #include "timelinefunctions.hpp"
 
 #include "monitor/monitormanager.h"
 
 #include <KLocalizedString>
+#include <QApplication>
 #include <QCryptographicHash>
 #include <QDebug>
 #include <QModelIndex>
@@ -35,7 +37,6 @@
 #include <mlt++/MltConsumer.h>
 #include <mlt++/MltField.h>
 #include <mlt++/MltProfile.h>
-#include <mlt++/MltTractor.h>
 #include <mlt++/MltTransition.h>
 #include <queue>
 #include <set>
@@ -102,7 +103,9 @@ RTTR_REGISTRATION
         //                                            &TimelineModel::requestCompositionInsertion))(
         //     parameter_names("transitionId", "trackId", "position", "length", "transProps", "id", "logUndo"))
         .method("requestClipTimeWarp", select_overload<bool(int, double, bool, bool)>(&TimelineModel::requestClipTimeWarp))(
-            parameter_names("clipId", "speed", "pitchCompensate", "changeDuration"));
+            parameter_names("clipId", "speed", "pitchCompensate", "changeDuration"))
+        .method("requestResizeMixSide", select_overload<int(int, int, bool, bool)>(&TimelineModel::requestResizeMixSide))(
+            parameter_names("clipId", "frames", "beforeCut", "singleResize"));
 }
 #else
 #define TRACE_CONSTR(...)
@@ -149,6 +152,7 @@ TimelineModel::TimelineModel(const QUuid &uuid, std::weak_ptr<DocUndoStack> undo
         m_tractor->set("id", uuid.toString().toUtf8().constData());
     }
     m_guidesFilterModel.reset(new MarkerSortModel(this));
+    connect(this, &TimelineModel::invalidateAudioZone, this, [this](int in, int out) { pCore->invalidateAudioRange(m_uuid, in, out); });
     TRACE_CONSTR(this);
 }
 
@@ -210,6 +214,11 @@ TimelineModel::~TimelineModel()
     }
 }
 
+void TimelineModel::setReOpenTimeline() {
+    m_closing = false;
+    m_blockRefresh = false;
+}
+
 void TimelineModel::setMarkerModel(std::shared_ptr<MarkerListModel> markerModel)
 {
     if (m_guidesModel) {
@@ -250,7 +259,8 @@ QPair<int, int> TimelineModel::getAVtracksCount() const
         ++it;
     }
     if (m_overlayTrackCount > -1) {
-        tracks.first -= m_overlayTrackCount;
+        // Don't count the timeline preview and other internal video tracks
+        tracks.second -= m_overlayTrackCount;
     }
     return tracks;
 }
@@ -315,6 +325,13 @@ int TimelineModel::getCompositionTrackId(int compoId) const
     Q_ASSERT(m_allCompositions.count(compoId) > 0);
     const auto trans = m_allCompositions.at(compoId);
     return trans->getCurrentTrackId();
+}
+
+void TimelineModel::hideComposition(int itemId, bool hide)
+{
+    Q_ASSERT(m_allCompositions.count(itemId) > 0);
+    const auto trans = m_allCompositions.at(itemId);
+    trans->setHidden(hide);
 }
 
 int TimelineModel::getItemTrackId(int itemId) const
@@ -581,6 +598,72 @@ QList<int> TimelineModel::getLowerTracksId(int trackId, TrackType type) const
     return results;
 }
 
+QVariantList TimelineModel::clipAudioStreamInfo(const QString &binClipId, int trackId, bool createTracks)
+{
+    Fun undo = []() { return true; };
+    Fun redo = []() { return true; };
+    return clipAudioStreamInfo(binClipId, trackId, createTracks, undo, redo);
+}
+
+QVariantList TimelineModel::clipAudioStreamInfo(const QString &binClipId, int trackId, bool createTracks, Fun &undo, Fun &redo)
+{
+    // Only used for drag and drop to show in the tooltip.
+    // No top-level lock here: each sub-call (getLowerTracksId, etc.) handles its own locking,
+    // matching the same pattern used in requestClipInsertion.
+    // no need to check for track validity here since tooltip will be hidden in that case.
+    if (!isTrack(trackId)) {
+        return {0, 0, false};
+    }
+    // binClipId may be a semicolon-separated list of clip ids (as produced by the bin drag).
+    // Sum the total audio stream counts across all clips.
+    int totalStreamCount = 0;
+    int maxStreamsPerClip = 0;
+    const QStringList entries = binClipId.split(QLatin1Char(';'), Qt::SkipEmptyParts);
+    for (const QString &entry : entries) {
+        // Strip mandatory A/V prefix and optional /in/out suffix to get the raw bin id.
+        QString bid = entry.section(QLatin1Char('/'), 0, 0);
+        if (bid.startsWith(QLatin1Char('A'))) {
+            bid.remove(0, 1);
+        } else if (bid.startsWith(QLatin1Char('V'))) {
+            // This operation is only relevant to audio streams, so skip it for video only clips/drops.
+            continue;
+        }
+        auto master = pCore->projectItemModel()->getClipByBinID(bid);
+        if (master) {
+            totalStreamCount += master->activeStreams().count();
+            maxStreamsPerClip = qMax(maxStreamsPerClip, master->activeStreams().count());
+        }
+    }
+    if (totalStreamCount == 0) {
+        return {0, 0, true};
+    }
+    int availableTracks = 0;
+    if (isAudioTrack(trackId)) {
+        availableTracks = 1 + getLowerTracksId(trackId, TrackType::AudioTrack).count();
+    } else {
+        const int mirror = getMirrorTrackId(trackId);
+        if (mirror > -1) {
+            availableTracks = 1 + getLowerTracksId(mirror, TrackType::AudioTrack).count();
+        }
+    }
+    availableTracks = qMin(availableTracks, maxStreamsPerClip);
+    if (createTracks && availableTracks < maxStreamsPerClip) {
+        // show dialog to ask user if they want to create the missing tracks. Use promptAudioTrackCreation
+        // to avoid showing the dialog multiple times if multiple clips are being dragged.
+        QVector<int> allowedTracks;
+        int createdTracks = promptAudioTrackCreation(maxStreamsPerClip - availableTracks, maxStreamsPerClip, trackId, false, true, allowedTracks, undo, redo);
+        if (createdTracks >= 0) {
+            availableTracks += createdTracks;
+        }
+        else {
+            // User cancelled track creation or failed
+            return {-1, -1, true};
+        }
+    }
+    bool isEnoughTracks = availableTracks >= maxStreamsPerClip;
+    return {totalStreamCount, availableTracks, isEnoughTracks};
+}
+
 int TimelineModel::getPreviousVideoTrackIndex(int trackId) const
 {
     READ_LOCK();
@@ -764,6 +847,15 @@ TimelineModel::MoveResult TimelineModel::requestClipMove(int clipId, int trackId
     }
     Q_ASSERT(isClip(clipId));
     if (m_allClips[clipId]->clipState() == PlaylistState::Disabled) {
+        // A disabled clip keeps the type of its track (it gets it back when enabled again)
+        int sourceTrack = m_allClips[clipId]->getCurrentTrackId();
+        if (sourceTrack == -1) {
+            sourceTrack = moving_clips.value(clipId, -1);
+        }
+        if (sourceTrack > -1 && isTrack(sourceTrack) && getTrackById_const(sourceTrack)->trackType() != getTrackById_const(trackId)->trackType()) {
+            qWarning() << "clip type mismatch for disabled clip";
+            return MoveErrorType;
+        }
         if (getTrackById_const(trackId)->trackType() == PlaylistState::AudioOnly && !m_allClips[clipId]->canBeAudio()) {
             qWarning() << "clip type mismatch 1";
             return MoveErrorAudio;
@@ -777,7 +869,6 @@ TimelineModel::MoveResult TimelineModel::requestClipMove(int clipId, int trackId
         qWarning() << "clip type mismatch 3";
         return MoveErrorType;
     }
-    int sourceIndex = m_allClips[clipId]->audioStreamIndex();
     std::function<bool(void)> local_undo = []() { return true; };
     std::function<bool(void)> local_redo = []() { return true; };
     bool ok = true;
@@ -797,9 +888,13 @@ TimelineModel::MoveResult TimelineModel::requestClipMove(int clipId, int trackId
                 QModelIndex modelIndex = makeClipIndexFromID(clipId);
                 notifyChange(modelIndex, modelIndex, StartRole);
             }
-            if (invalidateTimeline && !getTrackById_const(trackId)->isAudioTrack()) {
+            if (invalidateTimeline) {
                 int in = getClipPosition(clipId);
-                Q_EMIT invalidateZone(in, in + getClipPlaytime(clipId));
+                if (!getTrackById_const(trackId)->isAudioTrack()) {
+                    Q_EMIT invalidateZone(in, in + getClipPlaytime(clipId));
+                } else {
+                    Q_EMIT invalidateAudioZone(in, in + getClipPlaytime(clipId));
+                }
             }
             return true;
         };
@@ -829,38 +924,22 @@ TimelineModel::MoveResult TimelineModel::requestClipMove(int clipId, int trackId
         }
     }
     bool hadMix = mixData.first.firstClipId > -1 || mixData.second.firstClipId > -1;
-    if (!finalMove && !revertMove) {
-        QVector<int> exceptions = {clipId};
-        if (mixData.first.firstClipId > -1) {
-            exceptions << mixData.first.firstClipId;
-        }
-        if (mixData.second.secondClipId > -1) {
-            exceptions << mixData.second.secondClipId;
-        }
-        if (!getTrackById_const(trackId)->isAvailableWithExceptions(position, getClipPlaytime(clipId), exceptions)) {
-            // No space for clip insert operation, abort
-            qWarning() << "No free space for clip move";
-            return MoveErrorOther;
-        }
-    }
     if (old_trackId == -1 && isTrack(previous_track) && hadMix && previous_track != trackId) {
         // Clip is moved to another track
         bool mixGroupMove = false;
         if (mixData.first.firstClipId > 0) {
-            allowedClipMixes << mixData.first.firstClipId;
             if (moving_clips.contains(mixData.first.firstClipId)) {
                 allowedClipMixes << mixData.first.firstClipId;
             } else if (finalMove) {
                 position += (mixData.first.firstClipInOut.second - mixData.first.secondClipInOut.first - mixData.first.mixOffset);
-                removeMixWithUndo(clipId, local_undo, local_redo);
+                ok = removeMixWithUndo(clipId, local_undo, local_redo);
             }
         }
-        if (mixData.second.firstClipId > 0) {
-            allowedClipMixes << mixData.second.secondClipId;
+        if (ok && mixData.second.firstClipId > 0) {
             if (moving_clips.contains(mixData.second.secondClipId)) {
                 allowedClipMixes << mixData.second.secondClipId;
             } else if (finalMove) {
-                removeMixWithUndo(mixData.second.secondClipId, local_undo, local_redo);
+                ok = removeMixWithUndo(mixData.second.secondClipId, local_undo, local_redo);
             }
         }
         if (mixData.first.firstClipId > 0 && m_groups->isInGroup(clipId)) {
@@ -892,65 +971,62 @@ TimelineModel::MoveResult TimelineModel::requestClipMove(int clipId, int trackId
                 return result;
             };
         }
-    } else if (finalMove && !groupMove && isTrack(old_trackId) && hadMix) {
-        // Clip has a mix
+    } else if (finalMove && isTrack(old_trackId) && hadMix) {
+        // A mix survives only when both participants move together. Otherwise
+        // restore the clips' edit boundaries before validating the destination.
         if (mixData.first.firstClipId > -1) {
-            if (old_trackId == trackId) {
-                int mixCut = m_allClips[clipId]->getMixCutPosition();
-                // We are moving a clip on same track
-                if (position > mixData.first.secondClipInOut.first - mixCut || position < mixData.first.firstClipInOut.first) {
-                    position += m_allClips[clipId]->getMixDuration() - mixCut;
-                    removeMixWithUndo(clipId, local_undo, local_redo);
-                }
-            } else {
-                // Clip moved to another track, delete mix
-                position += (m_allClips[clipId]->getMixDuration() - m_allClips[clipId]->getMixCutPosition());
-                removeMixWithUndo(clipId, local_undo, local_redo);
-            }
-        }
-        if (mixData.second.firstClipId > -1) {
-            // We have a mix at clip end
-            if (old_trackId == trackId) {
-                int mixEnd = m_allClips[mixData.second.secondClipId]->getPosition() + m_allClips[mixData.second.secondClipId]->getMixDuration();
-                if (position > mixEnd || position < m_allClips[mixData.second.secondClipId]->getPosition()) {
-                    // Moved outside mix zone
-                    removeMixWithUndo(mixData.second.secondClipId, local_undo, local_redo);
-                }
-            } else {
-                // Clip moved to another track, delete mix
-                // Mix will be deleted by syncronizeMixes operation, only
-                // re-add it on undo
-                removeMixWithUndo(mixData.second.secondClipId, local_undo, local_redo);
-            }
-        }
-    } else if (finalMove && groupMove && isTrack(old_trackId) && hadMix && old_trackId == trackId) {
-        // Group move on same track with mix
-        if (mixData.first.firstClipId > -1) {
-            // Mix on clip start, check if mix is still in range
-            if (!moving_clips.contains(mixData.first.firstClipId)) {
-                int mixCut = m_allClips[clipId]->getMixCutPosition();
-                // We are moving a clip on same track
-                if (position > mixData.first.secondClipInOut.first - mixCut || position < mixData.first.firstClipInOut.first) {
-                    // Mix will be deleted, recreate on undo
-                    position += m_allClips[mixData.first.secondClipId]->getMixDuration() - m_allClips[mixData.first.secondClipId]->getMixCutPosition();
-                    removeMixWithUndo(mixData.first.secondClipId, local_undo, local_redo);
-                }
-            } else {
+            if (groupMove && old_trackId == trackId && moving_clips.contains(mixData.first.firstClipId)) {
                 allowedClipMixes << mixData.first.firstClipId;
-            }
-        }
-        if (mixData.second.firstClipId > -1) {
-            // Mix on clip end, check if mix is still in range
-            if (!moving_clips.contains(mixData.second.secondClipId)) {
-                int mixEnd = m_allClips[mixData.second.secondClipId]->getPosition() + m_allClips[mixData.second.secondClipId]->getMixDuration();
-                if (mixEnd > position + m_allClips[clipId]->getPlaytime() || position > mixEnd) {
-                    // Mix will be deleted, recreate on undo
-                    removeMixWithUndo(mixData.second.secondClipId, local_undo, local_redo);
-                }
             } else {
-                allowedClipMixes << mixData.second.secondClipId;
+                position += m_allClips[clipId]->getMixDuration() - m_allClips[clipId]->getMixCutPosition();
+                ok = removeMixWithUndo(clipId, local_undo, local_redo);
             }
         }
+        if (ok && mixData.second.secondClipId > -1) {
+            if (groupMove && old_trackId == trackId && moving_clips.contains(mixData.second.secondClipId)) {
+                allowedClipMixes << mixData.second.secondClipId;
+            } else {
+                ok = removeMixWithUndo(mixData.second.secondClipId, local_undo, local_redo);
+            }
+        }
+    }
+    // Validate moves after restoring edit boundaries
+    if (ok && !revertMove && m_editMode == TimelineMode::NormalEdit && (!finalMove || old_trackId > -1 || previous_track > -1)) {
+        QVector<int> exceptions = {clipId};
+        // Other group members may still occupy their old positions while the
+        // group is moved one clip at a time.
+        for (auto it = moving_clips.cbegin(); it != moving_clips.cend(); ++it) {
+            exceptions << it.key();
+        }
+        for (int partner : std::as_const(allowedClipMixes)) {
+            exceptions << partner;
+        }
+        // Only mixes still registered on the destination can justify overlap.
+        const auto remainingMixes = getTrackById_const(trackId)->getMixInfo(clipId);
+        if (remainingMixes.first.firstClipId > -1) {
+            exceptions << remainingMixes.first.firstClipId;
+        }
+        if (remainingMixes.second.secondClipId > -1) {
+            exceptions << remainingMixes.second.secondClipId;
+        }
+        if (!finalMove) {
+            // Drag previews retain mixes until the move is committed or reverted.
+            if (mixData.first.firstClipId > -1) {
+                exceptions << mixData.first.firstClipId;
+            }
+            if (mixData.second.secondClipId > -1) {
+                exceptions << mixData.second.secondClipId;
+            }
+        }
+        ok = getTrackById_const(trackId)->isAvailableWithExceptions(position, getClipPlaytime(clipId), exceptions);
+        if (!ok) {
+            qWarning() << "No free space for clip move";
+        }
+    }
+    if (!ok) {
+        const bool undone = local_undo();
+        Q_ASSERT(undone);
+        return MoveErrorOther;
     }
     int currentGroup = -1;
     if (old_trackId != -1) {
@@ -959,7 +1035,8 @@ TimelineModel::MoveResult TimelineModel::requestClipMove(int clipId, int trackId
         }
         if (m_singleSelectionMode) {
             // Clip is in a group, so we must re-add it to the group after move
-            currentGroup = extractSelectionFromGroup(clipId, local_undo, local_redo).first;
+            currentGroup = m_groups->getDirectAncestor(clipId);
+            extractItemFromGroup(clipId, local_undo, local_redo);
         }
         ok = getTrackById(old_trackId)->requestClipDeletion(clipId, updateView, finalMove, local_undo, local_redo, groupMove, false, allowedClipMixes);
         if (!ok) {
@@ -972,6 +1049,19 @@ TimelineModel::MoveResult TimelineModel::requestClipMove(int clipId, int trackId
     ok = ok && getTrackById(trackId)->requestClipInsertion(clipId, position, updateView, finalMove, local_undo, local_redo, groupMove, old_trackId == -1,
                                                            allowedClipMixes);
     if (ok) {
+        if (old_trackId == -1 && m_editMode != TimelineMode::NormalEdit && !finalMove) {
+            // First insertion of a clip in insert/overwrite mode (preview/drag only, not final placement)...
+            // Setting fakeTid/fakePosition causes the QML clip to be reparented to the drag overlay container.
+            // This is correct during drag preview, but must NOT happen for final insertions where the clip
+            // should render in its real track at its real position.
+            m_allClips[clipId]->setFakeTrackId(trackId);
+            m_allClips[clipId]->setFakePosition(position);
+            QModelIndex modelIndex = makeClipIndexFromID(clipId);
+            if (modelIndex.isValid()) {
+                QVector<int> roles{FakePositionRole, FakeTrackIdRole};
+                notifyChange(modelIndex, modelIndex, roles);
+            }
+        }
         if (m_singleSelectionMode && currentGroup > -1) {
             // Regroup items
             m_groups->addToGroup(clipId, currentGroup, local_undo, local_redo);
@@ -1081,6 +1171,32 @@ bool TimelineModel::mixClip(int idToMove, const QString &mixId, int delta)
 
     int foundClips = 0;
     int inactiveTracks = 0;
+    // First check where to add mix if undecided
+    bool hasEndClip = false;
+    if (delta == 0) {
+        for (int s : clipIds) {
+            if (!isClip(s)) {
+                continue;
+            }
+            int track = getClipTrackId(s);
+            if (track == -1 || !isTrack(track) || !getTrackById_const(track)->shouldReceiveTimelineOp()) {
+                continue;
+            }
+            if (getTrackById_const(track)->hasEndMix(s)) {
+                // End mix already exists, add mix at start
+                delta = -1;
+                break;
+            }
+            int clipEnd = getItemPosition(s) + getItemPlaytime(s) + 1;
+            if (getTrackById_const(track)->getClipByPosition(clipEnd) != -1) {
+                // At least one clip has another clip after its end
+                hasEndClip = true;
+            }
+        }
+    }
+    if (delta == 0 && !hasEndClip) {
+        delta = -1;
+    }
     for (int s : clipIds) {
         if (!isClip(s)) {
             continue;
@@ -1099,12 +1215,6 @@ bool TimelineModel::mixClip(int idToMove, const QString &mixId, int delta)
         }
         mixInfo.mixPosition = getItemPosition(s);
         int clipDuration = getItemPlaytime(s);
-        // Check if clip already has a mix
-        if (delta == 0 && (getTrackById_const(mixInfo.selectedTrack)->hasEndMix(s) ||
-                           getTrackById_const(mixInfo.selectedTrack)->getClipByPosition(mixInfo.mixPosition + clipDuration + 1) == -1)) {
-            // There already is a mix or no next clip, try adding a mix at clip start
-            delta = -1;
-        }
         if (delta > -1) {
             // we want to add a mix at clip end
             if (getTrackById_const(mixInfo.selectedTrack)->hasEndMix(s)) {
@@ -1112,6 +1222,10 @@ bool TimelineModel::mixClip(int idToMove, const QString &mixId, int delta)
                 continue;
             }
             mixInfo.clips.second = getTrackById_const(mixInfo.selectedTrack)->getClipByPosition(mixInfo.mixPosition + clipDuration + 1);
+            if (mixInfo.clips.second > -1 && getTrackById_const(mixInfo.selectedTrack)->hasStartMix(mixInfo.clips.second)) {
+                // The next clip is already mixed with a clip before it, like a fragment fully covered by its mix
+                mixInfo.clips.second = -1;
+            }
             if (getTrackById_const(mixInfo.selectedTrack)->hasStartMix(s)) {
                 // There is a mix at clip start
                 // Check if previous clip was selected, and not next clip. In that case we stop processing
@@ -1128,6 +1242,10 @@ bool TimelineModel::mixClip(int idToMove, const QString &mixId, int delta)
                 continue;
             }
             mixInfo.clips.first = getTrackById_const(mixInfo.selectedTrack)->getClipByPosition(mixInfo.mixPosition - 1);
+            if (mixInfo.clips.first > -1 && getTrackById_const(mixInfo.selectedTrack)->hasEndMix(mixInfo.clips.first)) {
+                // The previous clip is already mixed with a clip after it, e.g. if 2 clips before are mixed to full length
+                mixInfo.clips.first = -1;
+            }
             if (getTrackById_const(mixInfo.selectedTrack)->hasEndMix(s)) {
                 // There is a mix at clip end
                 // Check if next clip was selected, and not previous clip. In that case we stop processing
@@ -1135,10 +1253,6 @@ bool TimelineModel::mixClip(int idToMove, const QString &mixId, int delta)
                 if (std::find(clipIds.begin(), clipIds.end(), nextClip) != clipIds.end() &&
                     std::find(clipIds.begin(), clipIds.end(), mixInfo.clips.first) == clipIds.end()) {
                     continue;
-                }
-                if (mixInfo.clips.first > -1 && getTrackById_const(mixInfo.selectedTrack)->hasEndMix(mixInfo.clips.first)) {
-                    // Could happen if 2 clips before are mixed to full length
-                    mixInfo.clips.first = -1;
                 }
             }
         }
@@ -1261,8 +1375,12 @@ bool TimelineModel::requestClipMix(const QString &mixId, std::pair<int, int> cli
         notifyChange(modelIndex, modelIndex, {StartRole, DurationRole});
         QModelIndex modelIndex2 = makeClipIndexFromID(clipIds.first);
         notifyChange(modelIndex2, modelIndex2, DurationRole);
-        if (invalidateTimeline && !getTrackById_const(trackId)->isAudioTrack()) {
-            Q_EMIT invalidateZone(position - mixDurations.second, position + mixDurations.first);
+        if (invalidateTimeline) {
+            if (!getTrackById_const(trackId)->isAudioTrack()) {
+                Q_EMIT invalidateZone(position - mixDurations.second, position + mixDurations.first);
+            } else {
+                Q_EMIT invalidateAudioZone(position - mixDurations.second, position + mixDurations.first);
+            }
         }
         return true;
     };
@@ -1287,7 +1405,7 @@ bool TimelineModel::requestClipMix(const QString &mixId, std::pair<int, int> cli
 bool TimelineModel::requestFakeClipMove(int clipId, int trackId, int position, bool updateView, bool logUndo, bool invalidateTimeline)
 {
     QWriteLocker locker(&m_lock);
-    TRACE(clipId, trackId, position, updateView, logUndo, invalidateTimeline)
+    TRACE(clipId, trackId, position, updateView, logUndo, invalidateTimeline);
     Q_ASSERT(m_allClips.count(clipId) > 0);
     bool groupMove = m_groups->isInGroup(clipId);
     if (m_singleSelectionMode) {
@@ -1745,7 +1863,8 @@ QVariantList TimelineModel::suggestClipMove(int clipId, int trackId, int positio
     return {currentPos, sourceTrackId};
 }
 
-QVariantList TimelineModel::suggestCompositionMove(int compoId, int trackId, int position, int cursorPosition, int snapDistance, bool fakeMove)
+QVariantList TimelineModel::suggestCompositionMove(int compoId, int trackId, int position, int cursorPosition, int snapDistance, bool fakeMove,
+                                                   bool allowAdjustDuration)
 {
     QWriteLocker locker(&m_lock);
     TRACE(compoId, trackId, position, cursorPosition, snapDistance);
@@ -1753,7 +1872,7 @@ QVariantList TimelineModel::suggestCompositionMove(int compoId, int trackId, int
     Q_ASSERT(isTrack(trackId));
     int currentPos = getCompositionPosition(compoId);
     int currentTrack = getCompositionTrackId(compoId);
-    if (getTrackById_const(trackId)->isAudioTrack()) {
+    if (getTrackById_const(trackId)->isAudioTrack() != getTrackById_const(currentTrack)->isAudioTrack()) {
         // Trying move on incompatible track type, stay on same track
         trackId = currentTrack;
     }
@@ -1794,7 +1913,7 @@ QVariantList TimelineModel::suggestCompositionMove(int compoId, int trackId, int
         return {position, trackId};
     }
     // we check if move is possible
-    bool possible = requestCompositionMove(compoId, trackId, position, true, false, fakeMove);
+    bool possible = requestCompositionMove(compoId, trackId, position, true, false, fakeMove, allowAdjustDuration);
     if (possible) {
         TRACE_RES(position);
         return {position, trackId};
@@ -1858,7 +1977,60 @@ bool TimelineModel::requestClipCreation(const QString &binClipId, int &id, Playl
     return true;
 }
 
-bool TimelineModel::requestClipInsertion(const QString &binClipId, int trackId, int position, int &id, bool logUndo, bool refreshView, bool useTargets)
+int TimelineModel::promptAudioTrackCreation(int missingTracks, int streamCount, int &trackId, bool useTargets, bool effectiveFinalMove,
+                                            QVector<int> &allowedTracks, Fun &undo, Fun &redo, const QList<int> &streamsToCreate)
+{
+    if (!effectiveFinalMove) {
+        return 0;
+    }
+    if (missingTracks <= 0) {
+        return 0;
+    }
+    int tracksToInsertBeforeMirror = 0;
+    if (!isAudioTrack(trackId)) {
+        int mirrorAudioId = getMirrorAudioTrackId(trackId);
+        if (mirrorAudioId == -1) {
+            // No mirror audio track, insert more audio tracks at the end so that we get the mirror track.
+            // example if we have V3, V2, V1, A1 and we want to insert clip on V3, then we need A3 to be created which will be the mirror for V3.
+            // In that case we want to insert 2 audio tracks at the end of the stack, after A1
+            auto it = m_iteratorTable.at(trackId);
+            int audioTracks = 0;
+            int lowerVideoTracks = 0;
+            while (it != m_allTracks.cbegin()) {
+                if ((*it)->isAudioTrack()) {
+                    audioTracks++;
+                } else {
+                    lowerVideoTracks++;
+                }
+                --it;
+            }
+            if ((*it)->isAudioTrack()) {
+                audioTracks++;
+            } else {
+                lowerVideoTracks++;
+            }
+            tracksToInsertBeforeMirror = lowerVideoTracks - audioTracks - 1;
+        }
+    }
+
+    int tracksToCreate = AutoTrackCreationDialog::getTracksToCreate(qApp->activeWindow(), missingTracks, tracksToInsertBeforeMirror, streamCount);
+    if (tracksToCreate < 0) {
+        return -1;
+    }
+
+    if (!isTrack(trackId)) {
+        pCore->displayMessage(i18n("No available track for insert operation"), ErrorMessage);
+        return -1;
+    }
+    if (!ensureAudioTracksForClip(tracksToCreate, trackId, useTargets, allowedTracks, undo, redo, streamsToCreate)) {
+        pCore->displayMessage(i18n("Failed to create audio tracks"), ErrorMessage);
+        return -1;
+    }
+    return tracksToCreate - tracksToInsertBeforeMirror;
+}
+
+bool TimelineModel::requestClipInsertion(const QString &binClipId, int trackId, int position, int &id, bool logUndo, bool refreshView, bool useTargets,
+                                         int finalMove)
 {
     QWriteLocker locker(&m_lock);
     TRACE(binClipId, trackId, position, id, logUndo, refreshView, useTargets);
@@ -1879,20 +2051,35 @@ bool TimelineModel::requestClipInsertion(const QString &binClipId, int trackId, 
         pCore->displayMessage(i18n("No available track for insert operation"), ErrorMessage, 500);
         return false;
     }
-    bool result = requestClipInsertion(binClipId, trackId, position, id, logUndo, refreshView, useTargets, undo, redo, allowedTracks);
-    if (result && logUndo) {
-        PUSH_UNDO(undo, redo, i18n("Insert Clip"));
+    const bool effectiveFinalMove = finalMove < 0 ? logUndo : finalMove > 0;
+    if (effectiveFinalMove && !useTargets) {
+        QVariantList result = clipAudioStreamInfo(binClipId, trackId, true, undo, redo); // check and prompt user to create tracks
+        if (result[0].toInt() == -1) {
+            undo();
+            return false;
+        }
+    }
+    bool result = requestClipInsertion(binClipId, trackId, position, id, logUndo, refreshView, useTargets, undo, redo, allowedTracks, finalMove);
+    if (result) {
+        if (logUndo) {
+            PUSH_UNDO(undo, redo, i18n("Insert Clip"));
+        }
+    }
+    else if (logUndo) {
+        undo();
     }
     TRACE_RES(result);
     return result;
 }
 
 bool TimelineModel::requestClipInsertion(const QString &binClipId, int trackId, int position, int &id, bool logUndo, bool refreshView, bool useTargets,
-                                         Fun &undo, Fun &redo, const QVector<int> &allowedTracks)
+                                         Fun &undo, Fun &redo, QVector<int> allowedTracks, int finalMove)
 {
+    id = -1;
     Fun local_undo = []() { return true; };
     Fun local_redo = []() { return true; };
     bool res = false;
+    const bool effectiveFinalMove = finalMove < 0 ? logUndo : finalMove > 0;
     ClipType::ProducerType type = ClipType::Unknown;
     // binClipId id is in the form: A2/10/50
     // A2 means audio only insertion for bin clip with id 2
@@ -1912,6 +2099,7 @@ bool TimelineModel::requestClipInsertion(const QString &binClipId, int trackId, 
         bid.remove(0, 1);
         binIdWithInOut.remove(0, 1);
     }
+
     if (!pCore->projectItemModel()->hasClip(bid)) {
         qWarning() << "no clip found in bin for" << bid;
         return false;
@@ -1934,18 +2122,32 @@ bool TimelineModel::requestClipInsertion(const QString &binClipId, int trackId, 
         return false;
     }
     type = master->clipType();
-    bool hasAV = master->hasAudioAndVideo();
     // Ensure we don't insert a timeline clip onto itself
     if (type == ClipType::Timeline && !master->canBeDropped(m_uuid)) {
         // Abort insert
         pCore->displayMessage(i18n("You cannot insert a sequence containing itself"), ErrorMessage);
         return false;
     }
+    bool hasAV = master->hasAudioAndVideo();
+    int duration = -1;
+    if (binIdWithInOut.count(QLatin1Char('/')) == 2) {
+        int in = binClipId.section(QLatin1Char('/'), 1, 1).toInt();
+        int out = binClipId.section(QLatin1Char('/'), 2, 2).toInt();
+        duration = out - in + 1;
+    } else {
+        duration = master->getFramePlaytime();
+    }
     if (useTargets && m_audioTarget.isEmpty() && m_videoTarget == -1) {
         useTargets = false;
     }
+    auto promptAudioTrackCreation = [this, &trackId, &local_undo, &local_redo, &allowedTracks, useTargets,
+                                     effectiveFinalMove](int missingTracks, int streamCount,
+                                                         const QList<int> &streamsToCreate = QList<int>()) {
+        return this->promptAudioTrackCreation(missingTracks, streamCount, trackId, useTargets, effectiveFinalMove, allowedTracks, local_undo, local_redo,
+                                             streamsToCreate);
+    };
     if (((dropType == PlaylistState::Disabled || dropType == PlaylistState::AudioOnly) &&
-         (type == ClipType::AV || type == ClipType::Playlist || type == ClipType::Timeline || m_audioTarget.keys().size() > 1))) {
+         (type == ClipType::AV || type == ClipType::Playlist || type == ClipType::Timeline || m_audioTarget.size() > 1))) {
         bool useAudioTarget = false;
         if (useTargets && !m_audioTarget.isEmpty() && m_videoTarget == -1) {
             // If audio target is set but no video target, only insert audio
@@ -1974,88 +2176,203 @@ bool TimelineModel::requestClipInsertion(const QString &binClipId, int trackId, 
             return false;
         }
         int audioStream = -1;
-        QList<int> keys = m_binAudioTargets.keys();
+        QList<int> keys = useTargets ? m_binAudioTargets.keys() : master->activeStreams().keys();
         if (!useTargets) {
-            // Drag and drop, calculate target tracks
+            // Drag and drop
+            if (keys.count() >= 1) {
+                // in drag and drop scenario, at this point user has created all audio tracks that are needed.
+                // so consider only the audio streams that can fit.
+                QVariantList audioStreamsInfo = clipAudioStreamInfo(binClipId, trackId, false);
+                int availableTracks = audioStreamsInfo[1].toInt();
+                if (availableTracks > 0) {
+                    keys = keys.mid(0, availableTracks);
+                } else {
+                    keys.clear();
+                }
+            }
             if (audioDrop) {
-                keys = master->activeStreams().keys();
+                // current track is an audio track, check if its available
+                if ((!getTrackById_const(trackId)->isAvailable(position, duration, -1) && m_editMode == TimelineMode::NormalEdit)
+                    || getTrackById_const(trackId)->isLocked() || (!allowedTracks.isEmpty() && !allowedTracks.contains(trackId))) {
+                    pCore->displayMessage(i18n("No available track for insert operation"), ErrorMessage);
+                    return false;
+                }
+                // one stream can be inserted on the main track, the others need to be inserted on tracks below.
+                // check that here
                 if (keys.count() > 1) {
                     // Dropping a clip with several audio streams
-                    int tracksBelow = getLowerTracksId(trackId, TrackType::AudioTrack).count();
-                    if (tracksBelow < keys.count() - 1) {
-                        // We don't have enough audio tracks below, check above
-                        QList<int> audioTrackIds = getTracksIds(true);
-                        if (audioTrackIds.count() < keys.count()) {
-                            // Not enough audio tracks
-                            pCore->displayMessage(i18n("Not enough audio tracks for all streams (%1)", keys.count()), ErrorMessage);
+                    QList<int> tracksBelow = getLowerTracksId(trackId, TrackType::AudioTrack);
+                    if (tracksBelow.count() < keys.count() - 1) {
+                        pCore->displayMessage(i18n("Not enough audio tracks for all streams (%1)", keys.count()), ErrorMessage);
+                        return false;
+                    }
+                    // check if the tracks are not locked or unavailable in normal mode.
+                    // do these checks early to improve performance on the UI.
+                    for (int i = 0; i < keys.count() - 1; i++) {
+                        if ((!getTrackById_const(tracksBelow.at(i))->isAvailable(position, duration, -1) && m_editMode == TimelineMode::NormalEdit)
+                            || getTrackById_const(tracksBelow.at(i))->isLocked() || (!allowedTracks.isEmpty() && !allowedTracks.contains(tracksBelow.at(i)))) {
+                            pCore->displayMessage(i18n("No available track for insert operation"), ErrorMessage);
                             return false;
                         }
-                        trackId = audioTrackIds.at(audioTrackIds.count() - keys.count());
                     }
                 }
                 if (keys.isEmpty()) {
-                    pCore->displayMessage(i18n("No available track for insert operation"), ErrorMessage);
+                    if (effectiveFinalMove) {
+                        pCore->displayMessage(i18n("No available track for insert operation"), ErrorMessage);
+                    }
                     return false;
                 }
                 audioStream = keys.first();
             } else {
+                // First check if we have space for our clip
+                if (m_editMode == TimelineMode::NormalEdit) {
+                    if (!getTrackById_const(trackId)->isAvailable(position, duration, -1)) {
+                        // Try to find better position
+                        int newStart = getTrackById_const(trackId)->getBlankEnd(position, -1) - (duration - 1);
+                        if (getTrackById_const(trackId)->isAvailable(newStart, duration, -1)) {
+                            position = newStart;
+                        } else {
+                            return false;
+                        }
+                    }
+                }
                 // Dropping video, ensure we have enough audio tracks for its streams
-                int mirror = getMirrorTrackId(trackId);
+                int mirror = hasAV ? getMirrorTrackId(trackId) : -1;
                 QList<int> audioTids = {};
                 if (mirror > -1) {
                     if (!allowedTracks.isEmpty() && !allowedTracks.contains(mirror)) {
                         mirror = -1;
                         keys.clear();
-                    } else {
+                    } else if (keys.count() > 1) {
                         audioTids = getLowerTracksId(mirror, TrackType::AudioTrack);
                     }
                 }
-                // keys = master->activeStreams().keys();
-                if (audioTids.count() < keys.count() - 1 || (mirror == -1 && !keys.isEmpty())) {
-                    // Check if project has enough audio tracks
-                    if (keys.count() > getTracksIds(true).count()) {
-                        // Not enough audio tracks in the project
-                        pCore->displayMessage(i18n("Not enough audio tracks for all streams (%1)", keys.count()), ErrorMessage);
+                // Check if we don't have enough audio tracks below (remove the mirror track from count)
+                if ((keys.count() > 1 && audioTids.count() < keys.count() - 1) || (mirror == -1 && !keys.isEmpty())) {
+                    if (mirror > -1 && getTrackById_const(mirror)->isLocked()) {
+                        pCore->displayMessage(i18n("No available track for insert operation"), ErrorMessage);
                         return false;
-                    } else {
-                        // Check if all audio tracks are locked. In that case allow inserting video only
+                    }
+                    for(auto &t : audioTids.mid(0, keys.count() - 1)) {
+                        if (getTrackById_const(t)->isLocked() || (!allowedTracks.isEmpty() && !allowedTracks.contains(t))) {
+                            pCore->displayMessage(i18n("No available track for insert operation"), ErrorMessage);
+                            return false;
+                        }
+                    }
+                    mirror = getMirrorTrackId(trackId);
+                    audioTids.clear();
+                    if (mirror > -1 && keys.count() > 1) {
+                        audioTids = getLowerTracksId(mirror, TrackType::AudioTrack);
+                    }
+                    if ((keys.count() > 1 && audioTids.count() < keys.count() - 1) || (mirror == -1 && !keys.isEmpty())) {
                         QList<int> audioTracks = getTracksIds(true);
                         auto is_unlocked = [&](int tid) { return !getTrackById_const(tid)->isLocked(); };
                         bool hasUnlockedAudio = std::any_of(audioTracks.begin(), audioTracks.end(), is_unlocked);
                         if (hasUnlockedAudio) {
-                            pCore->displayMessage(i18n("No available track for insert operation"), ErrorMessage);
+                            if (effectiveFinalMove) {
+                                pCore->displayMessage(i18n("No available track for insert operation"), ErrorMessage);
+                            }
                             return false;
-                        } else {
-                            keys.clear();
                         }
+                        keys.clear();
                     }
                 }
-            }
-        } else if (audioDrop) {
-            // Drag & drop, use our first audio target
-            audioStream = m_audioTarget.first();
-        } else {
-            // Using target tracks
-            if (keys.count() > 1) {
-                int tracksBelow = getLowerTracksId(trackId, TrackType::AudioTrack).count();
-                if (tracksBelow < keys.count() - 1) {
-                    // We don't have enough audio tracks below, check above
-                    QList<int> audioTrackIds = getTracksIds(true);
-                    if (audioTrackIds.count() < keys.count()) {
-                        // Not enough audio tracks
-                        pCore->displayMessage(i18n("Not enough audio tracks for all streams (%1)", keys.count()), ErrorMessage);
+                audioTids = audioTids.mid(0, keys.count() - 1);
+                // Check we have space in all requested tracks
+                if (mirror > -1) {
+                    if ((!getTrackById_const(mirror)->isAvailable(position, duration, -1) && m_editMode == TimelineMode::NormalEdit) 
+                    || (!allowedTracks.isEmpty() && !allowedTracks.contains(mirror)) 
+                    || getTrackById_const(mirror)->isLocked()) {
+                        pCore->displayMessage(i18n("No available track for insert operation"), ErrorMessage);
                         return false;
                     }
-                    trackId = audioTrackIds.at(audioTrackIds.count() - keys.count());
+                }
+                for (auto &t : audioTids) {
+                    if ((!getTrackById_const(t)->isAvailable(position, duration, -1) && m_editMode == TimelineMode::NormalEdit) 
+                    || (!allowedTracks.isEmpty() && !allowedTracks.contains(t)) 
+                    || getTrackById_const(t)->isLocked()) {
+                        pCore->displayMessage(i18n("No available track for insert operation"), ErrorMessage);
+                        return false;
+                    }
                 }
             }
-            if (m_audioTarget.contains(trackId)) {
+        } else {
+            // Using target tracks
+            if (!keys.isEmpty()) {
+                QList<int> missingStreams;
+                const QList<int> assignedStreams = m_audioTarget.values();
+                for (int stream : std::as_const(keys)) {
+                    if (!assignedStreams.contains(stream)) {
+                        missingStreams << stream;
+                    }
+                }
+                if (!missingStreams.isEmpty()) {
+                    if (!effectiveFinalMove) {
+                        // In preview mode, keep only streams that already have a target assignment.
+                        const QList<int> assignedStreams = m_audioTarget.values();
+                        QList<int> filteredKeys;
+                        for (int stream : std::as_const(keys)) {
+                            if (assignedStreams.contains(stream)) {
+                                filteredKeys << stream;
+                            }
+                        }
+                        keys = filteredKeys;
+                    } else {
+                        int allAudioTracks = getTracksIds(true).count();
+                        const QMap<int, int> existingTargets = m_audioTarget;
+                        // Count how many tracks we would need to assign all streams to targets
+                        // If missing streams can be accommodated by unassigned existing tracks, then we don't need to create prompt.
+                        const int neededTracks = missingStreams.count() - (allAudioTracks - existingTargets.count());
+                        const int createdTracks = promptAudioTrackCreation(neededTracks, keys.count(), missingStreams);
+                        if (createdTracks < 0) {
+                            return false;
+                        }
+                        // Only assign streams to target tracks created by the prompt in this insertion flow.
+                        QList<int> createdTargetTracks;
+                        createdTargetTracks.reserve(createdTracks);
+                        for (auto it = m_audioTarget.cbegin(); it != m_audioTarget.cend(); ++it) {
+                            const int tid = it.key();
+                            if (!existingTargets.contains(tid)) {
+                                createdTargetTracks << tid;
+                            }
+                        }
+
+                        QList<int> streamsToAssign = missingStreams;
+                        for (int tid : std::as_const(createdTargetTracks)) {
+                            if (streamsToAssign.isEmpty()) {
+                                break;
+                            }
+                            // These checks are probably redundant given the tracks were just created, 
+                            //but we want to be sure we don't assign streams to tracks that would be invalid targets for this clip.
+                            if ((!allowedTracks.isEmpty() && !allowedTracks.contains(tid)) || getTrackById_const(tid)->isLocked()) {
+                                continue;
+                            }
+                            auto targetIt = m_audioTarget.find(tid);
+                            if (targetIt != m_audioTarget.end() && targetIt.value() < 0) {
+                                targetIt.value() = streamsToAssign.takeFirst();
+                            }
+                        }
+                        // update final keys list to only contain assigned streams
+                        QList<int> assignedStreams = m_audioTarget.values();
+                        QList<int> filteredKeys;
+                        for (int stream : std::as_const(keys)) {
+                            if (assignedStreams.contains(stream)) {
+                                filteredKeys << stream;
+                            }
+                        }
+                        keys = filteredKeys;
+                    }
+                }
+            }
+            if (audioDrop) {
+                audioStream = m_audioTarget.first();
+            } else if (m_audioTarget.contains(trackId)) {
                 audioStream = m_audioTarget.value(trackId);
             }
         }
 
         res = requestClipCreation(binIdWithInOut, id, getTrackById_const(trackId)->trackType(), audioStream, 1.0, false, local_undo, local_redo);
-        res = res && (requestClipMove(id, trackId, position, true, refreshView, logUndo, logUndo, local_undo, local_redo) == TimelineModel::MoveSuccess);
+        res = res && (requestClipMove(id, trackId, position, true, refreshView, logUndo, effectiveFinalMove, local_undo, local_redo) == TimelineModel::MoveSuccess);
         // Get mirror track
         int mirror = dropType == PlaylistState::Disabled && hasAV ? getMirrorTrackId(trackId) : -1;
         if (mirror > -1 && ((getTrackById_const(mirror)->isLocked() && !useTargets) || (!allowedTracks.isEmpty() && !allowedTracks.contains(mirror)))) {
@@ -2129,7 +2446,7 @@ bool TimelineModel::requestClipInsertion(const QString &binClipId, int trackId, 
             int mirrorAudioStream = -1;
             for (int &target_ix : target_track) {
                 bool currentDropIsAudio = !audioDrop;
-                if (!useTargets && m_binAudioTargets.count() > 1 && dropTargets.contains(target_ix)) {
+                if (!useTargets && keys.count() > 1 && dropTargets.contains(target_ix)) {
                     // Audio clip dropped first but has other streams
                     currentDropIsAudio = true;
                     mirrorAudioStream = dropTargets.value(target_ix);
@@ -2147,7 +2464,8 @@ bool TimelineModel::requestClipInsertion(const QString &binClipId, int trackId, 
                 res = requestClipCreation(binIdWithInOut, newId, currentDropIsAudio ? PlaylistState::AudioOnly : PlaylistState::VideoOnly,
                                           currentDropIsAudio ? mirrorAudioStream : -1, 1.0, false, audio_undo, audio_redo);
                 if (res) {
-                    res = requestClipMove(newId, target_ix, position, true, true, true, true, audio_undo, audio_redo) == TimelineModel::MoveSuccess;
+                    res =
+                        requestClipMove(newId, target_ix, position, true, refreshView, logUndo, logUndo, audio_undo, audio_redo) == TimelineModel::MoveSuccess;
                     // use lazy evaluation to group only if move was successful
                     if (!res) {
                         pCore->displayMessage(i18n("Audio split failed: no viable track"), ErrorMessage);
@@ -2182,7 +2500,7 @@ bool TimelineModel::requestClipInsertion(const QString &binClipId, int trackId, 
         }
         int audioIndex = binClip->getProducerIntProperty(QStringLiteral("audio_index"));
         res = requestClipCreation(normalisedBinId, id, dropType, audioIndex, 1.0, false, local_undo, local_redo);
-        res = res && (requestClipMove(id, trackId, position, true, refreshView, logUndo, logUndo, local_undo, local_redo) == TimelineModel::MoveSuccess);
+          res = res && (requestClipMove(id, trackId, position, true, refreshView, logUndo, effectiveFinalMove, local_undo, local_redo) == TimelineModel::MoveSuccess);
     }
     if (!res) {
         bool undone = local_undo();
@@ -2194,11 +2512,124 @@ bool TimelineModel::requestClipInsertion(const QString &binClipId, int trackId, 
     return true;
 }
 
+bool TimelineModel::ensureAudioTracksForClip(int missingCount, int trackId, bool useTargets, QVector<int> &allowedTracks, Fun &undo, Fun &redo,
+                                             const QList<int> &streamsToCreate)
+{
+    if (missingCount <= 0) {
+        return true;
+    }
+
+    if (!isTrack(trackId)) {
+        return false;
+    }
+
+    // Find the default insertion position for new audio tracks
+    int defaultInsertPos = 0;
+
+    // Clean compositing before track insertions
+    Fun clean_compositing = [this]() {
+        removeTrackCompositing();
+        return true;
+    };
+    Fun rebuild_compositing = [this]() {
+        buildTrackCompositing(true);
+        return true;
+    };
+
+    // Remove compositing first
+    clean_compositing();
+
+    bool result = true;
+    int createdCount = 0;
+    if (useTargets && !streamsToCreate.isEmpty()) {
+        for (int stream : std::as_const(streamsToCreate)) {
+            if (!result || createdCount >= missingCount) {
+                break;
+            }
+            int insertPos = defaultInsertPos;
+            int nextTrackId = -1;
+            int nextStream = -1;
+            for (auto it = m_audioTarget.cbegin(); it != m_audioTarget.cend(); ++it) {
+                const int mappedStream = it.value();
+                if (mappedStream < stream && (nextTrackId == -1 || mappedStream > nextStream)) {
+                    nextTrackId = it.key();
+                    nextStream = mappedStream;
+                }
+            }
+            if (nextTrackId > -1 && isTrack(nextTrackId)) {
+                insertPos = qMax(0, getTrackMltIndex(nextTrackId) - 1);
+            }
+
+            int newTid;
+            result = requestTrackInsertion(insertPos, newTid, QString(), true, undo, redo, false);
+            if (result) {
+                m_audioTarget.insert(newTid, stream);
+                if (!allowedTracks.contains(newTid)) {
+                    allowedTracks.append(newTid);
+                }
+                createdCount++;
+            }
+        }
+    }
+
+    for (int i = createdCount; i < missingCount && result; i++) {
+        int newTid;
+        // Insert audio track at default position, no compositing rebuild per track (we'll do it once at the end)
+        result = requestTrackInsertion(defaultInsertPos, newTid, QString(), true, undo, redo, false);
+        if (result) {
+            if (useTargets) {
+                // If we are using targets, set the new track as audio target so that if we need to insert several tracks, they will be correctly assigned to the clip streams
+                m_audioTarget.insert(newTid, -1);
+            }
+            // if allowed tracks is not empty or if useTargets is true, only then insert the new track to allowed tracks.
+            if ((!allowedTracks.isEmpty() || useTargets) && !allowedTracks.contains(newTid)) {
+                allowedTracks.append(newTid);
+            }
+        }
+    }
+
+    // Rebuild compositing after all tracks are added
+    if (result) {
+        rebuild_compositing();
+        // Add compositing cleanup to undo/redo
+        PUSH_FRONT_LAMBDA(clean_compositing, redo);
+        PUSH_FRONT_LAMBDA(clean_compositing, undo);
+        PUSH_LAMBDA(rebuild_compositing, redo);
+        PUSH_LAMBDA(rebuild_compositing, undo);
+        Q_EMIT audioTargetChanged();
+    } else {
+        // Failed, rebuild compositing anyway
+        rebuild_compositing();
+    }
+
+    return result;
+}
+
+bool TimelineModel::requestSingleSubtitleDeletion(int subtitleId)
+{
+    QWriteLocker locker(&m_lock);
+    if (m_closing || !isSubTitle(subtitleId) || !m_subtitleModel || m_subtitleModel->isLocked()) {
+        return false;
+    }
+    // Clear a selection containing the target before changing its group structure.
+    if (getCurrentSelection().contains(subtitleId)) {
+        requestClearSelection(true);
+    }
+    Fun undo = []() { return true; };
+    Fun redo = []() { return true; };
+    if (!extractItemFromGroup(subtitleId, undo, redo, true) || !requestSubtitleDeletion(subtitleId, undo, redo, true, true)) {
+        undo();
+        return false;
+    }
+    PUSH_UNDO(undo, redo, i18n("Delete Subtitle"));
+    return true;
+}
+
 bool TimelineModel::requestItemDeletion(int itemId, Fun &undo, Fun &redo, bool logUndo)
 {
     QWriteLocker locker(&m_lock);
     if (m_groups->isInGroup(itemId)) {
-        return requestGroupDeletion(itemId, undo, redo);
+        return requestGroupDeletion(itemId, undo, redo, logUndo);
     }
     if (isClip(itemId)) {
         return requestClipDeletion(itemId, undo, redo, logUndo);
@@ -2238,9 +2669,7 @@ bool TimelineModel::requestItemDeletion(int itemId, bool logUndo)
         // Ungroup all items first
         const auto selection = m_currentSelection;
         for (auto &s : selection) {
-            if (m_groups->isInGroup(s)) {
-                extractSelectionFromGroup(s, undo, redo, true);
-            }
+            res = res && extractItemFromGroup(s, undo, redo, true);
         }
         // loop deletion
         for (int id : selection) {
@@ -2249,107 +2678,69 @@ bool TimelineModel::requestItemDeletion(int itemId, bool logUndo)
     } else {
         res = requestItemDeletion(itemId, undo, redo, logUndo);
     }
-    if (res && logUndo) {
+    if (!res) {
+        bool undone = undo();
+        Q_ASSERT(undone);
+    } else if (logUndo) {
         PUSH_UNDO(undo, redo, actionLabel);
     }
     TRACE_RES(res);
     return res;
 }
 
-std::pair<int, int> TimelineModel::extractSelectionFromGroup(int selection, Fun &undo, Fun &redo, bool onDeletion)
+bool TimelineModel::extractItemFromGroup(int itemId, Fun &undo, Fun &redo, bool mergeSingleGroups)
 {
-    int gid = m_groups->getDirectAncestor(selection);
-    std::pair<int, int> grpPair = {gid, -1};
-    if (gid > -1) {
-        // Item is in a group, check if deletion would leave an orphaned group (with only 1 child)
-        auto siblings = m_groups->getLeaves(gid);
-        siblings.erase(selection);
-        if (siblings.size() < 2) {
-            // Parent group should be deleted
-            int grandParent = m_groups->getDirectAncestor(gid);
-            if (siblings.size() > 0) {
-                grpPair.second = *siblings.begin();
-            }
-            if (onDeletion) {
-                // Item will be deleted, remove the group
-                if (grandParent > -1) {
-                    // The group is inside another one, move remaining items in that top level group
-                    for (int id : siblings) {
-                        m_groups->setInGroupOf(id, gid, undo, redo);
-                    }
-                    // Remove group
-                    m_groups->removeFromGroup(gid, undo, redo);
-                }
-                // Remove all remaining items from group
-                siblings = m_groups->getLeaves(gid);
-                for (int id : siblings) {
-                    m_groups->removeFromGroup(id, undo, redo);
-                }
-                // Remove the top group
-                Fun local_redo = [this, cid = grpPair.second]() {
-                    // Clear selection
-                    int gid = m_groups->getDirectAncestor(cid);
-                    bool isSelected = m_currentSelection.count(gid) || m_currentSelection.count(cid);
-                    if (isSelected) {
-                        // Clear group selection to not leave an invalid selection
-                        requestClearSelection(true);
-                    }
-                    return true;
-                };
-                Fun local_undo = [this, cid = grpPair.second]() {
-                    // Clear selection
-                    int gid = m_groups->getDirectAncestor(cid);
-                    bool isSelected = m_currentSelection.count(cid) || m_currentSelection.count(gid);
-                    if (isSelected) {
-                        // Clear group selection to not leave an invalid selection
-                        requestClearSelection(true);
-                    }
-                    return true;
-                };
-                local_redo();
-                PUSH_FRONT_LAMBDA(local_redo, redo);
-                PUSH_LAMBDA(local_undo, undo);
-            }
-        }
-
-        // Remove the top group
-        Fun local_redo = [this, selection]() {
-            // Clear selection
-            m_groups->removeFromGroup(selection);
-            return true;
-        };
-        Fun local_undo = [this, selection, gid]() {
-            // Clear selection
-            m_groups->setGroup(selection, gid, false);
-            return true;
-        };
-        local_redo();
-        PUSH_FRONT_LAMBDA(local_redo, redo);
-        PUSH_LAMBDA(local_undo, undo);
+    if (!m_groups->isInGroup(itemId)) {
+        return true;
     }
-    return grpPair;
+    Fun local_undo = []() { return true; };
+    Fun local_redo = []() { return true; };
+    if (mergeSingleGroups) {
+        // Groups dissolved by the merge are deleted, so the selection must not reference them.
+        // A selection group would also prevent the merging of single groups
+        if (m_currentSelection.count(m_groups->getRootId(itemId)) > 0) {
+            requestClearSelection(true);
+        }
+    }
+    if (!m_groups->removeFromGroup(itemId, local_undo, local_redo, mergeSingleGroups)) {
+        bool undone = local_undo();
+        Q_ASSERT(undone);
+        return false;
+    }
+    if (mergeSingleGroups) {
+        // we make sure that the undo and the redo are going to unselect before changing the groups
+        Fun unselect = [this]() { return requestClearSelection(true); };
+        PUSH_FRONT_LAMBDA(unselect, local_undo);
+        PUSH_FRONT_LAMBDA(unselect, local_redo);
+    }
+    UPDATE_UNDO_REDO(local_redo, local_undo, undo, redo);
+    return true;
 }
 
 bool TimelineModel::requestClipDeletion(int clipId, Fun &undo, Fun &redo, bool logUndo)
 {
+    // On failure, only our own changes are reverted: undo/redo are left untouched for the caller
+    Fun local_undo = []() { return true; };
+    Fun local_redo = []() { return true; };
     int trackId = getClipTrackId(clipId);
     if (trackId != -1) {
         bool res = true;
         if (getTrackById_const(trackId)->hasStartMix(clipId)) {
             MixInfo mixData = getTrackById_const(trackId)->getMixInfo(clipId).first;
             if (isClip(mixData.firstClipId)) {
-                res = getTrackById(trackId)->requestRemoveMix({mixData.firstClipId, clipId}, undo, redo);
+                res = getTrackById(trackId)->requestRemoveMix({mixData.firstClipId, clipId}, local_undo, local_redo);
             }
         }
-        if (getTrackById_const(trackId)->hasEndMix(clipId)) {
+        if (res && getTrackById_const(trackId)->hasEndMix(clipId)) {
             MixInfo mixData = getTrackById_const(trackId)->getMixInfo(clipId).second;
             if (isClip(mixData.secondClipId)) {
-                res = getTrackById(trackId)->requestRemoveMix({clipId, mixData.secondClipId}, undo, redo);
+                res = getTrackById(trackId)->requestRemoveMix({clipId, mixData.secondClipId}, local_undo, local_redo);
             }
         }
-        res = res && getTrackById(trackId)->requestClipDeletion(clipId, true, logUndo && !m_closing, undo, redo, false, true);
+        res = res && getTrackById(trackId)->requestClipDeletion(clipId, true, logUndo && !m_closing, local_undo, local_redo, false, true);
         if (!res) {
-            undo();
+            bool undone = local_undo();
+            Q_ASSERT(undone);
             return false;
         }
     }
@@ -2362,10 +2753,12 @@ bool TimelineModel::requestClipDeletion(int clipId, Fun &undo, Fun &redo, bool l
         return true;
     };
     if (operation()) {
-        UPDATE_UNDO_REDO(operation, reverse, undo, redo);
+        UPDATE_UNDO_REDO(operation, reverse, local_undo, local_redo);
+        UPDATE_UNDO_REDO(local_redo, local_undo, undo, redo);
         return true;
     }
-    undo();
+    bool undone = local_undo();
+    Q_ASSERT(undone);
     return false;
 }
 
@@ -2385,11 +2778,15 @@ bool TimelineModel::requestSubtitleDeletion(int clipId, Fun &undo, Fun &redo, bo
 
 bool TimelineModel::requestCompositionDeletion(int compositionId, Fun &undo, Fun &redo)
 {
+    // On failure, only our own changes are reverted: undo/redo are left untouched for the caller
+    Fun local_undo = []() { return true; };
+    Fun local_redo = []() { return true; };
     int trackId = getCompositionTrackId(compositionId);
     if (trackId != -1) {
-        bool res = getTrackById(trackId)->requestCompositionDeletion(compositionId, true, true, undo, redo, true);
+        bool res = getTrackById(trackId)->requestCompositionDeletion(compositionId, true, true, local_undo, local_redo, true);
         if (!res) {
-            undo();
+            bool undone = local_undo();
+            Q_ASSERT(undone);
             return false;
         } else {
             Fun unplant_op = [this, compositionId]() {
@@ -2397,7 +2794,7 @@ bool TimelineModel::requestCompositionDeletion(int compositionId, Fun &undo, Fun
                 return true;
             };
             unplant_op();
-            PUSH_LAMBDA(unplant_op, redo);
+            PUSH_LAMBDA(unplant_op, local_redo);
         }
     }
     Fun operation = deregisterComposition_lambda(compositionId);
@@ -2420,10 +2817,12 @@ bool TimelineModel::requestCompositionDeletion(int compositionId, Fun &undo, Fun
         };
         update_monitor();
         PUSH_LAMBDA(update_monitor, operation);
-        UPDATE_UNDO_REDO(operation, reverse, undo, redo);
+        UPDATE_UNDO_REDO(operation, reverse, local_undo, local_redo);
+        UPDATE_UNDO_REDO(local_redo, local_undo, undo, redo);
         return true;
     }
-    undo();
+    bool undone = local_undo();
+    Q_ASSERT(undone);
     return false;
 }
 
@@ -2714,53 +3113,26 @@ bool TimelineModel::requestGroupMove(int itemId, int groupId, int delta_track, i
     bool res = false;
 
     if (m_singleSelectionMode) {
-        // A list of {gid, items to move inside that group}
-        QMap<int, std::unordered_set<int>> itemGroups;
-        QMap<int, std::unordered_set<int>> groupInitialItems;
-        std::unordered_set<int> ids;
-        // We have multiple single items selected, store their respective groups
+        // Extract the selected items from their groups, store the extraction separately so that it can be reverted after the move
+        Fun extract_undo = []() { return true; };
+        Fun extract_redo = []() { return true; };
         for (int id : m_currentSelection) {
-            int gid = m_groups->getDirectAncestor(id);
-            if (itemGroups.contains(gid)) {
-                ids = itemGroups.value(gid);
-                ids.insert(id);
-            } else if (gid > -1) {
-                groupInitialItems.insert(gid, m_groups->getLeaves(gid));
-                ids = {id};
-            } else {
-                // This is a single clip not in a group
-                gid = id;
-                ids = {id};
-            }
-            itemGroups.insert(gid, ids);
+            m_groups->removeFromGroup(id, extract_undo, extract_redo);
         }
-        // Ungroup the items
-        for (int id : m_currentSelection) {
-            // Ungroup item before move
-            m_groups->removeFromGroup(id, undo, redo);
-        }
-        // Group concerned items in a new group
-        int grp = m_groups->groupItems(m_currentSelection, undo, redo);
-        res = requestGroupMove(itemId, grp, delta_track, delta_pos, updateView, logUndo, undo, redo, revertMove, moveMirrorTracks);
-
-        // Move items back in their respective groups
-        QMapIterator<int, std::unordered_set<int>> g(itemGroups);
-        while (g.hasNext()) {
-            g.next();
-            if (!isGroup(g.key())) {
-                if (groupInitialItems.contains(g.key())) {
-                    m_groups->groupItems(groupInitialItems.value(g.key()), undo, redo);
-                } else if (g.value().size() > 1 || *g.value().begin() != g.key()) {
-                    m_groups->groupItems({g.value()}, undo, redo);
-                } else {
-                    m_groups->removeFromGroup(g.key());
-                }
-            } else {
-                int sibling = *(m_groups->getLeaves(g.key()).begin());
-                for (auto &id : g.value()) {
-                    m_groups->setInGroupOf(id, sibling, undo, redo);
-                }
-            }
+        Fun local_undo = extract_undo;
+        Fun local_redo = extract_redo;
+        // Group concerned items in a temporary group and move it
+        int grp = m_groups->groupItems(m_currentSelection, local_undo, local_redo);
+        res = grp > -1 && requestGroupMove(itemId, grp, delta_track, delta_pos, updateView, logUndo, local_undo, local_redo, revertMove, moveMirrorTracks);
+        // Delete the temporary group and move items back in their respective groups
+        res = res && m_groups->ungroupItem(grp, local_undo, local_redo);
+        if (res && extract_undo()) {
+            UPDATE_UNDO_REDO(extract_undo, extract_redo, local_undo, local_redo);
+            UPDATE_UNDO_REDO(local_redo, local_undo, undo, redo);
+        } else {
+            bool undone = local_undo();
+            Q_ASSERT(undone);
+            res = false;
         }
     } else {
         res = requestGroupMove(itemId, groupId, delta_track, delta_pos, updateView, logUndo, undo, redo, revertMove, moveMirrorTracks);
@@ -2836,8 +3208,9 @@ bool TimelineModel::requestGroupMove(int itemId, int groupId, int delta_track, i
                         // First part of the mix is not moving, delete start mix
                         mixesToDelete.insert({affectedItemId, mixData.second.secondClipId}, current_track_id);
                     }
-                } else if (!tracksWithMix.contains(current_track_id)) {
-                    // There is a mix, prepare for update
+                }
+                if (!tracksWithMix.contains(current_track_id)) {
+                    // There is a mix, prepare for update. Also needed when delta_track != 0, as it may be reset to 0 below if the track move is not possible
                     tracksWithMix << current_track_id;
                 }
             }
@@ -3056,7 +3429,11 @@ bool TimelineModel::requestGroupMove(int itemId, int groupId, int delta_track, i
         while (i.hasNext()) {
             i.next();
             // Delete mix
-            getTrackById(i.value())->requestRemoveMix(i.key(), local_undo, local_redo);
+            if (!getTrackById(i.value())->requestRemoveMix(i.key(), local_undo, local_redo)) {
+                const bool undone = local_undo();
+                Q_ASSERT(undone);
+                return false;
+            }
         }
     }
     // First, remove clips
@@ -3106,9 +3483,13 @@ bool TimelineModel::requestGroupMove(int itemId, int groupId, int delta_track, i
     bool updateThisView = allowViewRefresh;
     if (delta_track == 0) {
         // Special case, we are moving on same track, avoid too many calculations
-        // First pass, check for collisions and suggest better delta
+        // First pass, check for collisions and suggest better delta. A revert restores the original positions, which must not be adjusted
+        // (mixed clips overlap there)
         QVector<int> processedTracks;
         for (const std::pair<int, int> &item : sorted_clips) {
+            if (revertMove) {
+                break;
+            }
             int current_track_id = getClipTrackId(item.first);
             if (processedTracks.contains(current_track_id)) {
                 // We only check the first clip for each track since they are sorted depending on the move direction
@@ -3143,14 +3524,16 @@ bool TimelineModel::requestGroupMove(int itemId, int groupId, int delta_track, i
                     subPlaylist = m_allClips[item.first]->getSubPlaylistIndex();
                 }
                 if (!getTrackById_const(current_track_id)->isAvailable(moveStart, moveEnd - moveStart, subPlaylist)) {
-                    int newStart = getTrackById_const(current_track_id)->getBlankEnd(current_in + playtime, subPlaylist);
-                    if (newStart == current_in + playtime) {
+                    const int blankStart = current_in + playtime;
+                    if (!getTrackById_const(current_track_id)->isBlankAt(blankStart, subPlaylist)) {
                         // No move possible, abort
                         bool undone = local_undo();
                         Q_ASSERT(undone);
                         return false;
                     }
-                    delta_pos = qMin(delta_pos, newStart - (current_in + playtime));
+                    // getBlankEnd returns the last blank frame (inclusive)
+                    const int blankEnd = getTrackById_const(current_track_id)->getBlankEnd(blankStart, subPlaylist);
+                    delta_pos = qMin(delta_pos, blankEnd - blankStart + 1);
                 }
             }
         }
@@ -3284,8 +3667,11 @@ bool TimelineModel::requestGroupDeletion(int clipId, bool logUndo)
     return res;
 }
 
-bool TimelineModel::requestGroupDeletion(int clipId, Fun &undo, Fun &redo)
+bool TimelineModel::requestGroupDeletion(int clipId, Fun &undo, Fun &redo, bool logUndo)
 {
+    // On failure, only our own changes are reverted: undo/redo are left untouched for the caller
+    Fun local_undo = []() { return true; };
+    Fun local_redo = []() { return true; };
     // we do a breadth first exploration of the group tree, ungroup (delete) every inner node, and then delete all the leaves.
     std::queue<int> group_queue;
     group_queue.push(m_groups->getRootId(clipId));
@@ -3325,9 +3711,10 @@ bool TimelineModel::requestGroupDeletion(int clipId, Fun &undo, Fun &redo)
                 Fun tmp_redo = []() { return true; };
                 m_groups->ungroupItem(one_child, tmp_undo, tmp_redo);
             } else {
-                bool res = m_groups->ungroupItem(one_child, undo, redo);
+                bool res = m_groups->ungroupItem(one_child, local_undo, local_redo);
                 if (!res) {
-                    undo();
+                    bool undone = local_undo();
+                    Q_ASSERT(undone);
                     return false;
                 }
             }
@@ -3337,27 +3724,31 @@ bool TimelineModel::requestGroupDeletion(int clipId, Fun &undo, Fun &redo)
         }
     }
     for (int clip : all_items) {
-        bool res = requestClipDeletion(clip, undo, redo);
+        bool res = requestClipDeletion(clip, local_undo, local_redo, logUndo);
         if (!res) {
-            // Undo is processed in requestClipDeletion
+            bool undone = local_undo();
+            Q_ASSERT(undone);
             return false;
         }
     }
     for (int compo : all_compositions) {
-        bool res = requestCompositionDeletion(compo, undo, redo);
+        bool res = requestCompositionDeletion(compo, local_undo, local_redo);
         if (!res) {
-            undo();
+            bool undone = local_undo();
+            Q_ASSERT(undone);
             return false;
         }
     }
     std::set<int>::reverse_iterator rit;
     for (rit = all_subtitles.rbegin(); rit != all_subtitles.rend(); ++rit) {
-        bool res = requestSubtitleDeletion(*rit, undo, redo, rit == all_subtitles.rbegin(), rit == std::prev(all_subtitles.rend()));
+        bool res = requestSubtitleDeletion(*rit, local_undo, local_redo, rit == all_subtitles.rbegin(), rit == std::prev(all_subtitles.rend()));
         if (!res) {
-            undo();
+            bool undone = local_undo();
+            Q_ASSERT(undone);
             return false;
         }
     }
+    UPDATE_UNDO_REDO(local_redo, local_undo, undo, redo);
     return true;
 }
 
@@ -3365,13 +3756,13 @@ const QVariantList TimelineModel::getGroupData(int itemId)
 {
     QWriteLocker locker(&m_lock);
     if (!m_groups->isInGroup(itemId)) {
-        return {itemId, getItemPosition(itemId), getItemPlaytime(itemId)};
+        return {itemId, getItemLogicalPosition(itemId), getItemLogicalPlaytime(itemId)};
     }
     int groupId = m_groups->getRootId(itemId);
     QVariantList result;
     std::unordered_set<int> items = m_groups->getLeaves(groupId);
     for (int id : items) {
-        result << id << getItemPosition(id) << getItemPlaytime(id);
+        result << id << getItemLogicalPosition(id) << getItemLogicalPlaytime(id);
     }
     return result;
 }
@@ -3391,77 +3782,19 @@ void TimelineModel::processGroupResize(QVariantList startPosList, QVariantList e
         duration = endPosList.takeFirst().toInt();
         endData.insert(id, {in, duration});
     }
-    QMapIterator<int, QPair<int, int>> i(startData);
-    QList<int> changedItems;
     Fun undo = []() { return true; };
     Fun redo = []() { return true; };
     bool result = true;
-    QVector<int> mixTracks;
-    QList<int> ids = startData.keys();
-    for (auto &id : ids) {
-        if (isClip(id)) {
-            int tid = m_allClips[id]->getCurrentTrackId();
-            if (tid > -1 && getTrackById(tid)->hasMix(id)) {
-                if (!mixTracks.contains(tid)) {
-                    mixTracks << tid;
-                }
-                if (right) {
-                    if (getTrackById_const(tid)->hasEndMix(id)) {
-                        std::pair<MixInfo, MixInfo> mixData = getTrackById_const(tid)->getMixInfo(id);
-                        QPair<int, int> endPos = endData.value(id);
-                        if (endPos.first + endPos.second <= mixData.second.secondClipInOut.first) {
-                            Fun sync_mix_undo = [this, tid, mixData]() {
-                                getTrackById_const(tid)->createMix(mixData.second, getTrackById_const(tid)->isAudioTrack());
-                                return true;
-                            };
-                            PUSH_LAMBDA(sync_mix_undo, undo);
-                        }
-                    }
-                } else if (getTrackById_const(tid)->hasStartMix(id)) {
-                    std::pair<MixInfo, MixInfo> mixData = getTrackById_const(tid)->getMixInfo(id);
-                    QPair<int, int> endPos = endData.value(id);
-                    if (endPos.first >= mixData.first.firstClipInOut.second) {
-                        Fun sync_mix_undo = [this, tid, mixData]() {
-                            getTrackById_const(tid)->createMix(mixData.first, getTrackById_const(tid)->isAudioTrack());
-                            return true;
-                        };
-                        PUSH_LAMBDA(sync_mix_undo, undo);
-                    }
-                }
+    for (const auto &[id, startItemPos] : startData.asKeyValueRange()) {
+        const QPair<int, int> endItemPos = endData.value(id);
+        if (startItemPos != endItemPos) {
+            result = requestItemResize(id, endItemPos.second, right, true, undo, redo);
+            if (!result) {
+                break;
             }
-        }
-    }
-    Fun sync_mix = []() { return true; };
-    if (!mixTracks.isEmpty()) {
-        sync_mix = [this, mixTracks]() {
-            for (auto &tid : mixTracks) {
-                getTrackById_const(tid)->syncronizeMixes(true);
-            }
-            return true;
-        };
-        PUSH_LAMBDA(sync_mix, undo);
-    }
-    while (i.hasNext()) {
-        i.next();
-        QPair<int, int> startItemPos = i.value();
-        QPair<int, int> endItemPos = endData.value(i.key());
-        if (startItemPos.first != endItemPos.first || startItemPos.second != endItemPos.second) {
-            // Revert individual items to original position
-            requestItemResize(i.key(), startItemPos.second, right, false, 0, true);
-            changedItems << i.key();
-        }
-    }
-    for (int id : std::as_const(changedItems)) {
-        QPair<int, int> endItemPos = endData.value(id);
-        int duration = endItemPos.second;
-        result = result & requestItemResize(id, duration, right, true, undo, redo, false);
-        if (!result) {
-            break;
         }
     }
     if (result) {
-        sync_mix();
-        PUSH_LAMBDA(sync_mix, redo);
         PUSH_UNDO(undo, redo, i18n("Resize group"));
     } else {
         undo();
@@ -3504,36 +3837,50 @@ int TimelineModel::requestClipResizeAndTimeWarp(int itemId, int size, bool right
     // size = requestItemResizeInfo(itemId, in, out, size, right, snapDistance);
     Fun undo = []() { return true; };
     Fun redo = []() { return true; };
-    std::unordered_set<int> all_items;
-    if (!allowSingleResize && m_groups->isInGroup(itemId)) {
-        int groupId = m_groups->getRootId(itemId);
-        std::unordered_set<int> items;
-        if (m_groups->getType(groupId) == GroupType::AVSplit) {
+    std::list<int> all_items;
+    std::unordered_set<int> selectionOnlyItems;
+    //first item has to be the item being resized
+    all_items.push_back(itemId);
+    bool isSplitItemPresent = false;
+    if (!allowSingleResize) {
+        int splitId = m_groups->getSplitPartner(itemId);
+        std::list<int> items;
+        if (splitId != -1) {
             // Only resize group elements if it is an avsplit
-            items = m_groups->getLeaves(groupId);
-        } else {
-            all_items.insert(itemId);
-        }
-        for (int id : items) {
-            if (id == itemId) {
-                all_items.insert(id);
-                continue;
-            }
-            int start = getItemPosition(id);
-            int end = in + getItemPlaytime(id);
+            int start = getItemPosition(splitId);
+            int end = in + getItemPlaytime(splitId);
             if (right) {
                 if (out == end) {
-                    all_items.insert(id);
+                    all_items.push_back(splitId);
+                    isSplitItemPresent = true;
                 }
             } else if (start == in) {
-                all_items.insert(id);
+                all_items.push_back(splitId);
+                isSplitItemPresent = true;
             }
         }
-    } else {
-        all_items.insert(itemId);
+        std::unordered_set<int> currentSelection = getCurrentSelection();
+        //if the clip being resized is not part of the current selection, don't change the selection
+        if (currentSelection.find(itemId) != currentSelection.end()) {
+            for (int id : currentSelection) {
+                if (id == itemId || std::find(all_items.begin(), all_items.end(), id) != all_items.end() || !isClip(id)) {
+                    continue;
+                }
+                all_items.push_back(id);
+                selectionOnlyItems.insert(id);
+            }
+        }
     }
     bool result = true;
+    bool isMainItemResized = false;
+    bool isSplitItemResized = false;
     for (int id : all_items) {
+        // calculate size of each item
+        int itemSize = size;
+        if (selectionOnlyItems.find(id) != selectionOnlyItems.end()) {
+            itemSize = getItemPlaytime(id) * qAbs(getClipSpeed(id)) / qAbs(speed);
+        }
+
         int tid = getItemTrackId(id);
         if (tid > -1 && trackIsLocked(tid)) {
             continue;
@@ -3543,20 +3890,31 @@ int TimelineModel::requestClipResizeAndTimeWarp(int itemId, int size, bool right
         int invalidateIn = pos;
         int invalidateOut = invalidateIn + getClipPlaytime(id);
         if (!right) {
-            pos += getItemPlaytime(id) - size;
+            pos += getItemPlaytime(id) - itemSize;
         }
         bool hasVideo = false;
-        if (tid != -1 && !getTrackById_const(tid)->isAudioTrack()) {
-            hasVideo = true;
+        bool hasAudio = false;
+        if (tid != -1) {
+            if (!getTrackById_const(tid)->isAudioTrack()) {
+                hasVideo = true;
+            } else {
+                hasAudio = true;
+            }
         }
         int trackDuration = getTrackById_const(tid)->trackDuration();
         result = getTrackById(tid)->requestClipDeletion(id, true, false, undo, redo, false, false);
         bool pitchCompensate = m_allClips[id]->getIntProperty(QStringLiteral("warp_pitch"));
         result = result && requestClipTimeWarp(id, speed, pitchCompensate, true, undo, redo);
-        result = result && requestItemResize(id, size, true, true, undo, redo);
+        result = result && requestItemResize(id, itemSize, true, true, undo, redo);
         result = result && getTrackById(tid)->requestClipInsertion(id, pos, true, false, undo, redo, false, false);
         if (!result) {
             break;
+        }
+        else if (id == itemId) {
+            isMainItemResized = true;
+        }
+        else if (find(all_items.begin(), all_items.end(), id) != all_items.end() && selectionOnlyItems.find(id) == selectionOnlyItems.end()) {
+            isSplitItemResized = true;
         }
         bool durationChanged = false;
         if (trackDuration != getTrackById_const(tid)->trackDuration()) {
@@ -3568,9 +3926,11 @@ int TimelineModel::requestClipResizeAndTimeWarp(int itemId, int size, bool right
         } else {
             invalidateIn = qMin(invalidateIn, invalidateOut - getClipPlaytime(id));
         }
-        Fun view_redo = [this, invalidateIn, invalidateOut, hasVideo, durationChanged]() {
+        Fun view_redo = [this, invalidateIn, invalidateOut, hasVideo, hasAudio, durationChanged]() {
             if (hasVideo) {
                 Q_EMIT invalidateZone(invalidateIn, invalidateOut);
+            } else if (hasAudio) {
+                Q_EMIT invalidateAudioZone(invalidateIn, invalidateOut);
             }
             if (durationChanged) {
                 // last clip in playlist updated
@@ -3585,6 +3945,17 @@ int TimelineModel::requestClipResizeAndTimeWarp(int itemId, int size, bool right
     if (!result) {
         bool undone = undo();
         Q_ASSERT(undone);
+        QString errorMessage;
+        if(!isMainItemResized) {
+            errorMessage = i18n("Cannot resize this clip");
+        }
+        else if (isSplitItemPresent && !isSplitItemResized) {
+            errorMessage = i18n("Cannot resize the corresponding split clip");
+        }
+        else {
+            errorMessage = i18n("Cannot resize one or more clips in the selection");
+        }
+        pCore->displayMessage(errorMessage, ErrorMessage, 500);
     } else {
         PUSH_UNDO(undo, redo, i18n("Resize clip speed"));
     }
@@ -3595,51 +3966,28 @@ int TimelineModel::requestClipResizeAndTimeWarp(int itemId, int size, bool right
 
 int TimelineModel::requestItemResizeInfo(int itemId, int currentIn, int currentOut, int requestedSize, bool right, int snapDistance)
 {
-    int trackId = getItemTrackId(itemId);
-    bool checkMix = trackId != -1;
-    Fun temp_undo = []() { return true; };
-    Fun temp_redo = []() { return true; };
+    // currentIn and currentOut are the logical bounds of the item
+    const int trackId = getItemTrackId(itemId);
     bool skipSnaps = snapDistance <= 0;
     bool sizeUpdated = false;
-    if (checkMix && right && (requestedSize > currentOut - currentIn) && isClip(itemId)) {
-        int playlist = -1;
-        if (getTrackById_const(trackId)->hasEndMix(itemId)) {
-            playlist = m_allClips[itemId]->getSubPlaylistIndex();
-        }
-        int targetPos = currentIn + requestedSize - 1;
-        if (!getTrackById_const(trackId)->isBlankAt(targetPos, playlist)) {
-            int currentSize = getItemPlaytime(itemId);
-            int updatedSize = currentSize;
-            if (getTrackById_const(trackId)->isBlankAt(currentOut, playlist)) {
-                updatedSize = getTrackById_const(trackId)->getBlankEnd(currentOut, playlist) - currentIn + 1;
-            } else {
-                return currentSize;
+    if (trackId != -1 && isClip(itemId) && requestedSize > currentOut - currentIn) {
+        const auto track = getTrackById_const(trackId);
+        // An edge facing a mix partner cannot grow, the resize will be refused
+        const bool facesMix = right ? track->hasEndMix(itemId) : track->hasStartMix(itemId);
+        if (!facesMix) {
+            const int targetPos = right ? currentIn + requestedSize - 1 : currentOut - requestedSize;
+            if (!track->isBlankAt(targetPos)) {
+                const int edge = right ? currentOut : currentIn - 1;
+                if (!track->isBlankAt(edge)) {
+                    return currentOut - currentIn;
+                }
+                const int updatedSize = right ? track->getBlankEnd(edge) - currentIn + 1 : currentOut - track->getBlankStart(edge);
+                if (!skipSnaps && requestedSize - updatedSize > snapDistance) {
+                    skipSnaps = true;
+                }
+                sizeUpdated = requestedSize != updatedSize;
+                requestedSize = updatedSize;
             }
-            if (!skipSnaps && requestedSize - updatedSize > snapDistance) {
-                skipSnaps = true;
-            }
-            sizeUpdated = requestedSize != updatedSize;
-            requestedSize = updatedSize;
-        }
-    } else if (checkMix && !right && (requestedSize > currentOut - currentIn) && isClip(itemId)) {
-        int targetPos = currentOut - requestedSize;
-        int playlist = -1;
-        if (getTrackById_const(trackId)->hasStartMix(itemId)) {
-            playlist = m_allClips[itemId]->getSubPlaylistIndex();
-        }
-        if (!getTrackById_const(trackId)->isBlankAt(targetPos, playlist)) {
-            int currentSize = getItemPlaytime(itemId);
-            int updatedSize = currentSize;
-            if (getTrackById_const(trackId)->isBlankAt(currentIn - 1, playlist)) {
-                updatedSize = currentOut - getTrackById_const(trackId)->getBlankStart(currentIn - 1, playlist);
-            } else {
-                return currentSize;
-            }
-            if (!skipSnaps && requestedSize - updatedSize > snapDistance) {
-                skipSnaps = true;
-            }
-            sizeUpdated = requestedSize != updatedSize;
-            requestedSize = updatedSize;
         }
     }
     int proposed_size = requestedSize;
@@ -3651,18 +3999,15 @@ int TimelineModel::requestItemResizeInfo(int itemId, int currentIn, int currentO
     }
     if (proposed_size > 0 && (!skipSnaps || sizeUpdated)) {
         // only test move if proposed_size is valid
-        bool success = false;
-        if (isClip(itemId)) {
-            bool hasMix = getTrackById_const(trackId)->hasMix(itemId);
-            success = m_allClips[itemId]->requestResize(proposed_size, right, temp_undo, temp_redo, false, hasMix);
-        } else if (isComposition(itemId)) {
-            success = m_allCompositions[itemId]->requestResize(proposed_size, right, temp_undo, temp_redo, false);
-        } else if (isSubTitle(itemId)) {
+        bool success = true;
+        if (!isSubTitle(itemId)) {
             // TODO: don't allow subtitle overlap?
-            success = true;
+            Fun temp_undo = []() { return true; };
+            Fun temp_redo = []() { return true; };
+            success = requestItemResize(itemId, proposed_size, right, false, temp_undo, temp_redo);
+            // undo temp move
+            temp_undo();
         }
-        // undo temp move
-        temp_undo();
         if (success) {
             requestedSize = proposed_size;
         }
@@ -3755,383 +4100,140 @@ bool TimelineModel::removeMix(int cid)
 int TimelineModel::requestItemResize(int itemId, int size, bool right, bool logUndo, int snapDistance, bool allowSingleResize)
 {
     QWriteLocker locker(&m_lock);
-    TRACE(itemId, size, right, logUndo, snapDistance, allowSingleResize)
-    Q_ASSERT(isItem(itemId));
-    if (size <= 0) {
-        // cppcheck-suppress unknownMacro
-        TRACE_RES(-1)
-        return -1;
-    }
-    int in = 0;
-    int offset = getItemPlaytime(itemId);
-    int tid = getItemTrackId(itemId);
-    int out = offset;
-    qDebug() << "======= REQUESTING NEW CLIP SIZE: " << size << ", ON TID: " << tid;
-    if (tid != -1 || !isClip(itemId)) {
-        in = qMax(0, getItemPosition(itemId));
-        out += in;
-        size = requestItemResizeInfo(itemId, in, out, size, right, snapDistance);
-    }
-    qDebug() << "======= ADJUSTED NEW CLIP SIZE: " << size << " FROM " << offset;
-    offset -= size;
-    if (offset == 0) {
-        // No resize to perform, abort
-        return size;
-    }
+    TRACE(itemId, size, right, logUndo, snapDistance, allowSingleResize);
     Fun undo = []() { return true; };
     Fun redo = []() { return true; };
-    Fun adjust_mix = []() { return true; };
-    Fun sync_end_mix = []() { return true; };
-    Fun sync_end_mix_undo = []() { return true; };
-    std::unordered_set<int> all_items;
-    QList<int> tracksWithMixes;
-    all_items.insert(itemId);
-    int resizedCount = 0;
-    if (logUndo && isClip(itemId)) {
-        if (tid > -1) {
-            if (right) {
-                if (getTrackById_const(tid)->hasEndMix(itemId)) {
-                    tracksWithMixes << tid;
-                    std::pair<MixInfo, MixInfo> mixData = getTrackById_const(tid)->getMixInfo(itemId);
-                    int resizeOut = in + size;
-                    int clipMixCut = mixData.second.secondClipInOut.first + m_allClips[mixData.second.secondClipId]->getMixDuration() -
-                                     m_allClips[mixData.second.secondClipId]->getMixCutPosition();
-                    int clipMixStart = mixData.second.secondClipInOut.first;
-                    if (resizeOut < clipMixCut || resizeOut <= clipMixStart) {
-                        // Clip resized outside of mix zone, mix will be deleted
-                        bool res = removeMixWithUndo(mixData.second.secondClipId, undo, redo);
-                        if (res) {
-                            size = m_allClips[itemId]->getPlaytime();
-                            resizedCount++;
-                        } else {
-                            return -1;
-                        }
-                    } else {
-                        // Mix was resized, update cut position
-                        int currentMixDuration = m_allClips[mixData.second.secondClipId]->getMixDuration();
-                        int currentMixCut = m_allClips[mixData.second.secondClipId]->getMixCutPosition();
-                        adjust_mix = [this, tid, mixData, currentMixCut, itemId]() {
-                            MixInfo secondMixData = getTrackById_const(tid)->getMixInfo(itemId).second;
-                            int mixOffset = mixData.second.firstClipInOut.second - secondMixData.firstClipInOut.second;
-                            getTrackById_const(tid)->setMixDuration(secondMixData.secondClipId,
-                                                                    secondMixData.firstClipInOut.second - secondMixData.secondClipInOut.first,
-                                                                    currentMixCut - mixOffset);
-                            QModelIndex ix = makeClipIndexFromID(secondMixData.secondClipId);
-                            Q_EMIT dataChanged(ix, ix, {TimelineModel::MixRole, TimelineModel::MixCutRole});
-                            QModelIndex ix2 = makeClipIndexFromID(secondMixData.firstClipId);
-                            Q_EMIT dataChanged(ix2, ix2, {TimelineModel::MixEndDurationRole});
-                            return true;
-                        };
-                        Fun adjust_mix_undo = [this, tid, mixData, currentMixCut, currentMixDuration]() {
-                            getTrackById_const(tid)->setMixDuration(mixData.second.secondClipId, currentMixDuration, currentMixCut);
-                            QModelIndex ix = makeClipIndexFromID(mixData.second.secondClipId);
-                            Q_EMIT dataChanged(ix, ix, {TimelineModel::MixRole, TimelineModel::MixCutRole});
-                            QModelIndex ix2 = makeClipIndexFromID(mixData.second.firstClipId);
-                            Q_EMIT dataChanged(ix2, ix2, {TimelineModel::MixEndDurationRole});
-                            return true;
-                        };
-                        PUSH_LAMBDA(adjust_mix_undo, undo);
-                    }
-                }
-                if (getTrackById_const(tid)->hasStartMix(itemId)) {
-                    // Resize mix if necessary
-                    std::pair<MixInfo, MixInfo> mixData = getTrackById_const(tid)->getMixInfo(itemId);
-                    if (in + size <= mixData.first.firstClipInOut.second) {
-                        // Resized smaller than mix, adjust
-                        int updatedSize = in + size - mixData.first.firstClipInOut.first;
-                        // Mix was resized, update cut position
-                        int currentMixDuration = m_allClips[itemId]->getMixDuration();
-                        int currentMixCut = m_allClips[itemId]->getMixCutPosition();
-                        int firstItemId = mixData.first.firstClipId;
-                        Fun adjust_mix1 = [this, tid, currentMixDuration, currentMixCut, itemId, firstItemId,
-                                           mixOffset = mixData.first.firstClipInOut.second - (in + size)]() {
-                            getTrackById_const(tid)->setMixDuration(itemId, currentMixDuration - mixOffset, currentMixCut - mixOffset);
-                            QModelIndex ix = makeClipIndexFromID(itemId);
-                            Q_EMIT dataChanged(ix, ix, {TimelineModel::MixRole, TimelineModel::MixCutRole});
-                            QModelIndex ix2 = makeClipIndexFromID(firstItemId);
-                            Q_EMIT dataChanged(ix2, ix2, {TimelineModel::MixEndDurationRole});
-                            return true;
-                        };
-                        Fun adjust_mix_undo = [this, tid, itemId, firstItemId, currentMixCut, currentMixDuration]() {
-                            getTrackById_const(tid)->setMixDuration(itemId, currentMixDuration, currentMixCut);
-                            QModelIndex ix = makeClipIndexFromID(itemId);
-                            Q_EMIT dataChanged(ix, ix, {TimelineModel::MixRole, TimelineModel::MixCutRole});
-                            QModelIndex ix2 = makeClipIndexFromID(firstItemId);
-                            Q_EMIT dataChanged(ix2, ix2, {TimelineModel::MixEndDurationRole});
-                            return true;
-                        };
-                        PUSH_LAMBDA(adjust_mix1, adjust_mix);
-                        PUSH_LAMBDA(adjust_mix_undo, undo);
-                        requestItemResize(mixData.first.firstClipId, updatedSize, true, logUndo, undo, redo);
-                        resizedCount++;
-                    }
-                }
-            } else {
-                // Resized left side
-                if (getTrackById_const(tid)->hasStartMix(itemId)) {
-                    tracksWithMixes << tid;
-                    std::pair<MixInfo, MixInfo> mixData = getTrackById_const(tid)->getMixInfo(itemId);
-                    if (out - size >= mixData.first.firstClipInOut.second) {
-                        // Moved outside mix, delete
-                        bool res = removeMixWithUndo(mixData.first.secondClipId, undo, redo);
-                        if (res) {
-                            size = m_allClips[itemId]->getPlaytime();
-                            resizedCount++;
-                        } else {
-                            return -1;
-                        }
-                    } else {
-                        // Mix was resized, update cut position
-                        int currentMixDuration = m_allClips[mixData.first.secondClipId]->getMixDuration();
-                        int currentMixCut = m_allClips[mixData.first.secondClipId]->getMixCutPosition();
-                        adjust_mix = [this, tid, currentMixCut, itemId]() {
-                            MixInfo firstMixData = getTrackById_const(tid)->getMixInfo(itemId).first;
-                            if (firstMixData.firstClipId > -1 && firstMixData.secondClipId > -1) {
-                                getTrackById_const(tid)->setMixDuration(firstMixData.secondClipId,
-                                                                        firstMixData.firstClipInOut.second - firstMixData.secondClipInOut.first, currentMixCut);
-                                QModelIndex ix = makeClipIndexFromID(firstMixData.secondClipId);
-                                Q_EMIT dataChanged(ix, ix, {TimelineModel::MixRole, TimelineModel::MixCutRole});
-                                QModelIndex ix2 = makeClipIndexFromID(firstMixData.firstClipId);
-                                Q_EMIT dataChanged(ix2, ix2, {TimelineModel::MixEndDurationRole});
-                            }
-                            return true;
-                        };
-                        Fun adjust_mix_undo = [this, tid, mixData, currentMixCut, currentMixDuration]() {
-                            getTrackById_const(tid)->setMixDuration(mixData.first.secondClipId, currentMixDuration, currentMixCut);
-                            QModelIndex ix = makeClipIndexFromID(mixData.first.secondClipId);
-                            Q_EMIT dataChanged(ix, ix, {TimelineModel::MixRole, TimelineModel::MixCutRole});
-                            QModelIndex ix2 = makeClipIndexFromID(mixData.first.firstClipId);
-                            Q_EMIT dataChanged(ix2, ix2, {TimelineModel::MixEndDurationRole});
-                            return true;
-                        };
-                        PUSH_LAMBDA(adjust_mix_undo, undo);
-                    }
-                }
-                if (getTrackById_const(tid)->hasEndMix(itemId)) {
-                    // Resize mix if necessary
-                    std::pair<MixInfo, MixInfo> mixData = getTrackById_const(tid)->getMixInfo(itemId);
-                    if (out - size >= mixData.second.secondClipInOut.first) {
-                        // Resized smaller than mix, adjust
-                        int updatedClipSize = mixData.second.secondClipInOut.second - (out - size);
-                        int updatedMixDuration = mixData.second.firstClipInOut.second - (out - size);
-                        // Mix was resized, update cut position
-                        int currentMixDuration = m_allClips[mixData.second.secondClipId]->getMixDuration();
-                        int currentMixCut = m_allClips[mixData.second.secondClipId]->getMixCutPosition();
-                        Fun adjust_mix1 = [this, tid, currentMixCut, secondId = mixData.second.secondClipId, firstId = mixData.second.firstClipId,
-                                           updatedMixDuration]() {
-                            getTrackById_const(tid)->setMixDuration(secondId, updatedMixDuration, currentMixCut);
-                            QModelIndex ix = makeClipIndexFromID(secondId);
-                            Q_EMIT dataChanged(ix, ix, {TimelineModel::MixRole, TimelineModel::MixCutRole});
-                            QModelIndex ix2 = makeClipIndexFromID(firstId);
-                            Q_EMIT dataChanged(ix2, ix2, {TimelineModel::MixEndDurationRole});
-                            return true;
-                        };
-                        Fun adjust_mix_undo = [this, tid, secondId = mixData.second.secondClipId, firstId = mixData.second.firstClipId, currentMixCut,
-                                               currentMixDuration]() {
-                            getTrackById_const(tid)->setMixDuration(secondId, currentMixDuration, currentMixCut);
-                            QModelIndex ix = makeClipIndexFromID(secondId);
-                            Q_EMIT dataChanged(ix, ix, {TimelineModel::MixRole, TimelineModel::MixCutRole});
-                            QModelIndex ix2 = makeClipIndexFromID(firstId);
-                            Q_EMIT dataChanged(ix2, ix2, {TimelineModel::MixEndDurationRole});
-                            return true;
-                        };
-                        PUSH_LAMBDA(adjust_mix1, adjust_mix);
-                        PUSH_LAMBDA(adjust_mix_undo, undo);
-                        requestItemResize(mixData.second.secondClipId, updatedClipSize, false, logUndo, undo, redo);
-                        resizedCount++;
-                    }
+    const int previousSize = getItemLogicalPlaytime(itemId);
+    const int result = requestItemResize(itemId, size, right, logUndo, snapDistance, allowSingleResize, undo, redo);
+    // Nothing is resized when the size doesn't change
+    if (result > -1 && result != previousSize && logUndo) {
+        if (isClip(itemId)) {
+            PUSH_UNDO(undo, redo, i18n("Resize clip"));
+        } else if (isComposition(itemId)) {
+            PUSH_UNDO(undo, redo, i18n("Resize composition"));
+        } else if (isSubTitle(itemId)) {
+            PUSH_UNDO(undo, redo, i18n("Resize subtitle"));
+        }
+    }
+    TRACE_RES(result);
+    return result;
+}
+
+int TimelineModel::requestItemResize(int itemId, int size, bool right, bool logUndo, int snapDistance, bool allowSingleResize, Fun &undo, Fun &redo)
+{
+    Q_ASSERT(isItem(itemId));
+    const int tid = getItemTrackId(itemId);
+    if (size <= 0 || (tid > -1 && trackIsLocked(tid))) {
+        return -1;
+    }
+    const int in = qMax(0, getItemLogicalPosition(itemId));
+    const int out = in + getItemLogicalPlaytime(itemId);
+    if (tid != -1 || !isClip(itemId)) {
+        size = requestItemResizeInfo(itemId, in, out, size, right, snapDistance);
+    }
+    if (size == out - in) {
+        // No resize to perform
+        return size;
+    }
+    // Group members sharing the resized logical edge are resized too (e.g. audio and video parts)
+    std::vector<int> items{itemId};
+    if (!m_singleSelectionMode && !allowSingleResize && m_groups->isInGroup(itemId)) {
+        for (int id : m_groups->getLeaves(m_groups->getRootId(itemId))) {
+            if (id != itemId) {
+                const int start = qMax(0, getItemLogicalPosition(id));
+                if (right ? start + getItemLogicalPlaytime(id) == out : start == in) {
+                    items.push_back(id);
                 }
             }
         }
     }
-    if ((!m_singleSelectionMode && !allowSingleResize) && m_groups->isInGroup(itemId)) {
-        int groupId = m_groups->getRootId(itemId);
-        std::unordered_set<int> items = m_groups->getLeaves(groupId);
-        /*if (m_groups->getType(groupId) == GroupType::AVSplit) {
-            // Only resize group elements if it is an avsplit
-            items = m_groups->getLeaves(groupId);
-        }*/
-        for (int id : items) {
-            if (id == itemId) {
-                continue;
-            }
-            int start = getItemPosition(id);
-            int end = start + getItemPlaytime(id);
-            bool resizeMix = false;
-            if (right) {
-                if (out == end) {
-                    all_items.insert(id);
-                    resizeMix = true;
-                }
-            } else if (start == in) {
-                all_items.insert(id);
-                resizeMix = true;
-            }
-            if (logUndo && resizeMix && isClip(id)) {
-                int trackId = getItemTrackId(id);
-                if (trackId > -1) {
-                    if (right) {
-                        if (getTrackById_const(trackId)->hasEndMix(id)) {
-                            if (!tracksWithMixes.contains(trackId)) {
-                                tracksWithMixes << trackId;
-                            }
-                            std::pair<MixInfo, MixInfo> mixData = getTrackById_const(trackId)->getMixInfo(id);
-                            if (end - offset <= mixData.second.secondClipInOut.first + m_allClips[mixData.second.secondClipId]->getMixDuration() -
-                                                    m_allClips[mixData.second.secondClipId]->getMixCutPosition()) {
-                                // Resized outside mix
-                                removeMixWithUndo(mixData.second.secondClipId, undo, redo);
-                                resizedCount++;
-                            } else {
-                                // Mix was resized, update cut position
-                                int currentMixDuration = m_allClips[mixData.second.secondClipId]->getMixDuration();
-                                int currentMixCut = m_allClips[mixData.second.secondClipId]->getMixCutPosition();
-                                Fun adjust_mix2 = [this, trackId, mixData, currentMixCut, id]() {
-                                    MixInfo secondMixData = getTrackById_const(trackId)->getMixInfo(id).second;
-                                    int offset = mixData.second.firstClipInOut.second - secondMixData.firstClipInOut.second;
-                                    getTrackById_const(trackId)->setMixDuration(secondMixData.secondClipId,
-                                                                                secondMixData.firstClipInOut.second - secondMixData.secondClipInOut.first,
-                                                                                currentMixCut - offset);
-                                    QModelIndex ix = makeClipIndexFromID(secondMixData.secondClipId);
-                                    Q_EMIT dataChanged(ix, ix, {TimelineModel::MixRole, TimelineModel::MixCutRole});
-                                    QModelIndex ix2 = makeClipIndexFromID(secondMixData.firstClipId);
-                                    Q_EMIT dataChanged(ix2, ix2, {TimelineModel::MixEndDurationRole});
-                                    return true;
-                                };
-                                Fun adjust_mix_undo = [this, trackId, mixData, currentMixCut, currentMixDuration]() {
-                                    getTrackById_const(trackId)->setMixDuration(mixData.second.secondClipId, currentMixDuration, currentMixCut);
-                                    QModelIndex ix = makeClipIndexFromID(mixData.second.secondClipId);
-                                    Q_EMIT dataChanged(ix, ix, {TimelineModel::MixRole, TimelineModel::MixCutRole});
-                                    QModelIndex ix2 = makeClipIndexFromID(mixData.second.firstClipId);
-                                    Q_EMIT dataChanged(ix2, ix2, {TimelineModel::MixEndDurationRole});
-                                    return true;
-                                };
-                                PUSH_LAMBDA(adjust_mix2, adjust_mix);
-                                PUSH_LAMBDA(adjust_mix_undo, undo);
-                            }
-                        }
-                    } else if (getTrackById_const(trackId)->hasStartMix(id)) {
-                        if (!tracksWithMixes.contains(trackId)) {
-                            tracksWithMixes << trackId;
-                        }
-                        std::pair<MixInfo, MixInfo> mixData = getTrackById_const(trackId)->getMixInfo(id);
-                        if (start + offset >= mixData.first.firstClipInOut.second) {
-                            // Moved outside mix, remove
-                            removeMixWithUndo(mixData.first.secondClipId, undo, redo);
-                            resizedCount++;
-                        }
-                    }
-                }
-            }
-        }
-    }
+    Fun local_undo = []() { return true; };
+    Fun local_redo = []() { return true; };
+    const int finalPos = right ? in + size : out - size;
     bool result = true;
-    int finalPos = right ? in + size : out - size;
-    int finalSize;
-    for (int id : all_items) {
-        int trackId = getItemTrackId(id);
+    int resizedCount = 0;
+    for (int id : items) {
+        const int trackId = getItemTrackId(id);
         if (trackId > -1 && trackIsLocked(trackId)) {
             continue;
         }
-        if (right) {
-            finalSize = finalPos - qMax(0, getItemPosition(id));
-        } else {
-            int currentDuration = getItemPlaytime(id);
-            if (trackId == -1) {
-                finalSize = qMax(0, getItemPosition(id)) + currentDuration - finalPos;
-            } else {
-                finalSize = qMax(0, getItemPosition(id)) + currentDuration - qMax(0, finalPos);
-                if (finalSize == currentDuration) {
-                    continue;
-                }
-            }
-        }
-        if (finalSize < 1) {
-            // Abort resize
-            result = false;
-        }
-        result = result && requestItemResize(id, finalSize, right, logUndo, undo, redo);
-        if (!result) {
-            break;
-        }
+        const int start = qMax(0, getItemLogicalPosition(id));
+        const int end = start + getItemLogicalPlaytime(id);
+        // Items on a track cannot start before the timeline start. Items off track have no timeline position: their start is not clamped
+        const int finalSize = right ? finalPos - start : end - (trackId == -1 ? finalPos : qMax(0, finalPos));
         if (id == itemId) {
             size = finalSize;
+        }
+        if (finalSize == end - start) {
+            continue;
+        }
+        result = finalSize > 0 && requestItemResize(id, finalSize, right, logUndo, local_undo, local_redo);
+        if (!result) {
+            break;
         }
         resizedCount++;
     }
     result = result && resizedCount != 0;
     if (!result) {
-        qDebug() << "resize aborted" << result;
-        bool undone = undo();
+        qDebug() << "resize aborted";
+        bool undone = local_undo();
         Q_ASSERT(undone);
-    } else if (logUndo) {
-        if (isClip(itemId)) {
-            adjust_mix();
-            PUSH_LAMBDA(adjust_mix, redo);
-            PUSH_UNDO(undo, redo, i18n("Resize clip"))
-        } else if (isComposition(itemId)) {
-            PUSH_UNDO(undo, redo, i18n("Resize composition"))
-        } else if (isSubTitle(itemId)) {
-            PUSH_UNDO(undo, redo, i18n("Resize subtitle"))
-        }
+        return -1;
     }
-    int res = result ? size : -1;
-    TRACE_RES(res)
-    return res;
+    UPDATE_UNDO_REDO(local_redo, local_undo, undo, redo);
+    return size;
 }
 
-bool TimelineModel::requestItemResize(int itemId, int &size, bool right, bool logUndo, Fun &undo, Fun &redo, bool blockUndo)
+bool TimelineModel::requestItemResize(int itemId, int size, bool right, bool logUndo, Fun &undo, Fun &redo)
 {
-    Q_UNUSED(blockUndo)
+    if (size < 1) {
+        return false;
+    }
     Fun local_undo = []() { return true; };
     Fun local_redo = []() { return true; };
     bool result = false;
     if (isClip(itemId)) {
-        bool hasMix = false;
-        int tid = m_allClips[itemId]->getCurrentTrackId();
-        if (tid > -1) {
-            std::pair<MixInfo, MixInfo> mixData = getTrackById_const(tid)->getMixInfo(itemId);
-            if (right && mixData.second.firstClipId > -1) {
-                hasMix = true;
-                if (mixData.second.firstClipInOut.first + size < mixData.second.secondClipInOut.first) {
-                    // Resize is outside mix zone, remove mix
-                    removeMixWithUndo(mixData.second.secondClipId, undo, redo);
-                } else {
-                    size = qMin(size, mixData.second.secondClipInOut.second - mixData.second.firstClipInOut.first);
-                }
-            } else if (!right && mixData.first.firstClipId > -1) {
-                hasMix = true;
-                // We have a mix at clip start, limit size to previous clip start
-                size = qMin(size, mixData.first.secondClipInOut.second - mixData.first.firstClipInOut.first);
-                int currentMixDuration = mixData.first.firstClipInOut.second - mixData.first.secondClipInOut.first;
-                int mixDuration = mixData.first.firstClipInOut.second - (mixData.first.secondClipInOut.second - size);
-                int firstItemId = mixData.first.firstClipId;
-                Fun local_update = [this, itemId, firstItemId, tid, mixData, mixDuration] {
-                    getTrackById_const(tid)->setMixDuration(itemId, qMax(1, mixDuration), mixData.first.mixOffset);
-                    QModelIndex ix = makeClipIndexFromID(itemId);
-                    Q_EMIT dataChanged(ix, ix, {TimelineModel::MixRole, TimelineModel::MixCutRole});
-                    QModelIndex ix2 = makeClipIndexFromID(firstItemId);
-                    Q_EMIT dataChanged(ix2, ix2, {TimelineModel::MixEndDurationRole});
-                    return true;
-                };
-                Fun local_update_undo = [this, itemId, firstItemId, tid, mixData, currentMixDuration] {
-                    if (getTrackById_const(tid)->hasStartMix(itemId)) {
-                        getTrackById_const(tid)->setMixDuration(itemId, currentMixDuration, mixData.first.mixOffset);
-                        QModelIndex ix = makeClipIndexFromID(itemId);
-                        Q_EMIT dataChanged(ix, ix, {TimelineModel::MixRole, TimelineModel::MixCutRole});
-                        QModelIndex ix2 = makeClipIndexFromID(firstItemId);
-                        Q_EMIT dataChanged(ix2, ix2, {TimelineModel::MixEndDurationRole});
+        const auto &clip = m_allClips.at(itemId);
+        const int tid = clip->getCurrentTrackId();
+        if (tid == -1) {
+            result = clip->requestResize(size, right, local_undo, local_redo, logUndo, false);
+        } else {
+            const auto track = getTrackById(tid);
+            const int start = getItemLogicalPosition(itemId);
+            const int end = start + getItemLogicalPlaytime(itemId);
+            const int target = right ? start + size : end - size;
+            if (target == (right ? end : start)) {
+                return true;
+            }
+            // The edge facing a mix partner can only move away from it, which deletes the mix
+            result = true;
+            if (right && track->hasEndMix(itemId)) {
+                result = target < end && removeMixWithUndo(track->getSecondMixPartner(itemId), local_undo, local_redo);
+            } else if (!right && track->hasStartMix(itemId)) {
+                result = target > start && removeMixWithUndo(itemId, local_undo, local_redo);
+            }
+            if (result) {
+                // The partner's side of the mix at the other edge must fit in the new logical size
+                if (right && track->hasStartMix(itemId) && clip->getMixCutPosition() > size) {
+                    result = track->requestResizeMix(itemId, {clip->getMixDuration() - clip->getMixCutPosition(), size}, local_undo, local_redo);
+                } else if (!right && track->hasEndMix(itemId)) {
+                    const auto &partner = m_allClips.at(track->getSecondMixPartner(itemId));
+                    if (partner->getMixDuration() - partner->getMixCutPosition() > size) {
+                        result = track->requestResizeMix(partner->getId(), {size, partner->getMixCutPosition()}, local_undo, local_redo);
                     }
-                    return true;
-                };
-                local_update();
-                if (logUndo) {
-                    UPDATE_UNDO_REDO(local_update, local_update_undo, local_undo, local_redo);
                 }
-            } else {
-                hasMix = mixData.second.firstClipId > -1 || mixData.first.firstClipId > -1;
+            }
+            if (result) {
+                // The other physical edge doesn't move
+                const int physicalSize = right ? target - clip->getPosition() : clip->getPosition() + clip->getPlaytime() - target;
+                result = clip->requestResize(physicalSize, right, local_undo, local_redo, logUndo, track->hasMix(itemId));
+            }
+            if (!result) {
+                bool undone = local_undo();
+                Q_ASSERT(undone);
+                return false;
             }
         }
-        result = m_allClips[itemId]->requestResize(size, right, local_undo, local_redo, logUndo, hasMix);
     } else if (isComposition(itemId)) {
         result = m_allCompositions[itemId]->requestResize(size, right, local_undo, local_redo, logUndo);
     } else if (isSubTitle(itemId)) {
@@ -4147,10 +4249,17 @@ int TimelineModel::requestItemRippleResize(const std::shared_ptr<TimelineItemMod
                                            int snapDistance, bool allowSingleResize)
 {
     QWriteLocker locker(&m_lock);
-    TRACE(itemId, size, right, logUndo, snapDistance, allowSingleResize)
+    TRACE(itemId, size, right, logUndo, snapDistance, allowSingleResize);
     Q_ASSERT(isItem(itemId));
-    if (size <= 0) {
-        TRACE_RES(-1)
+    std::unordered_set<int> rippledItems{itemId};
+    if (!m_singleSelectionMode && !allowSingleResize && m_groups->isInGroup(itemId)) {
+        rippledItems = m_groups->getLeaves(m_groups->getRootId(itemId));
+    }
+    // Ripple resizing doesn't handle mixes (the timeline doesn't offer it)
+    const bool hasMix = std::any_of(rippledItems.begin(), rippledItems.end(),
+                                    [this](int id) { return isClip(id) && getClipTrackId(id) > -1 && getTrackById_const(getClipTrackId(id))->hasMix(id); });
+    if (size <= 0 || hasMix) {
+        TRACE_RES(-1);
         return -1;
     }
     int in = 0;
@@ -4405,7 +4514,7 @@ int TimelineModel::requestItemRippleResize(const std::shared_ptr<TimelineItemMod
         }
     }
     int res = result ? size : -1;
-    TRACE_RES(res)
+    TRACE_RES(res);
     return res;
 }
 
@@ -4414,6 +4523,10 @@ bool TimelineModel::requestItemRippleResize(const std::shared_ptr<TimelineItemMo
 {
     Q_UNUSED(blockUndo)
     Q_UNUSED(moveGuides)
+    if (isClip(itemId) && getClipTrackId(itemId) > -1 && getTrackById_const(getClipTrackId(itemId))->hasMix(itemId)) {
+        // Ripple resizing doesn't handle mixes (the timeline doesn't offer it)
+        return false;
+    }
     Fun local_undo = []() { return true; };
     Fun local_redo = []() { return true; };
     bool result = false;
@@ -4461,26 +4574,28 @@ bool TimelineModel::requestItemRippleResize(const std::shared_ptr<TimelineItemMo
             if (right && getTrackById_const(trackId)->isLastClip(getItemPosition(itemId))) {
                 return true;
             }
-            std::pair<int, int> spacerOp = TimelineFunctions::requestSpacerStartOperation(timeline, affectAllTracks ? -1 : trackId, position + 1, true, true);
+            std::pair<int, int> spacerOp = TimelineFunctions::requestSpacerStartOperation(timeline, affectAllTracks ? -1 : trackId, position, true, true);
             int cid = spacerOp.first;
             if (cid == -1) {
+                TimelineFunctions::cancelSpacerOperation(timeline);
                 return false;
             }
             int endPos = getItemPosition(cid) + delta;
             // Start undoable command
-            TimelineFunctions::requestSpacerEndOperation(timeline, cid, getItemPosition(cid), endPos, affectAllTracks ? -1 : trackId,
-                                                         KdenliveSettings::lockedGuides() ? -1 : position, local_undo, local_redo, false);
-            return true;
+            return TimelineFunctions::requestSpacerEndOperation(timeline, cid, getItemPosition(cid), endPos, affectAllTracks ? -1 : trackId,
+                                                                KdenliveSettings::lockedGuides() ? -1 : position, local_undo, local_redo, false);
         };
         if (delta > 0) {
             if (right) {
                 int position = getItemPosition(itemId) + getItemPlaytime(itemId);
                 if (!spacerOperation(position)) {
+                    local_undo();
                     return false;
                 }
             } else {
                 int position = getItemPosition(itemId);
                 if (!spacerOperation(position)) {
+                    local_undo();
                     return false;
                 }
             }
@@ -4494,11 +4609,13 @@ bool TimelineModel::requestItemRippleResize(const std::shared_ptr<TimelineItemMo
             if (right) {
                 int position = getItemPosition(itemId) + getItemPlaytime(itemId) - delta;
                 if (!spacerOperation(position)) {
+                    local_undo();
                     return false;
                 }
             } else {
                 int position = getItemPosition(itemId) + delta;
                 if (!spacerOperation(position)) {
+                    local_undo();
                     return false;
                 }
             }
@@ -4522,7 +4639,7 @@ bool TimelineModel::requestItemRippleResize(const std::shared_ptr<TimelineItemMo
 int TimelineModel::requestSlipSelection(int offset, bool logUndo)
 {
     QWriteLocker locker(&m_lock);
-    TRACE(offset, logUndo)
+    TRACE(offset, logUndo);
 
     Fun undo = []() { return true; };
     Fun redo = []() { return true; };
@@ -4547,14 +4664,14 @@ int TimelineModel::requestSlipSelection(int offset, bool logUndo)
         PUSH_UNDO(undo, redo, i18ncp("Undo/Redo menu text", "Slip clip", "Slip clips", slipCount));
     }
     int res = result ? offset : 0;
-    TRACE_RES(res)
+    TRACE_RES(res);
     return res;
 }
 
 int TimelineModel::requestClipSlip(int itemId, int offset, bool logUndo, bool allowSingleResize)
 {
     QWriteLocker locker(&m_lock);
-    TRACE(itemId, offset, logUndo, allowSingleResize)
+    TRACE(itemId, offset, logUndo, allowSingleResize);
     Q_ASSERT(isClip(itemId));
     Fun undo = []() { return true; };
     Fun redo = []() { return true; };
@@ -4582,7 +4699,7 @@ int TimelineModel::requestClipSlip(int itemId, int offset, bool logUndo, bool al
         PUSH_UNDO(undo, redo, i18n("Slip clip"))
     }
     int res = result ? offset : 0;
-    TRACE_RES(res)
+    TRACE_RES(res);
     return res;
 }
 
@@ -4655,15 +4772,15 @@ int TimelineModel::requestClipsGroup(const std::unordered_set<int> &ids, Fun &un
         int firstId = *it;
         std::advance(it, 1);
         int secondId = *it;
-        bool isAVGroup = false;
-        if (getClipBinId(firstId) == getClipBinId(secondId)) {
-            if (getClipState(firstId).first == PlaylistState::AudioOnly) {
-                if (getClipState(secondId).first == PlaylistState::VideoOnly) {
-                    isAVGroup = true;
-                }
-            } else if (getClipState(secondId).first == PlaylistState::AudioOnly) {
-                isAVGroup = true;
-            }
+        // The clips must not already be grouped, since the group is built from their roots
+        bool isAVGroup = !m_groups->isInGroup(firstId) && !m_groups->isInGroup(secondId) && getClipBinId(firstId) == getClipBinId(secondId);
+        if (isAVGroup) {
+            // One audio clip on an audio track and one video clip on a video track. The clips may be offset.
+            bool firstOnAudio = isAudioTrack(getClipTrackId(firstId));
+            bool secondOnAudio = isAudioTrack(getClipTrackId(secondId));
+            auto expectedState = [](bool onAudio) { return onAudio ? PlaylistState::AudioOnly : PlaylistState::VideoOnly; };
+            isAVGroup = firstOnAudio != secondOnAudio && getClipState(firstId).first == expectedState(firstOnAudio) &&
+                        getClipState(secondId).first == expectedState(secondOnAudio);
         }
         if (isAVGroup) {
             type = GroupType::AVSplit;
@@ -4903,13 +5020,8 @@ bool TimelineModel::requestTrackDeletion(int trackId, Fun &undo, Fun &redo)
     Fun local_undo = []() { return true; };
     Fun local_redo = []() { return true; };
     for (int clip : clips_to_delete) {
-        bool res = true;
-        while (res && m_groups->isInGroup(clip)) {
-            res = requestClipUngroup(clip, local_undo, local_redo);
-        }
-        if (res) {
-            res = requestClipDeletion(clip, local_undo, local_redo);
-        }
+        // Items on other tracks stay grouped
+        bool res = requestClipExtractAndDeletion(clip, local_undo, local_redo);
         if (!res) {
             bool u = local_undo();
             Q_ASSERT(u);
@@ -4921,13 +5033,7 @@ bool TimelineModel::requestTrackDeletion(int trackId, Fun &undo, Fun &redo)
         compositions_to_delete.push_back(it.first);
     }
     for (int compo : compositions_to_delete) {
-        bool res = true;
-        while (res && m_groups->isInGroup(compo)) {
-            res = requestClipUngroup(compo, local_undo, local_redo);
-        }
-        if (res) {
-            res = requestCompositionDeletion(compo, local_undo, local_redo);
-        }
+        bool res = extractItemFromGroup(compo, local_undo, local_redo, true) && requestCompositionDeletion(compo, local_undo, local_redo);
         if (!res) {
             bool u = local_undo();
             Q_ASSERT(u);
@@ -4993,6 +5099,219 @@ bool TimelineModel::requestTrackDeletion(int trackId, Fun &undo, Fun &redo)
     }
     local_undo();
     return false;
+}
+
+bool TimelineModel::requestTrackMove(const std::shared_ptr<TimelineItemModel> &timeline, int trackId, bool up, bool logUndo)
+{
+    QWriteLocker locker(&m_lock);
+    TRACE(trackId, up, logUndo);
+    Fun undo = []() { return true; };
+    Fun redo = []() { return true; };
+    bool result = requestTrackMove(timeline, trackId, up, undo, redo);
+    if (result && logUndo) {
+        PUSH_UNDO(undo, redo, i18n("Move Track"));
+    }
+    TRACE_RES(result);
+    return result;
+}
+
+bool TimelineModel::requestTrackMove(const std::shared_ptr<TimelineItemModel> &timeline, int trackId, bool up, Fun &undo, Fun &redo)
+{
+    if (!isTrack(trackId)) {
+        return false;
+    }
+    const int targetTrackId = up ? getNextTrackId(trackId) : getPreviousTrackId(trackId);
+    if (targetTrackId == trackId || !isTrack(targetTrackId)) {
+        return false;
+    }
+    if (isAudioTrack(trackId) != isAudioTrack(targetTrackId)) {
+        return false;
+    }
+
+    Fun local_undo = []() { return true; };
+    Fun local_redo = []() { return true; };
+    Fun updateCompositionsUndo = []() { return true; };
+    Fun updateCompositionsRedo = []() { return true; };
+
+    // swap tracks in the MLT Tractor and in our model
+    auto swapTracks = [this, trackId, targetTrackId]() {
+        int pos1 = getTrackPosition(trackId);
+        int pos2 = getTrackPosition(targetTrackId);
+        if (pos1 == pos2) {
+            return true;
+        }
+        int lowPos = qMin(pos1, pos2);
+        int highPos = qMax(pos1, pos2);
+        int lowTrackId = getTrackIndexFromPosition(lowPos);
+        int highTrackId = getTrackIndexFromPosition(highPos);
+        auto lowTrack = getTrackById(lowTrackId);
+        auto highTrack = getTrackById(highTrackId);
+
+        m_tractor->block();
+        int error = 0;
+        // IMPORTANT: MLT internally sets the a and b tracks of the compositions. This logic is based on that.
+        // When we do the remove an insert operations on the tracks to swap in mlt,
+        // the a and b tracks are also set for existing compositions by mlt.
+        // We reset those changed a and b tracks to their original values after the swap operations.
+        std::unordered_map<int, std::pair<int, int>> compositionTracksBeforeSwap;
+        for (const auto &compo : m_allCompositions) {
+            int bTrack = getTrackMltIndex(compo.second->getCurrentTrackId());
+            if (compo.second->getATrack() == lowPos + 1 || compo.second->getATrack() == highPos + 1
+                || bTrack == lowPos + 1 || bTrack == highPos + 1) {
+                compositionTracksBeforeSwap[compo.first] = {compo.second->getATrack(), bTrack};
+            }
+        }
+
+        error += m_tractor->remove_track(highPos + 1);
+        error += m_tractor->remove_track(lowPos + 1);
+        error += m_tractor->insert_track(*highTrack, lowPos + 1);
+        error += m_tractor->insert_track(*lowTrack, highPos + 1);
+        
+        // After this resetting of the a and b tracks, from mlt point of view, 
+        // only the tracks would have been swapped and the compositions would be on the same tracks as before.
+        // That will make this whole operation reversible by just swapping the tracks again.
+        // The proper a and b tracks are calculated and set in the updateCompositionsATrack lambda, 
+        // which will be called after the swap operation in our model, 
+        // and if it fails, the swap operation will be reversed by calling the swapTracks lambda again.
+        for (const auto &compoData : compositionTracksBeforeSwap) {
+            int compoId = compoData.first;
+            int aTrack = compoData.second.first;
+            int bTrack = compoData.second.second;
+            Mlt::Transition &transition = *m_allCompositions[compoId].get();
+            transition.set_tracks(aTrack, bTrack);
+        }
+        m_tractor->unblock();
+        if (error != 0) {
+            return false;
+        }
+
+        auto lowIt = m_iteratorTable[lowTrackId];
+        auto highIt = m_iteratorTable[highTrackId];
+        Q_EMIT layoutAboutToBeChanged();
+        std::iter_swap(lowIt, highIt);
+        m_iteratorTable[lowTrackId] = highIt;
+        m_iteratorTable[highTrackId] = lowIt;
+        Q_EMIT layoutChanged();
+        return true;
+    };
+
+    auto refreshTracks = [this, trackId, targetTrackId]() {
+        buildTrackCompositing(true);
+        QVector<int> roles{TrackTagRole, NameRole, IsAudioRole, AudioRecordRole, EffectZonesRole};
+        QModelIndex ix1 = makeTrackIndexFromID(trackId);
+        QModelIndex ix2 = makeTrackIndexFromID(targetTrackId);
+        if (ix1.isValid()) {
+            Q_EMIT dataChanged(ix1, ix1, roles);
+        }
+        if (ix2.isValid()) {
+            Q_EMIT dataChanged(ix2, ix2, roles);
+        }
+        return true;
+    };
+
+    // Update the A track of compositions affected by the move.
+    // B tracks are set correctly by setCompositionATrack through the track id of the composition.
+    // B track will only change for the swapped tracks, 
+    // so we just need to make sure that compositions that had A and/or B track on any of the swapped tracks are updated to trigger the replant with the new tracks.
+    auto updateCompositionsATrack = [this, timeline, trackId, targetTrackId, &updateCompositionsUndo, &updateCompositionsRedo]() {
+        Fun updateUndo = []() { return true; };
+        Fun updateRedo = []() { return true; };
+        std::unordered_map<int, int> compositionATrackMode; // compoId -> new A track to set for this composition, only for compositions that need to be updated
+        int trackPosition = getTrackPosition(trackId);
+        int targetTrackPosition = getTrackPosition(targetTrackId);
+        for (const auto &compo : m_allCompositions) {
+            int compoCurrentTrackPos = getTrackPosition(compo.second->getCurrentTrackId());
+            int forcedTrack = compo.second->getForcedTrack();
+            int aTrack = compo.second->getATrack();
+            bool isInserted = false;
+            // Check if A track of any composition is on one of the swapped tracks.
+            // If its auto (-1) then just reset it to auto to trigger the replant with the new tracks.
+            // If it is forced to one of the swapped tracks,
+            // then change it to the other swapped track to keep the same track but in the new position.
+            if (aTrack==trackPosition + 1) {
+                if (forcedTrack == trackPosition + 1) {
+                    compositionATrackMode[compo.first] = targetTrackPosition + 1;
+                    isInserted = true;
+                }
+                else if (forcedTrack == -1)
+                {
+                    compositionATrackMode[compo.first] = -1;
+                    isInserted = true;
+                }
+            } else if (aTrack == targetTrackPosition + 1) {
+                if (forcedTrack == targetTrackPosition + 1) {
+                    compositionATrackMode[compo.first] = trackPosition + 1;
+                    isInserted = true;
+                }
+                else if (forcedTrack == -1)
+                {
+                    compositionATrackMode[compo.first] = -1;
+                    isInserted = true;
+                }
+            }
+            if ((compoCurrentTrackPos == trackPosition || compoCurrentTrackPos == targetTrackPosition) && !isInserted) {
+                // Here, A track is on a lower track but only B track is on one of the swapped tracks.
+                // Here keep the same A track same as before.
+                // Forced track can be -1 or the current A track value. 
+                // So we set it back to force a replant to update the B track.
+                compositionATrackMode[compo.first] = forcedTrack;
+            }
+        }
+        // Validate and set the new A track for the compositions that need to be updated.
+        // B tracks will also be updated in the replant.
+        for (const auto &mode : compositionATrackMode) {
+            int compoId = mode.first;
+            int newATrack = mode.second;
+            bool validSpecificTrack = false;
+            if (newATrack > 0) {
+                int targetATrackPos = newATrack - 1;
+                if (targetATrackPos < getTracksCount()) {
+                    int targetATrackId = getTrackIndexFromPosition(targetATrackPos);
+                    validSpecificTrack = isTrack(targetATrackId) && !isAudioTrack(targetATrackId);
+                }
+                int compoTrackId = getCompositionTrackId(compoId);
+                if (!isTrack(compoTrackId) || newATrack >= getTrackMltIndex(compoTrackId)) {
+                    validSpecificTrack = false;
+                }
+                if (!validSpecificTrack) {
+                    newATrack = -1;
+                }
+            }
+            
+            bool ok = TimelineFunctions::setCompositionATrack(timeline, compoId, newATrack, updateUndo, updateRedo, false);
+            if (!ok) {
+                bool undone = updateUndo();
+                Q_ASSERT(undone);
+                return false;
+            }
+        }
+        updateCompositionsUndo = updateUndo;
+        updateCompositionsRedo = updateRedo;
+        return true;
+    };
+    // First swap the tracks data
+    if (!swapTracks()) {
+        bool undone = local_undo();
+        Q_ASSERT(undone);
+        return false;
+    }
+    // Then update the compositions
+    if (!updateCompositionsATrack()) {
+        bool undone = swapTracks();
+        Q_ASSERT(undone);
+        return false;
+    }
+    // Finally refresh the tracks to update the view and the compositing
+    refreshTracks();
+
+    PUSH_LAMBDA(swapTracks, local_undo);
+    PUSH_LAMBDA(updateCompositionsUndo, local_undo);
+    PUSH_LAMBDA(refreshTracks, local_undo);
+    PUSH_LAMBDA(swapTracks, local_redo);
+    PUSH_LAMBDA(updateCompositionsRedo, local_redo);
+    PUSH_LAMBDA(refreshTracks, local_redo);
+    UPDATE_UNDO_REDO(local_redo, local_undo, undo, redo);
+    return true;
 }
 
 void TimelineModel::registerTrack(std::shared_ptr<TrackModel> track, int pos, bool doInsert, bool singleOperation)
@@ -5418,6 +5737,15 @@ int TimelineModel::suggestSnapPoint(int pos, int snapDistance)
     return (qAbs(snapped - pos) < snapDistance ? snapped : pos);
 }
 
+int TimelineModel::suggestPlayheadSnapPoint(int pos, int snapDistance)
+{
+    int snapped = m_snaps->getClosestPoint(pos);
+    if (snapped < 0) {
+        return pos;
+    }
+    return (qAbs(snapped - pos) < snapDistance ? snapped : pos);
+}
+
 int TimelineModel::getBestSnapPos(int referencePos, int diff, std::vector<int> pts, int cursorPosition, int snapDistance, bool fakeMove)
 {
     if (!pts.empty()) {
@@ -5584,6 +5912,7 @@ bool TimelineModel::requestCompositionInsertion(const QString &transitionId, int
     // TRACE(transitionId, trackId, position, length, transProps.get(), id, logUndo);
     Fun undo = []() { return true; };
     Fun redo = []() { return true; };
+    Q_ASSERT(length > 0);
     bool result = requestCompositionInsertion(transitionId, trackId, -1, position, length, std::move(transProps), id, undo, redo, logUndo);
     if (result && logUndo) {
         PUSH_UNDO(undo, redo, i18n("Insert Composition"));
@@ -5627,9 +5956,6 @@ bool TimelineModel::requestCompositionInsertion(const QString &transitionId, int
         return true;
     };
     bool res = requestCompositionMove(compositionId, trackId, compositionTrack, position, true, finalMove, local_undo, local_redo);
-    if (res) {
-        res = requestItemResize(compositionId, length, true, true, local_undo, local_redo, true);
-    }
     if (!res) {
         bool undone = local_undo();
         Q_ASSERT(undone);
@@ -5804,13 +6130,37 @@ int TimelineModel::getItemPlaytime(int itemId) const
     return -1;
 }
 
+int TimelineModel::getItemLogicalPosition(int itemId) const
+{
+    if (isClip(itemId)) {
+        const int tid = getClipTrackId(itemId);
+        if (tid > -1 && getTrackById_const(tid)->hasStartMix(itemId)) {
+            const auto &clip = m_allClips.at(itemId);
+            return clip->getPosition() + clip->getMixDuration() - clip->getMixCutPosition();
+        }
+    }
+    return getItemPosition(itemId);
+}
+
+int TimelineModel::getItemLogicalPlaytime(int itemId) const
+{
+    int end = getItemPosition(itemId) + getItemPlaytime(itemId);
+    if (isClip(itemId)) {
+        const int tid = getClipTrackId(itemId);
+        if (tid > -1 && getTrackById_const(tid)->hasEndMix(itemId)) {
+            end = getItemLogicalPosition(getTrackById_const(tid)->getSecondMixPartner(itemId));
+        }
+    }
+    return end - getItemLogicalPosition(itemId);
+}
+
 int TimelineModel::getTrackCompositionsCount(int trackId) const
 {
     Q_ASSERT(isTrack(trackId));
     return getTrackById_const(trackId)->getCompositionsCount();
 }
 
-bool TimelineModel::requestCompositionMove(int compoId, int trackId, int position, bool updateView, bool logUndo, bool fakeMove)
+bool TimelineModel::requestCompositionMove(int compoId, int trackId, int position, bool updateView, bool logUndo, bool fakeMove, bool allowResize)
 {
     QWriteLocker locker(&m_lock);
     Q_ASSERT(isComposition(compoId));
@@ -5834,6 +6184,13 @@ bool TimelineModel::requestCompositionMove(int compoId, int trackId, int positio
     int max = min + getCompositionPlaytime(compoId);
     int tk = getCompositionTrackId(compoId);
     bool res = requestCompositionMove(compoId, trackId, m_allCompositions[compoId]->getForcedTrack(), position, updateView, logUndo, undo, redo);
+    if (allowResize) {
+        int compositionLength = getOptimalTransitionDuration(trackId, position);
+        if (compositionLength != getCompositionPlaytime(compoId)) {
+            requestItemResize(compoId, compositionLength, true, false, undo, redo);
+        }
+    }
+
     if (tk > -1) {
         min = qMin(min, getCompositionPosition(compoId));
         max = qMax(max, getCompositionPosition(compoId));
@@ -5847,6 +6204,42 @@ bool TimelineModel::requestCompositionMove(int compoId, int trackId, int positio
         checkRefresh(min, max);
     }
     return res;
+}
+
+int TimelineModel::getOptimalTransitionDuration(int trackId, int position)
+{
+    int topCid = getTrackById_const(trackId)->getClipByStartPosition(position);
+    if (topCid > 0) {
+        int lowerVideoTrackId = getPreviousVideoTrackIndex(trackId);
+        if (lowerVideoTrackId > 0) {
+            int lowerCid = getTrackById_const(lowerVideoTrackId)->getClipByPosition(position);
+            if (lowerCid > 0) {
+                // There is a clip on track below, get out point
+                int outPos = getTrackById_const(lowerVideoTrackId)->getClipEnd(position, 0);
+                outPos = qMin(outPos, position + getItemPlaytime(topCid));
+                if (outPos - position > 2) {
+                    return qMin(outPos - position, 2 * pCore->getDurationFromString(KdenliveSettings::transition_duration()));
+                }
+            }
+        }
+    } else {
+        int lowerVideoTrackId = getPreviousVideoTrackIndex(trackId);
+        if (lowerVideoTrackId > 0) {
+            int lowerCid = getTrackById_const(lowerVideoTrackId)->getClipByStartPosition(position);
+            if (lowerCid > 0) {
+                // There is a clip on track below
+                topCid = getTrackById_const(trackId)->getClipByPosition(position);
+                if (topCid > 0) {
+                    int outPos = getTrackById_const(trackId)->getClipEnd(position, 0);
+                    outPos = qMin(outPos, position + getItemPlaytime(lowerCid));
+                    if (outPos - position > 2) {
+                        return qMin(outPos - position, 2 * pCore->getDurationFromString(KdenliveSettings::transition_duration()));
+                    }
+                }
+            }
+        }
+    }
+    return pCore->getDurationFromString(KdenliveSettings::transition_duration());
 }
 
 bool TimelineModel::isAudioTrack(int trackId) const
@@ -5868,7 +6261,12 @@ bool TimelineModel::requestCompositionMove(int compoId, int trackId, int composi
     Q_ASSERT(isComposition(compoId));
     Q_ASSERT(isTrack(trackId));
     if (compositionTrack == -1 || (compositionTrack > 0 && trackId == getTrackIndexFromPosition(compositionTrack - 1))) {
-        compositionTrack = getPreviousVideoTrackPos(trackId);
+        int previousTrack = getPreviousTrackId(trackId);
+        if (previousTrack == trackId) {
+            compositionTrack = 0;
+        } else {
+            compositionTrack = getTrackMltIndex(previousTrack);
+        }
     }
     if (compositionTrack == -1) {
         // it doesn't make sense to insert a composition on the last track
@@ -5964,6 +6362,7 @@ bool TimelineModel::replantCompositions(int currentCompo, bool updateView)
     // We ensure that the compositions are planted in a decreasing order of a_track, and increasing order of b_track.
     // For that, there is no better option than to disconnect every composition and then reinsert everything in the correct order.
     std::vector<std::pair<int, int>> compos;
+    std::vector<std::pair<int, int>> audioCompos;
     for (const auto &compo : m_allCompositions) {
         int trackId = compo.second->getCurrentTrackId();
         if (trackId == -1 || compo.second->getATrack() == -1) {
@@ -5971,13 +6370,24 @@ bool TimelineModel::replantCompositions(int currentCompo, bool updateView)
         }
         // Note: we need to retrieve the position of the track, that is its melt index.
         int trackPos = getTrackMltIndex(trackId);
-        compos.emplace_back(trackPos, compo.first);
+        if (isAudioTrack(trackId)) {
+            audioCompos.emplace_back(trackPos, compo.first);
+        } else {
+            compos.emplace_back(trackPos, compo.first);
+        }
         if (compo.first != currentCompo) {
             unplantComposition(compo.first);
         }
     }
     // sort by decreasing b_track
     std::sort(compos.begin(), compos.end(), [&](const std::pair<int, int> &a, const std::pair<int, int> &b) {
+        if (m_allCompositions[a.second]->getATrack() == m_allCompositions[b.second]->getATrack()) {
+            return a.first < b.first;
+        }
+        return m_allCompositions[a.second]->getATrack() > m_allCompositions[b.second]->getATrack();
+    });
+    // sort audio by decreasing b_track
+    std::sort(audioCompos.begin(), audioCompos.end(), [&](const std::pair<int, int> &a, const std::pair<int, int> &b) {
         if (m_allCompositions[a.second]->getATrack() == m_allCompositions[b.second]->getATrack()) {
             return a.first < b.first;
         }
@@ -5991,6 +6401,7 @@ bool TimelineModel::replantCompositions(int currentCompo, bool updateView)
     mlt_service nextservice = mlt_service_get_producer(field->get_service());
     mlt_service_type mlt_type = mlt_service_identify(nextservice);
     QList<Mlt::Transition *> trackCompositions;
+    QList<Mlt::Transition *> audioCompositions;
     QString resource;
     while (mlt_type == mlt_service_transition_type) {
         Mlt::Transition transition(reinterpret_cast<mlt_transition>(nextservice));
@@ -5998,11 +6409,13 @@ bool TimelineModel::replantCompositions(int currentCompo, bool updateView)
         resource = transition.get("mlt_service");
         int internal = transition.get_int("internal_added");
         if (internal > 0) {
-            if (resource != QLatin1String("mix")) {
+            if (resource == QLatin1String("mix")) {
+                audioCompositions << new Mlt::Transition(transition);
+            } else {
                 trackCompositions << new Mlt::Transition(transition);
-                field->disconnect_service(transition);
-                transition.disconnect_all_producers();
             }
+            field->disconnect_service(transition);
+            transition.disconnect_all_producers();
         }
 
         if (nextservice == nullptr) {
@@ -6035,6 +6448,50 @@ bool TimelineModel::replantCompositions(int currentCompo, bool updateView)
         field->plant_transition(*firstTr, firstTr->get_a_track(), firstTr->get_b_track());
         delete firstTr;
     }
+
+    // Audio compositions
+    // Get audio track positions
+    QList<int> audioTracks;
+    READ_LOCK();
+    auto it = m_allTracks.cbegin();
+    while (*it) {
+        if ((*it)->isAudioTrack()) {
+            audioTracks << getTrackMltIndex((*it)->getId());
+        }
+        ++it;
+        if (it == m_allTracks.cend()) {
+            break;
+        }
+    }
+    std::reverse(audioTracks.begin(), audioTracks.end());
+    for (auto &i : audioTracks) {
+        // First insert custom compositions
+        // Audio compositing always uses 0 as a_track
+        for (const auto &compo : audioCompos) {
+            if (compo.first != i) {
+                continue;
+            }
+            Mlt::Transition &transition = *m_allCompositions[compo.second].get();
+            transition.set_tracks(0, compo.first);
+            int ret = field->plant_transition(transition, 0, compo.first);
+
+            mlt_service consumer = mlt_service_consumer(transition.get_service());
+            Q_ASSERT(consumer != nullptr);
+            if (ret != 0) {
+                field->unlock();
+                return false;
+            }
+        }
+        // Next track compositing
+        for (auto &compo : audioCompositions) {
+            if (compo->get_b_track() != i) {
+                continue;
+            }
+            field->plant_transition(*compo, 0, compo->get_b_track());
+        }
+    }
+    qDeleteAll(audioCompositions);
+
     field->unlock();
     if (updateView) {
         QModelIndex modelIndex = makeCompositionIndexFromID(currentCompo);
@@ -6099,7 +6556,7 @@ bool TimelineModel::checkConsistency(const std::vector<int> &guideSnaps)
         if (getClipTrackId(cp.first) != -1) {
             snaps[clip->getPosition()] += 1;
             snaps[clip->getPosition() + clip->getPlaytime()] += 1;
-            if (clip->getMixDuration() > 0) {
+            if (clip->getMixDuration() > clip->getMixCutPosition()) {
                 snaps[clip->getPosition() + clip->getMixDuration() - clip->getMixCutPosition()] += 1;
             }
         }
@@ -6416,50 +6873,45 @@ bool TimelineModel::requestClipReload(int clipId, int forceDuration, Fun &local_
     if (m_closing) {
         return false;
     }
-    // in order to make the producer change effective, we need to unplant / replant the clip in its track
     int old_trackId = getClipTrackId(clipId);
-    int oldPos = getClipPosition(clipId);
     int oldIn = getClipIn(clipId);
-    int oldOut = oldIn + getClipPlaytime(clipId);
+    double speed = m_allClips[clipId]->getSpeed();
+    // Check if clip out is longer than actual producer duration (if user forced duration)
+    std::shared_ptr<ProjectClip> binClip = pCore->projectItemModel()->getClipByBinID(getClipBinId(clipId));
+    int updatedDuration = getClipFootageDuration(clipId, int(binClip->frameDuration()));
+    bool clipIsShorter = oldIn + getClipPlaytime(clipId) > updatedDuration;
+    bool clipResized = false;
+    if (clipIsShorter) {
+        if (old_trackId == -1) {
+            // Check if clip should be completely deleted
+            if (oldIn >= updatedDuration) {
+                return extractItemFromGroup(clipId, local_undo, local_redo, true);
+            }
+        } else if (oldIn >= updatedDuration || binClip->hasLimitedDuration()) {
+            // Replacement clip is shorter: fit the clip to it while it is on its track, so that its mixes follow
+            clipResized = limitClipMaxDuration(clipId, int(binClip->frameDuration()), local_undo, local_redo);
+            if (!isClip(clipId)) {
+                // None of its footage was left
+                return clipResized;
+            }
+        }
+    }
+    // in order to make the producer change effective, we need to unplant / replant the clip in its track
+    int oldPos = getClipPosition(clipId);
     int currentSubplaylist = m_allClips[clipId]->getSubPlaylistIndex();
     int maxDuration = m_allClips[clipId]->getMaxDuration();
     bool hasPitch = false;
-    double speed = m_allClips[clipId]->getSpeed();
     PlaylistState::ClipState state = m_allClips[clipId]->clipState();
     if (!qFuzzyCompare(speed, 1.)) {
         hasPitch = m_allClips[clipId]->getIntProperty(QStringLiteral("warp_pitch"));
     }
     int audioStream = m_allClips[clipId]->getIntProperty(QStringLiteral("audio_index"));
     bool timeremap = m_allClips[clipId]->hasTimeRemap();
-    // Check if clip out is longer than actual producer duration (if user forced duration)
-    std::shared_ptr<ProjectClip> binClip = pCore->projectItemModel()->getClipByBinID(getClipBinId(clipId));
-    int updatedDuration = qCeil(binClip->frameDuration() / speed);
-    bool clipIsShorter = oldOut > updatedDuration;
-    if (clipIsShorter) {
-        // Check if clip should be completely deleted
-        if (oldIn >= updatedDuration) {
-            bool result = true;
-            if (m_groups->isInGroup(clipId)) {
-                result = requestClipUngroup(clipId, local_undo, local_redo);
-            }
-            if (old_trackId != -1) {
-                result = requestClipDeletion(clipId, local_undo, local_redo, true);
-            }
-            return result;
-        }
-    }
     bool refreshView = clipIsShorter || forceDuration > -1;
-    bool clipResized = false;
     if (old_trackId != -1) {
         bool result = getTrackById(old_trackId)->requestClipDeletion(clipId, refreshView, true, local_undo, local_redo, false, false, {}, true);
         Q_ASSERT(result);
         m_allClips[clipId]->refreshProducerFromBin(old_trackId, state, audioStream, 0, hasPitch, currentSubplaylist == 1, timeremap);
-        if (clipIsShorter && binClip->hasLimitedDuration()) {
-            // replacement clip is shorter, resize first
-            int resizeDuration = qMin(oldOut, updatedDuration) - oldIn;
-            clipResized = true;
-            requestItemResize(clipId, resizeDuration, true, true, local_undo, local_redo);
-        }
         getTrackById(old_trackId)->requestClipInsertion(clipId, oldPos, refreshView, true, local_undo, local_redo, false, false, {}, true);
         if (maxDuration != m_allClips[clipId]->getMaxDuration()) {
             QModelIndex ix = makeClipIndexFromID(clipId);
@@ -6469,33 +6921,85 @@ bool TimelineModel::requestClipReload(int clipId, int forceDuration, Fun &local_
     return clipResized;
 }
 
-bool TimelineModel::limitClipMaxDuration(int clipId, int maxDuration, Fun &local_undo, Fun &local_redo)
+bool TimelineModel::requestClipExtractAndDeletion(int clipId, Fun &undo, Fun &redo)
+{
+    Fun local_undo = []() { return true; };
+    Fun local_redo = []() { return true; };
+    bool result = extractItemFromGroup(clipId, local_undo, local_redo, true) && requestClipDeletion(clipId, local_undo, local_redo, true);
+    if (!result) {
+        bool undone = local_undo();
+        Q_ASSERT(undone);
+        return false;
+    }
+    UPDATE_UNDO_REDO(local_redo, local_undo, undo, redo);
+    return true;
+}
+
+bool TimelineModel::limitClipMaxDuration(int clipId, int maxDuration, Fun &undo, Fun &redo)
 {
     if (m_closing) {
         return false;
     }
-    // in order to make the producer change effective, we need to unplant / replant the clip in its track
-    int oldIn = getClipIn(clipId);
-    int oldOut = oldIn + getClipPlaytime(clipId);
-    // Check if clip out is longer than actual producer duration
-    if (oldOut <= maxDuration) {
+    // Timeline position where the footage ends
+    const int footageEnd = getClipPosition(clipId) + getClipFootageDuration(clipId, maxDuration) - getClipIn(clipId);
+    if (getClipPosition(clipId) + getClipPlaytime(clipId) <= footageEnd) {
         // Nothing to do
         return false;
     }
-    // Check if clip should be completely deleted
-    if (oldIn >= maxDuration) {
-        bool result = true;
-        if (m_groups->isInGroup(clipId)) {
-            result = requestClipUngroup(clipId, local_undo, local_redo);
+    const int tid = getClipTrackId(clipId);
+    // The clip must follow its footage even on a locked track, as its reload does: the lock is lifted while fitting it, and while undoing or redoing that.
+    // The lock is restored whatever the outcome
+    const auto bypassLock = [this, tid](const Fun &operation) -> Fun {
+        return [this, tid, operation]() {
+            const bool locked = tid > -1 && trackIsLocked(tid);
+            if (locked) {
+                lockTrack(tid, false);
+            }
+            const bool result = operation();
+            if (locked) {
+                lockTrack(tid, true);
+            }
+            return result;
+        };
+    };
+    Fun local_undo = []() { return true; };
+    Fun local_redo = []() { return true; };
+    Fun fit = [&]() {
+        const int logicalStart = getItemLogicalPosition(clipId);
+        const int partner = tid > -1 && getTrackById_const(tid)->hasEndMix(clipId) ? getTrackById_const(tid)->getSecondMixPartner(clipId) : -1;
+        if (footageEnd <= logicalStart) {
+            // None of the footage is shown: before the edit point of its start mix, the previous clip is
+            return requestClipExtractAndDeletion(clipId, local_undo, local_redo);
         }
-        result = requestClipDeletion(clipId, local_undo, local_redo, true);
-        return result;
+        if (partner > -1 && footageEnd >= getItemLogicalPosition(partner)) {
+            const int afterCut = footageEnd - getItemLogicalPosition(partner);
+            if (afterCut > 0 || getMixSides(partner).first > 0) {
+                // The footage still reaches the edit point of the end mix: only the part of the mix after it is shortened
+                return requestResizeMixSide(partner, afterCut, false, true, local_undo, local_redo) > -1;
+            }
+            // The end mix would be empty: the clip ends at its edit point
+            return removeMixWithUndo(partner, local_undo, local_redo);
+        }
+        // Sizes are logical: this removes an end mix the clip doesn't reach anymore, and caps the part of the start mix after its edit point
+        return requestItemResize(clipId, footageEnd - logicalStart, true, true, local_undo, local_redo);
+    };
+    const bool result = bypassLock(fit)();
+    Fun guarded_undo = bypassLock(local_undo);
+    if (!result) {
+        qWarning() << "Cannot fit clip" << clipId << "to its shorter footage";
+        bool undone = guarded_undo();
+        Q_ASSERT(undone);
+        return false;
     }
-
-    // resize
-    int resizeDuration = maxDuration - oldIn;
-    requestItemResize(clipId, resizeDuration, true, true, local_undo, local_redo);
+    Fun guarded_redo = bypassLock(local_redo);
+    UPDATE_UNDO_REDO(guarded_redo, guarded_undo, undo, redo);
     return true;
+}
+
+int TimelineModel::getClipFootageDuration(int clipId, int sourceDuration) const
+{
+    // Same rounding as the length of the timewarp producer of a clip with speed (see ProjectClip::getTimelineProducer)
+    return qRound(sourceDuration / qAbs(getClipSpeed(clipId)));
 }
 
 void TimelineModel::replugClip(int clipId)
@@ -6512,9 +7016,13 @@ void TimelineModel::requestClipUpdate(int clipId, const QVector<int> &roles)
     if (roles.contains(TimelineModel::ReloadAudioThumbRole)) {
         m_allClips[clipId]->forceThumbReload = !m_allClips[clipId]->forceThumbReload;
     }
-    if (roles.contains(TimelineModel::ResourceRole) && !clipIsAudio(clipId)) {
+    if (roles.contains(TimelineModel::ResourceRole)) {
         int in = getClipPosition(clipId);
-        Q_EMIT invalidateZone(in, in + getClipPlaytime(clipId));
+        if (!clipIsAudio(clipId)) {
+            Q_EMIT invalidateZone(in, in + getClipPlaytime(clipId));
+        } else {
+            Q_EMIT invalidateAudioZone(in, in + getClipPlaytime(clipId));
+        }
     }
     notifyChange(modelIndex, modelIndex, roles);
 }
@@ -6541,6 +7049,13 @@ bool TimelineModel::requestClipTimeWarp(int clipId, double speed, bool pitchComp
         local_undo();
         return false;
     }
+    Fun notify = [this, clipId]() {
+        Q_EMIT clipTimeWarpChanged(clipId);
+        return true;
+    };
+    PUSH_LAMBDA(notify, local_redo);
+    PUSH_LAMBDA(notify, local_undo);
+    notify();
     UPDATE_UNDO_REDO(local_redo, local_undo, undo, redo);
     return success;
 }
@@ -6558,7 +7073,6 @@ bool TimelineModel::requestClipTimeRemap(int clipId, bool enable)
         result = result && requestClipTimeRemap(clipId, enable, undo, redo);
         if (result) {
             PUSH_UNDO(undo, redo, i18n("Enable time remap"));
-            Q_EMIT refreshClipActions();
             return true;
         } else {
             return false;
@@ -6591,9 +7105,7 @@ bool TimelineModel::requestClipTimeRemap(int clipId, bool enable, Fun &undo, Fun
     if (trackId != -1) {
         success = success && getTrackById(trackId)->requestClipDeletion(clipId, true, true, local_undo, local_redo, false, false);
     }
-    if (success) {
-        success = m_allClips[clipId]->useTimeRemapProducer(enable, local_undo, local_redo);
-    }
+    success = success && m_allClips[clipId]->useTimeRemapProducer(enable, local_undo, local_redo);
     if (trackId != -1) {
         success = success && getTrackById(trackId)->requestClipInsertion(clipId, oldPos, true, true, local_undo, local_redo, false, false);
         if (success && !enable && previousDuration > 0) {
@@ -6605,6 +7117,13 @@ bool TimelineModel::requestClipTimeRemap(int clipId, bool enable, Fun &undo, Fun
         local_undo();
         return false;
     }
+    Fun notify = [this, clipId]() {
+        Q_EMIT clipTimeWarpChanged(clipId);
+        return true;
+    };
+    PUSH_LAMBDA(notify, local_redo);
+    PUSH_LAMBDA(notify, local_undo);
+    notify();
     UPDATE_UNDO_REDO(local_redo, local_undo, undo, redo);
     return success;
 }
@@ -6876,7 +7395,8 @@ void TimelineModel::clearGroupSelectionOnDelete(std::vector<int> groups)
     if (m_currentSelection.size() == 0) {
         return;
     }
-    if (std::find(groups.begin(), groups.end(), *m_currentSelection.begin()) != groups.end()) {
+    // The deleted groups can be selected directly or through a selection group
+    if (std::any_of(groups.begin(), groups.end(), [this](int gid) { return isGroup(gid) && m_groups->getRootId(gid) == *m_currentSelection.begin(); })) {
         requestClearSelection(true);
     }
 }
@@ -6909,9 +7429,15 @@ void TimelineModel::requestAddToSelection(int itemId, bool clear, bool singleSel
     }
     if (singleSelect) {
         QWriteLocker locker(&m_lock);
+        if (!clear) {
+            // Dissolve the selection group, if any: single selection holds the items themselves
+            requestClearSelection();
+        }
         selection.insert(itemId);
         m_currentSelection = selection;
-        setSelected(itemId, true);
+        for (int id : selection) {
+            setSelected(id, true);
+        }
         Q_EMIT selectionChanged();
         if (!m_singleSelectionMode) {
             m_singleSelectionMode = true;
@@ -7209,22 +7735,96 @@ bool TimelineModel::plantMix(int tid, Mlt::Transition *t)
     }
 }
 
-bool TimelineModel::resizeStartMix(int cid, int duration, bool singleResize)
+int TimelineModel::requestResizeMixSide(int cid, int frames, bool beforeCut, bool singleResize)
 {
-    Q_ASSERT(isClip(cid));
-    int tid = m_allClips.at(cid)->getCurrentTrackId();
-    if (tid > -1) {
-        std::pair<MixInfo, MixInfo> mixData = getTrackById_const(tid)->getMixInfo(cid);
-        if (mixData.first.firstClipId > -1) {
-            int clipToResize = mixData.first.firstClipId;
-            Q_ASSERT(isClip(clipToResize));
-            duration = qMin(duration, m_allClips.at(cid)->getPlaytime());
-            int updatedDuration = m_allClips.at(cid)->getPosition() + duration - m_allClips[clipToResize]->getPosition();
-            int result = requestItemResize(clipToResize, updatedDuration, true, true, 0, singleResize);
-            return result > -1;
+    QWriteLocker locker(&m_lock);
+    TRACE(cid, frames, beforeCut, singleResize);
+    Fun undo = []() { return true; };
+    Fun redo = []() { return true; };
+    const std::pair<int, int> previousSides = isClip(cid) ? getMixSides(cid) : std::pair<int, int>();
+    const int result = requestResizeMixSide(cid, frames, beforeCut, singleResize, undo, redo);
+    // Nothing is resized when the side doesn't change
+    if (result > -1 && getMixSides(cid) != previousSides) {
+        PUSH_UNDO(undo, redo, i18n("Resize mix"));
+    }
+    TRACE_RES(result);
+    return result;
+}
+
+int TimelineModel::requestResizeMixSide(int cid, int frames, bool beforeCut, bool singleResize, Fun &undo, Fun &redo)
+{
+    const auto hasStartMix = [this](int id) {
+        const int tid = getClipTrackId(id);
+        return tid > -1 && getTrackById_const(tid)->hasStartMix(id);
+    };
+    if (!isClip(cid) || !hasStartMix(cid)) {
+        return -1;
+    }
+    const std::pair<int, int> current = getMixSides(cid);
+    std::vector<int> clips{cid};
+    if (!singleResize) {
+        const int partner = getClipSplitPartner(cid);
+        if (partner > -1 && hasStartMix(partner) && getMixSides(partner) == current && getItemLogicalPosition(partner) == getItemLogicalPosition(cid)) {
+            clips.push_back(partner);
         }
     }
-    return false;
+    // The side stays within the limits of all the resized mixes, and the mix keeps at least one frame
+    int maxFrames = frames;
+    for (int id : clips) {
+        const std::pair<int, int> limits = getMixSideLimits(id);
+        maxFrames = qMin(maxFrames, beforeCut ? limits.first : limits.second);
+    }
+    const int otherSide = beforeCut ? current.second : current.first;
+    std::pair<int, int> target = current;
+    int &side = beforeCut ? target.first : target.second;
+    side = qMax(otherSide == 0 ? 1 : 0, maxFrames);
+    if (target == current) {
+        return side;
+    }
+    Fun local_undo = []() { return true; };
+    Fun local_redo = []() { return true; };
+    for (int id : clips) {
+        if (!getTrackById(getClipTrackId(id))->requestResizeMix(id, target, local_undo, local_redo)) {
+            bool undone = local_undo();
+            Q_ASSERT(undone);
+            return -1;
+        }
+    }
+    UPDATE_UNDO_REDO(local_redo, local_undo, undo, redo);
+    return side;
+}
+
+std::pair<int, int> TimelineModel::getMixSides(int cid) const
+{
+    const auto &clip = m_allClips.at(cid);
+    return {clip->getMixDuration() - clip->getMixCutPosition(), clip->getMixCutPosition()};
+}
+
+std::pair<int, int> TimelineModel::getMixSideLimits(int cid) const
+{
+    Q_ASSERT(isClip(cid));
+    const int tid = m_allClips.at(cid)->getCurrentTrackId();
+    if (tid < 0) {
+        return {0, 0};
+    }
+    const MixInfo mix = getTrackById_const(tid)->getMixInfo(cid).first;
+    if (mix.firstClipId < 0) {
+        return {0, 0};
+    }
+    const auto &firstClip = m_allClips.at(mix.firstClipId);
+    const auto &secondClip = m_allClips.at(cid);
+    const auto [beforeCut, afterCut] = getMixSides(cid);
+    const int cutPosition = mix.firstClipInOut.second - afterCut;
+    // Each part stays within the partner's outer edge and its available footage
+    int maxBefore = cutPosition - mix.firstClipInOut.first;
+    if (secondClip->getMaxDuration() > -1) {
+        maxBefore = qMin(maxBefore, beforeCut + secondClip->getIn());
+    }
+    int maxAfter = mix.secondClipInOut.second - cutPosition;
+    if (firstClip->getMaxDuration() > -1) {
+        maxAfter = qMin(maxAfter, afterCut + firstClip->getMaxDuration() - 1 - firstClip->getOut());
+    }
+    return {maxBefore, maxAfter};
 }
 
 int TimelineModel::getMixDuration(int cid) const
@@ -7262,6 +7862,13 @@ int TimelineModel::getMixCutPos(int cid) const
     return m_allClips.at(cid)->getMixCutPosition();
 }
 
+int TimelineModel::getClipEndMixPartner(int clipId) const
+{
+    Q_ASSERT(isClip(clipId));
+    const int tid = m_allClips.at(clipId)->getCurrentTrackId();
+    return tid > -1 ? getTrackById_const(tid)->getSecondMixPartner(clipId) : -1;
+}
+
 MixAlignment TimelineModel::getMixAlign(int cid) const
 {
     Q_ASSERT(isClip(cid));
@@ -7282,262 +7889,79 @@ MixAlignment TimelineModel::getMixAlign(int cid) const
 
 void TimelineModel::requestResizeMix(int cid, int duration, MixAlignment align, int leftFrames)
 {
+    QWriteLocker locker(&m_lock);
     Q_ASSERT(isClip(cid));
-    int tid = m_allClips.at(cid)->getCurrentTrackId();
-    if (tid > -1) {
-        MixInfo mixData = getTrackById_const(tid)->getMixInfo(cid).first;
-        int clipToResize = mixData.firstClipId;
-        if (clipToResize > -1) {
-            Fun undo = []() { return true; };
-            Fun redo = []() { return true; };
-            // The mix cut position should never change through a resize operation
-            int cutPos = m_allClips.at(clipToResize)->getPosition() + m_allClips.at(clipToResize)->getPlaytime() - m_allClips.at(cid)->getMixCutPosition();
-            int maxLengthLeft = m_allClips.at(clipToResize)->getMaxDuration();
-            // Maximum space for expanding the right clip part
-            int leftMax = maxLengthLeft > -1 ? (maxLengthLeft - 1 - m_allClips.at(clipToResize)->getOut()) : -1;
-            // Maximum space available on the right clip
-            int availableLeft = m_allClips.at(cid)->getPosition() + m_allClips.at(cid)->getPlaytime() -
-                                (m_allClips.at(clipToResize)->getPosition() + m_allClips.at(clipToResize)->getPlaytime());
-            if (leftMax == -1) {
-                leftMax = availableLeft;
-            } else {
-                leftMax = qMin(leftMax, availableLeft);
-            }
-
-            int maxLengthRight = m_allClips.at(cid)->getMaxDuration();
-            // maximum space to resize clip on the left
-            int availableRight = m_allClips.at(cid)->getPosition() - m_allClips.at(clipToResize)->getPosition();
-            int rightMax = maxLengthRight > -1 ? (m_allClips.at(cid)->getIn()) : -1;
-            if (rightMax == -1) {
-                rightMax = availableRight;
-            } else {
-                rightMax = qMin(rightMax, availableRight);
-            }
-            Fun adjust_mix_undo = [this, tid, cid, clipToResize, prevCut = m_allClips.at(cid)->getMixCutPosition(),
-                                   prevDuration = m_allClips.at(cid)->getMixDuration()]() {
-                getTrackById_const(tid)->setMixDuration(cid, prevDuration, prevCut);
-                QModelIndex ix = makeClipIndexFromID(cid);
-                Q_EMIT dataChanged(ix, ix, {TimelineModel::MixRole, TimelineModel::MixCutRole});
-                QModelIndex ix2 = makeClipIndexFromID(clipToResize);
-                Q_EMIT dataChanged(ix2, ix2, {TimelineModel::MixEndDurationRole});
-                return true;
-            };
-            if (align == MixAlignment::AlignLeft) {
-                // Adjust left clip
-                int updatedDurationLeft = cutPos + duration - m_allClips.at(clipToResize)->getPosition();
-                if (leftMax > -1) {
-                    updatedDurationLeft = qMin(updatedDurationLeft, m_allClips.at(clipToResize)->getPlaytime() + leftMax);
-                }
-                // Adjust right clip
-                int updatedDurationRight = m_allClips.at(cid)->getPlaytime();
-                if (cutPos != m_allClips.at(cid)->getPosition()) {
-                    updatedDurationRight = m_allClips.at(cid)->getPosition() + m_allClips.at(cid)->getPlaytime() - cutPos;
-                    if (rightMax > -1) {
-                        updatedDurationRight = qMin(updatedDurationRight, m_allClips.at(cid)->getPlaytime() + rightMax);
-                    }
-                }
-                int updatedDuration = m_allClips.at(clipToResize)->getPosition() + updatedDurationLeft -
-                                      (m_allClips.at(cid)->getPosition() + m_allClips.at(cid)->getPlaytime() - updatedDurationRight);
-                if (updatedDuration < 1) {
-                    //
-                    pCore->displayMessage(i18n("Cannot resize mix to less than 1 frame"), ErrorMessage, 500);
-                    // update mix widget
-                    Q_EMIT selectedMixChanged(cid, getTrackById_const(tid)->mixModel(cid), true);
-                    return;
-                }
-                requestItemResize(clipToResize, updatedDurationLeft, true, true, undo, redo);
-                if (m_allClips.at(cid)->getPlaytime() != updatedDurationRight) {
-                    requestItemResize(cid, updatedDurationRight, false, true, undo, redo);
-                }
-                int updatedCutPosition = m_allClips.at(cid)->getPosition();
-                if (updatedCutPosition != cutPos) {
-                    pCore->displayMessage(i18n("Cannot resize mix"), ErrorMessage, 500);
-                    undo();
-                    Q_EMIT selectedMixChanged(cid, getTrackById_const(tid)->mixModel(cid), true);
-                    return;
-                }
-                Fun adjust_mix = [this, tid, cid, clipToResize, updatedDuration]() {
-                    getTrackById_const(tid)->setMixDuration(cid, updatedDuration, updatedDuration);
-                    QModelIndex ix = makeClipIndexFromID(cid);
-                    Q_EMIT dataChanged(ix, ix, {TimelineModel::MixRole, TimelineModel::MixCutRole});
-                    QModelIndex ix2 = makeClipIndexFromID(clipToResize);
-                    Q_EMIT dataChanged(ix2, ix2, {TimelineModel::MixEndDurationRole});
-                    return true;
-                };
-                adjust_mix();
-                UPDATE_UNDO_REDO(adjust_mix, adjust_mix_undo, undo, redo);
-            } else if (align == MixAlignment::AlignRight) {
-                int updatedDurationRight = m_allClips.at(cid)->getPosition() + m_allClips.at(cid)->getPlaytime() - cutPos + duration;
-                if (rightMax > -1) {
-                    updatedDurationRight = qMin(updatedDurationRight, m_allClips.at(cid)->getPlaytime() + rightMax);
-                }
-                int updatedDurationLeft = cutPos - m_allClips.at(clipToResize)->getPosition();
-                if (leftMax > -1) {
-                    updatedDurationLeft = qMin(updatedDurationLeft, m_allClips.at(clipToResize)->getPlaytime() + leftMax);
-                }
-                int updatedDuration = m_allClips.at(clipToResize)->getPosition() + updatedDurationLeft -
-                                      (m_allClips.at(cid)->getPosition() + m_allClips.at(cid)->getPlaytime() - updatedDurationRight);
-                if (updatedDuration < 1) {
-                    //
-                    pCore->displayMessage(i18n("Cannot resize mix to less than 1 frame"), ErrorMessage, 500);
-                    Q_EMIT selectedMixChanged(cid, getTrackById_const(tid)->mixModel(cid), true);
-                    return;
-                }
-                requestItemResize(cid, updatedDurationRight, false, true, undo, redo);
-                requestItemResize(clipToResize, updatedDurationLeft, true, true, undo, redo);
-                int updatedCutPosition = m_allClips.at(clipToResize)->getPosition() + m_allClips.at(clipToResize)->getPlaytime();
-                if (updatedCutPosition != cutPos) {
-                    pCore->displayMessage(i18n("Cannot resize mix"), ErrorMessage, 500);
-                    undo();
-                    Q_EMIT selectedMixChanged(cid, getTrackById_const(tid)->mixModel(cid), true);
-                    return;
-                }
-                Fun adjust_mix = [this, tid, cid, clipToResize, updatedDuration]() {
-                    getTrackById_const(tid)->setMixDuration(cid, updatedDuration, 0);
-                    QModelIndex ix = makeClipIndexFromID(cid);
-                    Q_EMIT dataChanged(ix, ix, {TimelineModel::MixRole, TimelineModel::MixCutRole});
-                    QModelIndex ix2 = makeClipIndexFromID(clipToResize);
-                    Q_EMIT dataChanged(ix2, ix2, {TimelineModel::MixEndDurationRole});
-                    return true;
-                };
-                adjust_mix();
-                UPDATE_UNDO_REDO(adjust_mix, adjust_mix_undo, undo, redo);
-            } else if (align == MixAlignment::AlignCenter) {
-                int updatedDurationRight = m_allClips.at(cid)->getPosition() + m_allClips.at(cid)->getPlaytime() - cutPos + duration / 2;
-                if (rightMax > -1) {
-                    updatedDurationRight = qMin(updatedDurationRight, m_allClips.at(cid)->getPlaytime() + rightMax);
-                }
-                int updatedDurationLeft = cutPos + (duration - duration / 2) - m_allClips.at(clipToResize)->getPosition();
-                if (leftMax > -1) {
-                    updatedDurationLeft = qMin(updatedDurationLeft, m_allClips.at(clipToResize)->getPlaytime() + leftMax);
-                }
-                int updatedDuration = m_allClips.at(clipToResize)->getPosition() + updatedDurationLeft -
-                                      (m_allClips.at(cid)->getPosition() + m_allClips.at(cid)->getPlaytime() - updatedDurationRight);
-                if (updatedDuration < 1) {
-                    pCore->displayMessage(i18n("Cannot resize mix to less than 1 frame"), ErrorMessage, 500);
-                    Q_EMIT selectedMixChanged(cid, getTrackById_const(tid)->mixModel(cid), true);
-                    return;
-                }
-                int deltaLeft = m_allClips.at(clipToResize)->getPosition() + updatedDurationLeft - cutPos;
-                int deltaRight = cutPos - (m_allClips.at(cid)->getPosition() + m_allClips.at(cid)->getPlaytime() - updatedDurationRight);
-
-                if (!requestItemResize(cid, updatedDurationRight, false, true, undo, redo)) {
-                    qDebug() << ":::: ERROR RESIZING CID1\n\nAAAAAAAAAAAAAAAAAAAA";
-                }
-                if (deltaLeft > 0) {
-                    if (!requestItemResize(clipToResize, updatedDurationLeft, true, true, undo, redo)) {
-                        qDebug() << ":::: ERROR RESIZING clipToResize\n\nAAAAAAAAAAAAAAAAAAAA";
-                    }
-                }
-                int mixCutPos = m_allClips.at(clipToResize)->getPosition() + m_allClips.at(clipToResize)->getPlaytime() - cutPos;
-                if (mixCutPos > updatedDuration) {
-                    pCore->displayMessage(i18n("Cannot resize mix"), ErrorMessage, 500);
-                    undo();
-                    Q_EMIT selectedMixChanged(cid, getTrackById_const(tid)->mixModel(cid), true);
-                    return;
-                }
-                if (qAbs(deltaLeft - deltaRight) > 2) {
-                    // Mix not exactly centered
-                    Q_EMIT selectedMixChanged(cid, getTrackById_const(tid)->mixModel(cid), true);
-                    return;
-                }
-                Fun adjust_mix = [this, tid, cid, clipToResize, updatedDuration, mixCutPos]() {
-                    getTrackById_const(tid)->setMixDuration(cid, updatedDuration, mixCutPos);
-                    QModelIndex ix = makeClipIndexFromID(cid);
-                    Q_EMIT dataChanged(ix, ix, {TimelineModel::MixRole, TimelineModel::MixCutRole});
-                    QModelIndex ix2 = makeClipIndexFromID(clipToResize);
-                    Q_EMIT dataChanged(ix2, ix2, {TimelineModel::MixEndDurationRole});
-                    return true;
-                };
-                adjust_mix();
-                UPDATE_UNDO_REDO(adjust_mix, adjust_mix_undo, undo, redo);
-            } else {
-                // No alignment specified
-                int updatedDurationRight;
-                int updatedDurationLeft;
-                if (leftFrames > -1) {
-                    // A right frame offset was specified
-                    updatedDurationLeft = qBound(0, leftFrames, duration);
-                    updatedDurationRight = duration - updatedDurationLeft;
+    const int tid = m_allClips.at(cid)->getCurrentTrackId();
+    if (tid < 0) {
+        return;
+    }
+    auto track = getTrackById(tid);
+    const MixInfo mix = track->getMixInfo(cid).first;
+    if (mix.firstClipId < 0) {
+        return;
+    }
+    auto reject = [this, track, cid]() {
+        pCore->displayMessage(i18n("Cannot resize mix"), ErrorMessage, 500);
+        Q_EMIT selectedMixChanged(cid, track->mixModel(cid), true);
+    };
+    if (duration < 1) {
+        reject();
+        return;
+    }
+    const auto secondClip = m_allClips.at(cid);
+    const int currentDuration = secondClip->getMixDuration();
+    const int afterCut = secondClip->getMixCutPosition();
+    const int beforeCut = currentDuration - afterCut;
+    std::pair<int, int> mixDurations;
+    if (align == MixAlignment::AlignLeft) {
+        mixDurations = {0, duration};
+    } else if (align == MixAlignment::AlignRight) {
+        mixDurations = {duration, 0};
+    } else if (align == MixAlignment::AlignCenter) {
+        mixDurations = {duration / 2, duration - duration / 2};
+    } else if (leftFrames > -1) {
+        mixDurations.first = qBound(0, leftFrames, duration);
+        mixDurations.second = duration - mixDurations.first;
+    } else {
+        mixDurations = {beforeCut, afterCut};
+        if (qAbs(duration - currentDuration) == 1) {
+            // Alternate sides for single-frame adjustments, avoiding rounding drift.
+            if (duration < currentDuration) {
+                int &side = currentDuration % 2 == 0 ? mixDurations.second : mixDurations.first;
+                int &other = currentDuration % 2 == 0 ? mixDurations.first : mixDurations.second;
+                if (side > 0) {
+                    --side;
                 } else {
-                    updatedDurationRight = m_allClips.at(cid)->getMixCutPosition();
-                    updatedDurationLeft = m_allClips.at(cid)->getMixDuration() - updatedDurationRight;
-                    int currentDuration = m_allClips.at(cid)->getMixDuration();
-                    if (qAbs(duration - currentDuration) == 1) {
-                        if (duration < currentDuration) {
-                            // We are reducing the duration
-                            if (currentDuration % 2 == 0) {
-                                updatedDurationRight--;
-                                if (updatedDurationRight < 0) {
-                                    updatedDurationRight = 0;
-                                    updatedDurationLeft--;
-                                }
-                            } else {
-                                updatedDurationLeft--;
-                                if (updatedDurationLeft < 0) {
-                                    updatedDurationLeft = 0;
-                                    updatedDurationRight--;
-                                }
-                            }
-                        } else {
-                            // Increasing duration
-                            if (currentDuration % 2 == 0) {
-                                updatedDurationRight++;
-                            } else {
-                                updatedDurationLeft++;
-                            }
-                        }
-                    } else {
-                        double ratio = double(duration) / currentDuration;
-                        updatedDurationRight *= ratio;
-                        updatedDurationLeft = duration - updatedDurationRight;
-                    }
+                    --other;
                 }
-                if (updatedDurationLeft + updatedDurationRight < 1) {
-                    //
-                    pCore->displayMessage(i18n("Cannot resize mix to less than 1 frame"), ErrorMessage, 500);
-                    Q_EMIT selectedMixChanged(cid, getTrackById_const(tid)->mixModel(cid), true);
-                    return;
-                }
-                updatedDurationLeft -= (m_allClips.at(cid)->getMixDuration() - m_allClips.at(cid)->getMixCutPosition());
-                updatedDurationRight -= m_allClips.at(cid)->getMixCutPosition();
-                if (leftMax > -1) {
-                    updatedDurationLeft = qMin(updatedDurationLeft, m_allClips.at(clipToResize)->getPlaytime() + leftMax);
-                }
-                if (rightMax > -1) {
-                    updatedDurationRight = qMin(updatedDurationRight, m_allClips.at(cid)->getPlaytime() + rightMax);
-                }
-                if (updatedDurationLeft != 0) {
-                    int updatedDurL = m_allClips.at(cid)->getPlaytime() + updatedDurationLeft;
-                    requestItemResize(cid, updatedDurL, false, true, undo, redo);
-                }
-                if (updatedDurationRight != 0) {
-                    int updatedDurR = m_allClips.at(clipToResize)->getPlaytime() + updatedDurationRight;
-                    requestItemResize(clipToResize, updatedDurR, true, true, undo, redo);
-                }
-                int mixCutPos = m_allClips.at(clipToResize)->getPosition() + m_allClips.at(clipToResize)->getPlaytime() - cutPos;
-                int updatedDuration =
-                    m_allClips.at(clipToResize)->getPosition() + m_allClips.at(clipToResize)->getPlaytime() - m_allClips.at(cid)->getPosition();
-                if (mixCutPos > updatedDuration) {
-                    pCore->displayMessage(i18n("Cannot resize mix"), ErrorMessage, 500);
-                    undo();
-                    Q_EMIT selectedMixChanged(cid, getTrackById_const(tid)->mixModel(cid), true);
-                    return;
-                }
-                Fun adjust_mix = [this, tid, cid, clipToResize, updatedDuration, mixCutPos]() {
-                    getTrackById_const(tid)->setMixDuration(cid, updatedDuration, mixCutPos);
-                    QModelIndex ix = makeClipIndexFromID(cid);
-                    Q_EMIT dataChanged(ix, ix, {TimelineModel::MixRole, TimelineModel::MixCutRole});
-                    QModelIndex ix2 = makeClipIndexFromID(clipToResize);
-                    Q_EMIT dataChanged(ix2, ix2, {TimelineModel::MixEndDurationRole});
-                    return true;
-                };
-                adjust_mix();
-                UPDATE_UNDO_REDO(adjust_mix, adjust_mix_undo, undo, redo);
+            } else if (currentDuration % 2 == 0) {
+                ++mixDurations.second;
+            } else {
+                ++mixDurations.first;
             }
-            pCore->pushUndo(undo, redo, i18n("Resize mix"));
+        } else {
+            mixDurations.second = int(double(duration) / currentDuration * afterCut);
+            mixDurations.first = duration - mixDurations.second;
         }
     }
+    // Choose achievable durations from the available footage and the outer clip edges.
+    const std::pair<int, int> limits = getMixSideLimits(cid);
+    mixDurations.first = qMin(mixDurations.first, limits.first);
+    mixDurations.second = qMin(mixDurations.second, limits.second);
+    if (align == MixAlignment::AlignCenter && qAbs(mixDurations.first - mixDurations.second) > 2) {
+        reject();
+        return;
+    }
+    if (mixDurations == std::pair<int, int>{beforeCut, afterCut}) {
+        return;
+    }
+    Fun undo = []() { return true; };
+    Fun redo = []() { return true; };
+    if (!track->requestResizeMix(cid, mixDurations, undo, redo)) {
+        reject();
+        return;
+    }
+    pCore->pushUndo(undo, redo, i18n("Resize mix"));
 }
 
 QVariantList TimelineModel::getMasterEffectZones() const
@@ -7727,9 +8151,22 @@ void TimelineModel::deletePreviewTrack()
     }
 }
 
+void TimelineModel::setPreviewEnabled(bool enabled)
+{
+    if (m_timelinePreview) {
+        m_timelinePreview->setPreviewEnabled(enabled);
+        m_overlayTrackCount = m_timelinePreview->addedTracks();
+    }
+}
+
 bool TimelineModel::hasSubtitleModel()
 {
     return m_subtitleModel != nullptr;
+}
+
+bool TimelineModel::hasSubtitles() const
+{
+    return m_subtitleModel != nullptr && m_subtitleModel->rowCount() > 0;
 }
 
 void TimelineModel::makeTransparentBg(bool transparent)

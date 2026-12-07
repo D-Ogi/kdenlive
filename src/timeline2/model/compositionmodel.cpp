@@ -37,11 +37,11 @@ int CompositionModel::construct(const std::weak_ptr<TimelineModel> &parent, cons
         QDomNodeList params = xml.elementsByTagName(QStringLiteral("parameter"));
         for (int i = 0; i < params.count(); ++i) {
             QDomElement currentParameter = params.item(i).toElement();
-            QString paramName = currentParameter.attribute(QStringLiteral("name"));
+            const QString paramName = currentParameter.attribute(QStringLiteral("name"));
             if (!sourceProps.contains(paramName)) {
                 continue;
             }
-            QString paramValue = sourceProperties->get(paramName.toUtf8().constData());
+            const QString paramValue = sourceProperties->get(paramName.toUtf8().constData());
             currentParameter.setAttribute(QStringLiteral("value"), paramValue);
         }
         if (sourceProps.contains(QStringLiteral("force_track"))) {
@@ -239,6 +239,22 @@ int CompositionModel::getForcedTrack() const
 {
     QWriteLocker locker(&m_lock);
     return (service()->get_int("force_track") == 0 || m_a_track == -1) ? -1 : service()->get_int("a_track");
+}
+
+void CompositionModel::setHidden(bool hide)
+{
+    QWriteLocker locker(&m_lock);
+    m_isHidden = hide;
+    if (auto ptr = m_parent.lock()) {
+        QModelIndex ix = ptr->makeCompositionIndexFromID(m_id);
+        Q_EMIT ptr->dataChanged(ix, ix, {TimelineModel::IsHiddenRole});
+    }
+}
+
+bool CompositionModel::isHidden() const
+{
+    READ_LOCK();
+    return m_isHidden;
 }
 
 void CompositionModel::setATrack(int trackMltPosition, int trackId)

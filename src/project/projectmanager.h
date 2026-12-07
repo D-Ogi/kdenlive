@@ -5,6 +5,8 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 
 #pragma once
 
+#include "definitions.h"
+
 #include <KRecentFilesAction>
 #include <QDir>
 #include <QElapsedTimer>
@@ -23,6 +25,7 @@ class Project;
 class QAction;
 class QProgressDialog;
 class QUrl;
+class QLockFile;
 class DocUndoStack;
 class TimelineWidget;
 class TimelineItemModel;
@@ -46,6 +49,7 @@ class /*KDENLIVECORE_EXPORT*/ ProjectManager : public QObject
 public:
     friend class RenderRequest;
     friend class KdenliveTests;
+    friend class ScriptApi; // scripted open/revert without the questions of the window
     /** @brief Sets up actions to interact for project interaction (undo, redo, open, save, ...) and creates an empty project. */
     explicit ProjectManager(QObject *parent = nullptr);
     ~ProjectManager() override;
@@ -81,7 +85,7 @@ public:
     static const QString getDefaultProjectFormat();
     void saveZone(const QStringList &info, const QDir &dir);
     /** @brief Move project data files to new url */
-    void moveProjectData(const QString &src, const QString &dest);
+    void moveProjectData(ProjectStorageType storageType, const QString &src, const QString &dest);
     /** @brief Retrieve current project's notes */
     QString documentNotes() const;
 
@@ -122,7 +126,7 @@ public:
      *  @returns true if the timeline was not previously opened
      */
     bool openTimeline(const QString &id, int ix, const QUuid &uuid, int position = -1, bool duplicate = false,
-                      std::shared_ptr<TimelineItemModel> existingModel = nullptr, bool openInMonitor = true);
+                      std::shared_ptr<TimelineItemModel> existingModel = nullptr, bool openInMonitor = true, bool forceCompositingForExistingModel = false);
     bool buildTimeline(const QString &binId, const QUuid &uuid);
     /** @brief Set a property on timeline uuid
      */
@@ -134,7 +138,7 @@ public:
     void activateDocument(const QUuid &uuid);
     /** @brief Close a timeline tab through its uuid
      */
-    bool closeTimeline(const QUuid &uuid, bool onDeletion = false, bool clearUndo = true);
+    bool closeTimeline(const QUuid &uuid, bool onDeletion = false, bool clearUndo = true, bool checkActiveClosed = false);
     /** @brief Update a timeline sequence before saving or extracting xml
      */
     void syncTimeline(const QUuid &uuid, bool refresh = false);
@@ -144,6 +148,8 @@ public:
      * @param replaceAudio if true, only the audio clips will be replaced. if false, only the video parts.
      */
     void replaceTimelineInstances(const QString &sourceId, const QString &replacementId, bool replaceAudio, bool replaceVideo);
+    /** @brief Insert selected clip at metadata Timecode*/
+    void insertAtTimecode(const QString &binId);
     /** @brief Sync the recent file list to settings file
      */
     void saveRecentFiles();
@@ -185,6 +191,8 @@ public Q_SLOTS:
      * @return Whether the file was saved. */
     bool saveFileAs(bool saveACopy = false);
 
+    const QString getSavePath(const QUrl &url = QUrl(), bool saveACopy = false);
+
     /** @brief Set properties to match outputFileName and save the document.
      * Creates an autosave version of the output file too (only if not in copymode), at
      * ~/.kde/data/stalefiles/kdenlive/ \n
@@ -201,6 +209,11 @@ public Q_SLOTS:
      *
      * Checks if already open and whether backup exists */
     void openFile(const QUrl &url);
+    /** @brief Same as openFile(), for the scripting API: never quits the application when the user refuses to open a locked project. */
+    void openFileFromScript(const QUrl &url);
+    /** @brief True when the last openFileFromScript found an auto-saved file newer than the project and did not
+     *  recover it (a script never gets the recovery question; the autosave stays for a later open from the window). */
+    bool scriptedOpenSkippedAutosave() const { return m_scriptSkippedAutosave; }
 
     /** @brief Start autosave timer */
     void slotStartAutoSave();
@@ -248,8 +261,12 @@ public Q_SLOTS:
     void seekTimeline(const QString &frameAndTrack);
     /** @brief Create a sequence clip from timeline selection. */
     void slotCreateSequenceFromSelection();
+    /** @brief Copy clips from timeline selection to new sequence. */
+    void slotCopyAndCreateSequenceFromSelection();
     /** @brief Show a track effect stack. */
     void showTrackEffectStack(int tid);
+    /** @brief Final steps to be done once the timeline widget is fully build and has its final height */
+    void polishTimelines(QList<QUuid> uuids);
 
 private Q_SLOTS:
     void slotRevert();
@@ -281,6 +298,12 @@ private:
     std::shared_ptr<TimelineItemModel> m_activeTimelineModel;
     QElapsedTimer m_lastSave;
     QTimer m_autoSaveTimer;
+    /** @brief Per project lock file, used to warn when a project is already opened in another session */
+    std::unique_ptr<QLockFile> m_projectLock;
+    QString m_lockedProjectPath;
+    /** @brief True while openFileFromScript() runs: a refused open must not quit the application. */
+    bool m_scriptedOpen{false};
+    bool m_scriptSkippedAutosave{false};
     int m_autoSaveChangeCount{0};
     QUrl m_startUrl;
     QStringList m_loadClipsOnOpen;
@@ -303,6 +326,13 @@ private:
     void abortProjectLoad(const QUrl &url);
     /** @brief Remove startup lock file */
     void clearLockFile();
+    /** @brief Check if the project file at @param url is locked by another Kdenlive session.
+     *  If so, ask the user what to do. Returns false if the project should not be opened. */
+    bool checkProjectLock(const QUrl &url, std::unique_ptr<QLockFile> &lock);
+    /** @brief Make sure the per-project lock file matches the currently opened project (acquire, move on "save as", or release if untitled) */
+    void updateProjectLock();
+    /** @brief Release and remove the lock file of the current project, if we own it */
+    void releaseProjectLock();
     /** @brief Process a few last things once a document is fully loaded */
     void finalizeDocumentOpening(KdenliveDoc *document);
 };

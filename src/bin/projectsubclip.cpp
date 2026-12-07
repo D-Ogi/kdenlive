@@ -20,7 +20,6 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <QDomElement>
 #include <QPainter>
 #include <QtMath>
-#include <utility>
 
 class ClipController;
 
@@ -61,6 +60,11 @@ std::shared_ptr<ProjectSubClip> ProjectSubClip::construct(const QString &id, con
 ProjectSubClip::~ProjectSubClip()
 {
     // controller is deleted in bincontroller
+}
+
+void ProjectSubClip::reloadThumb()
+{
+    ClipLoadTask::start(ObjectId(KdenliveObjectType::BinClip, m_parentClipId.toInt(), QUuid()), QDomElement(), true, m_inPoint, m_outPoint, this);
 }
 
 const QString ProjectSubClip::cutClipId() const

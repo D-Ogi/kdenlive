@@ -7,16 +7,19 @@
 
 #include "renderpresetmodel.hpp"
 #include "core.h"
-#include "kdenlive_debug.h"
 #include "kdenlivesettings.h"
 #include "profiles/profilemodel.hpp"
 #include "profiles/profilerepository.hpp"
 #include "renderpresetrepository.hpp"
+#include "utils/uiutils.h"
 
+#include <mlt++/MltProperties.h>
 #include <mlt++/MltRepository.h>
 
+#include <KConfigGroup>
 #include <KLocalizedString>
 #include <KMessageWidget>
+#include <KSharedConfig>
 #include <QDir>
 #include <QFile>
 #include <QRegularExpression>
@@ -390,6 +393,11 @@ void RenderPresetModel::checkPreset()
     }
 }
 
+bool RenderPresetModel::isValid() const
+{
+    return m_isValid;
+}
+
 QDomElement RenderPresetModel::toXml()
 {
     QDomDocument doc;
@@ -441,6 +449,15 @@ QDomElement RenderPresetModel::toXml()
 
 void RenderPresetModel::setParams(const QString &params)
 {
+    const QString sanitized = QString(" %1").arg(params).remove(QLatin1Char('\\'));
+    static const QStringList forbiddenArgs = UiUtils::getRenderForbiddenParams();
+    for (auto &f : forbiddenArgs) {
+        if (sanitized.contains(f)) {
+            // Suspicious render parameters
+            m_isValid = false;
+            return;
+        }
+    }
     m_params.clear();
     m_params.insertFromString(params, true);
 
@@ -476,7 +493,7 @@ QString RenderPresetModel::extension() const
     return getParam(QStringLiteral("f"));
 };
 
-QStringList RenderPresetModel::audioBitrates() const
+const QStringList RenderPresetModel::audioBitrates() const
 {
     return m_aBitrates.split(QLatin1Char(','), Qt::SkipEmptyParts);
 }
@@ -486,7 +503,7 @@ QString RenderPresetModel::defaultABitrate() const
     return m_defaultABitrate;
 }
 
-QStringList RenderPresetModel::audioQualities() const
+const QStringList RenderPresetModel::audioQualities() const
 {
     if (!m_aQualities.isEmpty()) {
         return m_aQualities.split(QLatin1Char(','), Qt::SkipEmptyParts);
@@ -508,7 +525,7 @@ QString RenderPresetModel::defaultAQuality() const
     return m_defaultAQuality;
 }
 
-QStringList RenderPresetModel::videoBitrates() const
+const QStringList RenderPresetModel::videoBitrates() const
 {
     return m_vBitrates.split(QLatin1Char(','), Qt::SkipEmptyParts);
 }
@@ -518,7 +535,7 @@ QString RenderPresetModel::defaultVBitrate() const
     return m_defaultVBitrate;
 }
 
-QStringList RenderPresetModel::videoQualities() const
+const QStringList RenderPresetModel::videoQualities() const
 {
     if (!m_vQualities.isEmpty()) {
         return m_vQualities.split(QLatin1Char(','), Qt::SkipEmptyParts);
@@ -607,6 +624,25 @@ bool RenderPresetModel::hasFixedSize() const
 {
     // TODO
     return hasParam(QStringLiteral("s")) || m_params.contains(QLatin1String("%dv_standard"));
+}
+
+QString RenderPresetModel::hardwareError() const
+{
+    const QString vcodec = getParam(QStringLiteral("vcodec")).toLower();
+    static const QStringList hwSuffixes{QStringLiteral("_nvenc"), QStringLiteral("_amf"),          QStringLiteral("_qsv"),
+                                        QStringLiteral("_vaapi"), QStringLiteral("_videotoolbox"), QStringLiteral("_mf")};
+    const QStringList working = KdenliveSettings::supportedHWCodecs();
+    if (vcodec.isEmpty() || working.isEmpty()) {
+        return {};
+    }
+    for (const QString &suffix : hwSuffixes) {
+        if (vcodec.endsWith(suffix)) {
+            return working.contains(vcodec)
+                       ? QString()
+                       : QStringLiteral("hardware encoder %1 does not work on this computer (working: %2)").arg(vcodec, working.join(QStringLiteral(", ")));
+        }
+    }
+    return {};
 }
 
 QString RenderPresetModel::error() const

@@ -6,21 +6,24 @@
 #pragma once
 
 #include "definitions.h"
-#include "kdenlivesettings.h"
 #include "lib/audio/audioCorrelation.h"
 #include "timeline2/model/timelineitemmodel.hpp"
 
 #include <KActionCollection>
 #include <QApplication>
 #include <QDir>
+#include <QSize>
 
 class QAction;
+class ClipModel;
 class QQuickItem;
 
 // see https://bugreports.qt.io/browse/QTBUG-57714, don't expose a QWidget as a context property
 class TimelineController : public QObject
 {
     Q_OBJECT
+    QML_ELEMENT
+    QML_UNCREATABLE("TimelineController is owned by TimelineWidget; obtained via setInitialProperties()")
     /** @brief holds a list of currently selected clips (list of clipId's)
      */
     Q_PROPERTY(QList<int> selection READ selection NOTIFY selectionChanged)
@@ -38,6 +41,7 @@ class TimelineController : public QObject
     Q_PROPERTY(bool scrub READ scrub NOTIFY scrubChanged)
     Q_PROPERTY(QVariantList dirtyChunks READ dirtyChunks NOTIFY dirtyChunksChanged)
     Q_PROPERTY(QVariantList renderedChunks READ renderedChunks NOTIFY renderedChunksChanged)
+    Q_PROPERTY(bool previewDisabled READ previewDisabled NOTIFY previewDisabledStateChanged)
     Q_PROPERTY(QVariantList masterEffectZones MEMBER m_masterEffectZones NOTIFY masterZonesChanged)
     Q_PROPERTY(int workingPreview READ workingPreview NOTIFY workingPreviewChanged)
     Q_PROPERTY(bool useRuler READ useRuler NOTIFY useRulerChanged)
@@ -79,6 +83,27 @@ class TimelineController : public QObject
 public:
     TimelineController(QObject *parent);
     ~TimelineController() override;
+    /** @brief Receive the shared application actions before model/QML initialization. */
+    void populateActions(KActionCollection *actions);
+    struct SelectionState
+    {
+        QMap<ClipType::ProducerType, int> clipCounts;
+        int compositionCount{0};
+        int subtitleCount{0};
+        int audioOnlyClipCount{0};
+        int videoOnlyClipCount{0};
+        int audioAndVideoClipCount{0};
+        /** @brief Exactly two selected clips that are linked audio/video partners. */
+        bool isAvSplitPair{false};
+        bool doesAnyClipHaveTimeRemap{false};
+        bool doesAnyClipHaveSpeedAdjustment{false};
+        bool hasGroupedItems{false};
+        bool hasSelectedMix{false};
+        bool allEnabled{false};
+        bool allDisabled{false};
+    };
+    /** @brief Snapshot of selected timeline items and mix, without updating the UI. */
+    SelectionState selectionState() const;
     struct TargetTracksData
     {
         bool keep{false};
@@ -87,7 +112,7 @@ public:
         QMap<int, QString> audioTargets;
     };
     /** @brief Sets the model that this widgets displays */
-    void setModel(std::shared_ptr<TimelineItemModel> model);
+    void setModel(std::shared_ptr<TimelineItemModel> model, bool previewEnabled = true);
     std::shared_ptr<TimelineItemModel> getModel() const;
     void setRoot(QQuickItem *root);
     /** @brief Edit an item's in/out points with a dialog
@@ -195,8 +220,13 @@ public:
     Q_INVOKABLE QColor lockedColor() const;
     Q_INVOKABLE QColor selectionColor() const;
     Q_INVOKABLE QColor groupColor() const;
+    QColor getDefaultClipColor(ClipType::ProducerType type) const;
+    QColor getTimelineClipColor(ClipType::ProducerType type) const;
     Q_INVOKABLE int doubleClickInterval() const { return QApplication::doubleClickInterval(); }
     Q_INVOKABLE void showToolTip(const QString &info = QString()) const;
+    /** @brief Returns [streamCount, availableAudioTrackSlots, isEnoughTracks] for a bin clip dragged onto trackId.
+     *  Called from QML to populate the drag-drop info bubble. */
+    Q_INVOKABLE QVariantList clipAudioStreamInfo(const QString &binClipId, int trackId) const;
     Q_INVOKABLE void showKeyBinding(const QString &info = QString()) const;
     Q_INVOKABLE void showTimelineToolInfo(bool show) const;
     /** @brief The model list for this timeline's subtitles */
@@ -220,6 +250,8 @@ public:
     /** @brief Request a seek operation
        @param position is the desired new timeline position
      */
+    /** @brief Insert selected clip at metadata Timecode */
+    void insertAtTimecode(const QString &binId);
     Q_INVOKABLE void setPosition(int position);
     Q_INVOKABLE bool ripple();
     Q_INVOKABLE bool scrub();
@@ -253,7 +285,7 @@ public:
        @param logUndo if set to false, no undo object is stored
        @return the id of the inserted composition
     */
-    Q_INVOKABLE int insertComposition(int tid, int position, const QString &transitionId, bool logUndo);
+    Q_INVOKABLE int insertComposition(int tid, int position, QString transitionId, bool logUndo, int duration = -1);
     /** @brief Request inserting a new mix in timeline (dragged from compositions list)
        @param tid is the destination track
        @param position is the timeline position (clip start of the second clip)
@@ -273,15 +305,15 @@ public:
        @return the id of the inserted composition
     */
     Q_INVOKABLE int insertNewCompositionAtPos(int tid, int position, const QString &transitionId);
-    Q_INVOKABLE int insertNewComposition(int tid, int clipId, int offset, const QString &transitionId, bool logUndo);
+    Q_INVOKABLE int insertNewComposition(int tid, int clipId, int offset, QString transitionId, bool logUndo);
 
     /** @brief Request deletion of the currently selected clips
      */
     Q_INVOKABLE void deleteSelectedClips();
 
-    Q_INVOKABLE void triggerAction(const QString &name);
-    Q_INVOKABLE const QString actionText(const QString &name);
-
+    /** @brief Duplicate the currently selected clip, placing the copy immediately after the original on the same track
+     */
+    Q_INVOKABLE void duplicateClip();
     /** @brief Returns id of the timeline selected clip if there is only 1 clip selected
      * or an AVSplit group. If allowComposition is true, returns composition id if
      * only 1 is selected, otherwise returns -1. If restrictToCurrentPos is true, it will
@@ -299,6 +331,10 @@ public:
     /** @brief Remove multiple(or single) timeline tracks
      */
     Q_INVOKABLE void deleteMultipleTracks(int tid);
+    Q_INVOKABLE bool moveTrackUp(int tid = -1);
+    Q_INVOKABLE bool moveTrackDown(int tid = -1);
+    Q_INVOKABLE bool canMoveTrackUp(int tid = -1) const;
+    Q_INVOKABLE bool canMoveTrackDown(int tid = -1) const;
     /** @brief Show / hide audio rec controls in active track
      */
     void switchTrackRecord(int tid = -1, bool monitor = false);
@@ -317,6 +353,12 @@ public:
     /** @brief Ask for quick marker add (without dialog)
      */
     Q_INVOKABLE void addQuickMarker(int cid = -1, int position = -1);
+    /** @brief Add ranged markers at every gap between clips on all video tracks
+     */
+    Q_INVOKABLE void addMarkersAtGaps();
+    /** @brief Add ranged markers at every gap between clips on a specific track
+    */
+    Q_INVOKABLE void addMarkersAtGapsOnTrack();
     /** @brief Ask for marker delete
      */
     Q_INVOKABLE void deleteMarker(int cid = -1, int position = -1);
@@ -331,6 +373,8 @@ public:
     /** @brief Ask for all markers delete
      */
     Q_INVOKABLE void deleteAllMarkers(int cid = -1);
+    Q_INVOKABLE bool moveClipMarker(int cid, int oldFrame, int newFrame);
+    Q_INVOKABLE bool moveClipMarkerWithoutUndo(int cid, int mid, int newFrame);
     /** @brief Ask for edit timeline guide dialog
      */
     Q_INVOKABLE void editGuide(int frame = -1);
@@ -350,6 +394,14 @@ public:
      * @return The suggested snap position
      */
     Q_INVOKABLE int suggestSnapPoint(int position, int snapDistance);
+    /** @brief Snap a playhead position to the closest snap point within snapDistance
+     *  Unlike suggestSnapPoint, this does not treat the current playhead position as
+     *  a snap point, so the playhead will not snap to itself while being dragged.
+     *  @param position The candidate position
+     *  @param snapDistance The maximum distance to snap to (or -1 to disable snapping)
+     *  @return The suggested snap position
+     */
+    Q_INVOKABLE int suggestPlayheadSnapPoint(int position, int snapDistance);
     /** @brief Create a range marker from the current timeline zone
      * @param comment Optional comment for the marker
      * @param type Marker type
@@ -370,7 +422,7 @@ public:
      * @param undo
      * @param redo
      */
-    Q_INVOKABLE bool moveGuidesInRange(int start, int end, int offset, Fun &undo, Fun &redo);
+    bool moveGuidesInRange(int start, int end, int offset, Fun &undo, Fun &redo);
 
     /** @brief Add a timeline guide
      */
@@ -479,10 +531,11 @@ public:
     /** @brief Remove all clips in a @trackId track after @frame position
      */
     void removeTrackClips(int trackId, int frame);
-    /** @brief If clip is enabled, disable, otherwise enable
-     */
-    Q_INVOKABLE void switchEnableState(std::unordered_set<int> selection = {});
-    Q_INVOKABLE void addCompositionToClip(const QString &assetId, int clipId = -1, int offset = -1);
+    /** @brief Activate solo mode on a track. */
+    void switchSoloTrack();
+    /** @brief Enable or disable all selected clips. Non-clip items are ignored. */
+    void setClipsEnabled(bool enabled, std::unordered_set<int> selection = {});
+    Q_INVOKABLE int addCompositionToClip(const QString &assetId, int clipId = -1, int offset = -1);
     Q_INVOKABLE void addEffectToClip(const QString &assetId, int clipId = -1);
     Q_INVOKABLE void setEffectsEnabled(int clipId, bool enabled);
 
@@ -512,7 +565,6 @@ public:
      */
     Q_INVOKABLE void pasteEffects(int targetId = -1);
     Q_INVOKABLE void deleteEffects(int targetId = -1);
-    Q_INVOKABLE double fps() const;
     Q_INVOKABLE void addEffectKeyframe(int cid, int frame, double val);
     Q_INVOKABLE void removeEffectKeyframe(int cid, int frame);
     Q_INVOKABLE void updateEffectKeyframe(int cid, int oldFrame, int newFrame, const QVariant &normalizedValue = QVariant());
@@ -578,7 +630,7 @@ public:
     Q_INVOKABLE int getFreeSpace(int tid, int position);
     /** @brief Returns a map of track ids/track names
      */
-    QMap<int, QString> getTrackNames(bool videoOnly);
+    QMap<int, QString> getTrackNames(bool video);
     /** @brief Returns the transition a track index for a composition (MLT index / Track id)
      */
     QPair<int, int> getCompositionATrack(int cid) const;
@@ -611,6 +663,14 @@ public:
     /** @brief @todo TODO */
     Q_INVOKABLE int requestItemRippleResize(int itemId, int size, bool right, bool logUndo = true, int snapDistance = -1, bool allowSingleResize = false);
 
+    /** @brief Trim previews: while trimming, the timeline shows the resize without logging it. Each preview replaces the previous one. When the trim
+     *  ends, released or canceled, revertResizePreview must be called, before the final undoable resize if any.
+     *  Returns the size or mix side reached (see the model functions), or -1 on failure */
+    Q_INVOKABLE int requestItemResizePreview(int itemId, int size, bool right, int snapDistance, bool allowSingleResize);
+    Q_INVOKABLE int requestResizeMixSidePreview(int cid, int frames, bool beforeCut, bool singleResize);
+    /** @brief Reverts the last trim preview, if any */
+    Q_INVOKABLE void revertResizePreview();
+
     /** @brief Add current timeline zone to preview rendering
      */
     void addPreviewRange(bool add);
@@ -619,6 +679,7 @@ public:
     void clearPreviewRange(bool resetZones);
     void startPreviewRender();
     void stopPreviewRender();
+    bool previewDisabled() const { return m_previewDisabled; }
     QVariantList dirtyChunks() const;
     QVariantList renderedChunks() const;
     /** @brief returns the frame currently processed by timeline preview, -1 if none
@@ -731,20 +792,24 @@ public:
     void setTimecodeOffset(int offset);
 
 public Q_SLOTS:
-    void updateClipActions();
+    void handleSelectionChange();
+    void replaceClip();
     void resetView();
     void setAudioTarget(const QMap<int, int> &tracks);
     Q_INVOKABLE void switchAudioTarget(int trackId);
     Q_INVOKABLE void setVideoTarget(int track);
     Q_INVOKABLE void setActiveTrack(int track);
     void addEffectToCurrentClip(const QStringList &effectData);
-    /** @brief Dis / enable timeline preview. */
-    void disablePreview(bool disable);
+    /** @brief Enable or disable timeline preview. */
+    void setPreviewEnabled(bool enabled);
     void invalidateItem(int cid);
     void invalidateTrack(int tid);
+    void invalidateMix(ObjectId owner);
     void checkDuration();
     /** @brief Dis / enable multi track view. */
     void slotMultitrackView(bool enable = true, bool refresh = true);
+    /** @brief Recalculate multitrack tile rectangles after the monitor is resized. */
+    void updateMultiTrackLayout(int width, int height);
     /** @brief Activate a video track by its position (0 = topmost). */
     void activateTrackAndSelect(int trackPosition, bool notesMode = false);
     /** @brief Save timeline selected clips to target folder. */
@@ -780,12 +845,14 @@ private Q_SLOTS:
     /** @brief An operation was attempted on a locked track, animate lock icon to make user aware */
     void slotFlashLock(int trackId);
     void initializePreview();
+    void refreshPreviewChunk(int frame);
+    void handleClipTimeWarpChange(int clipId);
+    void emitSelectionState();
+    void handleClipStateChange(const QModelIndex &topLeft, const QModelIndex &bottomRight, const QVector<int> &roles);
     /** @brief Display the active subtitle mode in subtitle track combobox. */
     void loadSubtitleIndex();
 
 public:
-    /** @brief a list of actions that have to be enabled/disabled depending on the timeline selection */
-    QList<QAction *> clipActions;
     /** @brief The in point for a multicam operation */
     int multicamIn;
     /** @brief Set the in point for a multicam operation and trigger necessary signals */
@@ -793,15 +860,21 @@ public:
     int timelineMouseOffset() { return m_timelineMouseOffset; };
 
 private:
+    SelectionState selectionState(const std::unordered_set<int> &selectedItems) const;
+    /** @brief Replaces the current trim preview by the result of operation, which returns -1 on failure */
+    int applyResizePreview(const std::function<int(Fun &, Fun &)> &operation);
+    /** @brief Undo of the current trim preview */
+    Fun m_resizePreviewUndo;
     int m_duration;
     QQuickItem *m_root;
-    KActionCollection *m_actionCollection;
+    KActionCollection *m_actionCollection{nullptr};
     std::shared_ptr<TimelineItemModel> m_model;
     bool m_usePreview;
     int m_audioTarget;
     int m_videoTarget;
     int m_audioRef{-1};
     int m_timecodeRef{-1};
+    int m_trimmingClip{-1};
     int m_timelineMouseOffset{0};
     int m_hasAudioTarget {0};
     bool m_hasVideoTarget {false};
@@ -815,8 +888,9 @@ private:
     int m_recordTrack{-1};
     QPoint m_zone;
     int m_activeTrack;
+    QSize m_multitrackMonitorSize;
     double m_scale;
-    QAction *m_disablePreview;
+    bool m_previewDisabled{false};
     std::shared_ptr<AudioCorrelation> m_audioCorrelator;
     QMutex m_metaMutex;
     bool m_ready;
@@ -878,6 +952,9 @@ Q_SIGNALS:
     void dirtyChunksChanged();
     void renderedChunksChanged();
     void workingPreviewChanged();
+    void previewDisabledStateChanged();
+    /** @brief Refresh the displayed frame and discard queued frames after toggling previews. */
+    void previewRefreshRequested(bool directUpdate, bool slowRefresh);
     void subtitlesDisabledChanged();
     void subtitlesLockedChanged();
     void useRulerChanged();
@@ -885,6 +962,8 @@ Q_SIGNALS:
     /** @brief emitted when timeline selection changes, true if a clip is selected
      */
     void timelineClipSelected(bool);
+    /** @brief Aggregate facts about all selected timeline items. */
+    void selectionStateChanged(const TimelineController::SelectionState &state);
     /** @brief Center timeline view on current position
      */
     void centerView();

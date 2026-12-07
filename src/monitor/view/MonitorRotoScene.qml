@@ -5,7 +5,8 @@
 */
 
 import QtQuick 2.15
-import QtQuick.Controls 2.15
+
+import org.kde.ki18n
 
 import org.kde.kdenlive as K
 
@@ -16,29 +17,19 @@ Item {
     SystemPalette { id: activePalette }
     // default size, but scalable by user
     height: 300; width: 400
+    required property K.MonitorProxy controller
+    property int viewType: K.SceneType.MonitorSceneRoto
     property string comment
     property string framenum
     property point profile: controller.profile
     property point center
-    property real baseUnit: fontMetrics.font.pixelSize * 0.8
-    property int overlayType: controller.overlayType
     property double scalex : 1
     property double scaley : 1
-    property bool captureRightClick: true
-    property bool seeking: false
-    // Zoombar properties
-    property double zoomStart: 0
-    property double zoomFactor: 1
-    property int zoomOffset: 0
-    property bool showZoomBar: false
     property double stretch : 1
     property double sourcedar : 1
     property double offsetx : 0
     property double offsety : 0
-    property double frameSize: 10
     property int duration: 300
-    property double timeScale: 1
-    property int mouseRulerPos: 0
     onOffsetxChanged: canvas.requestPaint()
     onOffsetyChanged: canvas.requestPaint()
     onScalexChanged: canvas.requestPaint()
@@ -67,9 +58,9 @@ Item {
     property var topRight: []
     property var bottomLeft: []
     property bool showToolbar: false
-    property string emptyCanvasKeyBindInfo: xi18nc("@info:whatsthis", "<shortcut>Click</shortcut> to add points, <shortcut>Right click</shortcut> to close shape.")
-    property string defaultKeyBindInfo: xi18nc("@info:whatsthis", "<shortcut>Double click</shortcut> on center to resize, <shortcut>Double click</shortcut> on line segment to add new point, <shortcut>Double click</shortcut> point to delete it, <shortcut>Double click</shortcut> background to create new keyframe, <shortcut>Hover right</shortcut> for toolbar");
-    property string resizeKeyBindInfo: xi18nc("@info:whatsthis", "<shortcut>Shift drag handle</shortcut> for center-based resize")
+    property string emptyCanvasKeyBindInfo: KI18n.xi18nc("@info:whatsthis", "<shortcut>Click</shortcut> to add points, <shortcut>Right click</shortcut> to close shape.")
+    property string defaultKeyBindInfo: KI18n.xi18nc("@info:whatsthis", "<shortcut>Double click</shortcut> on center to resize, <shortcut>Double click</shortcut> on line segment to add new point, <shortcut>Double click</shortcut> point to delete it, <shortcut>Double click</shortcut> background to create new keyframe, <shortcut>Hover right</shortcut> for toolbar");
+    property string resizeKeyBindInfo: KI18n.xi18nc("@info:whatsthis", "<shortcut>Shift drag handle</shortcut> for center-based resize")
     onCenterPointsTypesChanged: checkDefined()
     signal effectPolygonChanged(var points, var centers)
     focus: true
@@ -84,23 +75,7 @@ Item {
         }
     }
     Component.onCompleted: {
-        // adjust monitor image size if audio thumb is displayed
-        controller.rulerHeight = root.zoomOffset
-    }
-
-    function updateClickCapture() {
-        if (root.isDefined) {
-            root.captureRightClick = false
-        } else {
-            root.captureRightClick = true
-        }
-    }
-
-    onDurationChanged: {
-        clipMonitorRuler.updateRuler()
-    }
-    onWidthChanged: {
-        clipMonitorRuler.updateRuler()
+        controller.rulerHeight = 0
     }
 
     onIsKeyframeChanged: {
@@ -117,22 +92,16 @@ Item {
 
     onIsDefinedChanged: {
         controller.setWidgetKeyBinding(root.isDefined ? defaultKeyBindInfo : emptyCanvasKeyBindInfo);
-        root.captureRightClick = !root.isDefined
     }
 
     onAutoKeyframeChanged: {
         canvas.requestPaint()
     }
 
-    FontMetrics {
-        id: fontMetrics
-        font.family: "Arial"
-    }
-
     function closeShape() {
         // close shape, define control points
-        var p0; var p1; var p2
-        for (var i = 0; i < root.centerPoints.length; i++) {
+        let p0; var p1; var p2
+        for (let i = 0; i < root.centerPoints.length; i++) {
             p1 = root.centerPoints[i]
             if (i == 0) {
                 p0 = root.centerPoints[root.centerPoints.length - 1]
@@ -144,8 +113,8 @@ Item {
             } else {
                 p2 = root.centerPoints[i + 1]
             }
-            var ctrl1 = Qt.point((p0.x - p1.x) / 5, (p0.y - p1.y) / 5);
-            var ctrl2 = Qt.point((p2.x - p1.x) / 5, (p2.y - p1.y) / 5);
+            const ctrl1 = Qt.point((p0.x - p1.x) / 5, (p0.y - p1.y) / 5);
+            const ctrl2 = Qt.point((p2.x - p1.x) / 5, (p2.y - p1.y) / 5);
             root.centerPointsTypes.push(Qt.point(p1.x + ctrl1.x, p1.y + ctrl1.y))
             root.centerPointsTypes.push(Qt.point(p1.x + ctrl2.x, p1.y + ctrl2.y))
         }
@@ -180,12 +149,12 @@ Item {
 
     Item {
         id: monitorOverlay
-        height: root.height - controller.rulerHeight
+        height: root.height - root.controller.rulerHeight
         width: root.width
 
     Canvas {
       id: canvas
-      property double handleSize: root.baseUnit * 0.5
+      property double handleSize: K.UiUtils.baseSizeMedium * 0.5
       property double darOffset : 0
       property color fillColor: Qt.rgba(1, 1, 1, 0.5)
       anchors.fill: parent
@@ -195,7 +164,8 @@ Item {
 
       onPaint:
       {
-        var ctx = getContext('2d')
+        let ctx = getContext('2d')
+        const alphaColor = Qt.hsla(activePalette.highlight.hslHue, activePalette.highlight.hslSaturation, activePalette.highlight.hslLightness, 0.5)
         //if (context) {
             ctx.clearRect(0,0, width, height);
             ctx.beginPath()
@@ -206,17 +176,17 @@ Item {
                 // no points defined yet
                 return
             }
-            var p1 = convertPoint(root.centerPoints[0])
-            var startP = p1;
+            let p1 = convertPoint(root.centerPoints[0])
+            const startP = p1;
             ctx.moveTo(p1.x, p1.y)
-            if (!isDefined) {
+            if (!root.isDefined) {
                 // We are still building the shape, only draw points connected with lines
                 if (root.requestedKeyFrame == 0) {
                     ctx.fillStyle = activePalette.highlight
                 }
                 ctx.fillRect(p1.x - handleSize, p1.y - handleSize, 2 * handleSize, 2 * handleSize);
                 ctx.fillStyle = canvas.fillColor
-                for (var i = 1; i < root.centerPoints.length; i++) {
+                for (let i = 1; i < root.centerPoints.length; i++) {
                     p1 = convertPoint(root.centerPoints[i])
                     ctx.lineTo(p1.x, p1.y);
                     if (i == root.requestedKeyFrame) {
@@ -229,40 +199,39 @@ Item {
                     ctx.strokeRect(p1.x - handleSize, p1.y - handleSize, 2 * handleSize, 2 * handleSize);
                 }
             } else {
-                var c1; var c2
-                var alphaColor = Qt.hsla(activePalette.highlight.hslHue, activePalette.highlight.hslSaturation, activePalette.highlight.hslLightness, 0.5)
-                if (controller.cursorOutsideEffect) {
+                let c1; let c2
+                if (root.controller.cursorOutsideEffect) {
                     ctx.setLineDash([4]);
                 } else {
                     ctx.setLineDash([]);
                 }
-                for (i = 0; i < root.centerPoints.length; i++) {
+                for (let i = 0; i < root.centerPoints.length; i++) {
                     p1 = convertPoint(root.centerPoints[i])
                     // Control points
-                    var subkf = false
+                    let subkf = false
                     if (i == 0) {
                         c1 = convertPoint(root.centerPointsTypes[root.centerPointsTypes.length - 1])
                         if (root.requestedSubKeyFrame == root.centerPointsTypes.length - 1) {
                             subkf = true
                         }
-                        topRight.x = p1.x
-                        topRight.y = p1.y
-                        bottomLeft.x = p1.x
-                        bottomLeft.y = p1.y
+                        root.topRight.x = p1.x
+                        root.topRight.y = p1.y
+                        root.bottomLeft.x = p1.x
+                        root.bottomLeft.y = p1.y
                     } else {
                         c1 = convertPoint(root.centerPointsTypes[2*i - 1])
                         if (root.requestedSubKeyFrame == 2*i - 1) {
                             subkf = true
                         }
                         // Find bounding box
-                        topRight.x = Math.max(p1.x, topRight.x)
-                        topRight.y = Math.min(p1.y, topRight.y)
-                        bottomLeft.x = Math.min(p1.x, bottomLeft.x)
-                        bottomLeft.y = Math.max(p1.y, bottomLeft.y)
+                        root.topRight.x = Math.max(p1.x, root.topRight.x)
+                        root.topRight.y = Math.min(p1.y, root.topRight.y)
+                        root.bottomLeft.x = Math.min(p1.x, root.bottomLeft.x)
+                        root.bottomLeft.y = Math.max(p1.y, root.bottomLeft.y)
                     }
                     c2 = convertPoint(root.centerPointsTypes[2*i])
                     ctx.bezierCurveTo(c1.x, c1.y, c2.x, c2.y, p1.x, p1.y);
-                    if ((controller.isKeyframe || root.autoKeyframe) && !root.displayResize && !controller.cursorOutsideEffect) {
+                    if ((root.controller.isKeyframe || root.autoKeyframe) && !root.displayResize && !root.controller.cursorOutsideEffect) {
                         // Draw control points and segments
                         if (subkf) {
                             ctx.fillStyle = activePalette.highlight
@@ -300,12 +269,12 @@ Item {
                     ctx.bezierCurveTo(c1.x, c1.y, c2.x, c2.y, startP.x, startP.y);
                 }
                 // Calculate and draw center
-                centerCross.x = bottomLeft.x + (topRight.x - bottomLeft.x)/2
-                centerCross.y = topRight.y + (bottomLeft.y - topRight.y)/2
-                ctx.moveTo(centerCross.x - root.baseUnit/2, centerCross.y - root.baseUnit/2)
-                ctx.lineTo(centerCross.x + root.baseUnit/2, centerCross.y + root.baseUnit/2)
-                ctx.moveTo(centerCross.x + root.baseUnit/2, centerCross.y - root.baseUnit/2)
-                ctx.lineTo(centerCross.x - root.baseUnit/2, centerCross.y + root.baseUnit/2)
+                root.centerCross.x = root.bottomLeft.x + (root.topRight.x - root.bottomLeft.x)/2
+                root.centerCross.y = root.topRight.y + (root.bottomLeft.y - root.topRight.y)/2
+                ctx.moveTo(root.centerCross.x - K.UiUtils.baseSizeMedium/2, root.centerCross.y - K.UiUtils.baseSizeMedium/2)
+                ctx.lineTo(root.centerCross.x + K.UiUtils.baseSizeMedium/2, root.centerCross.y + K.UiUtils.baseSizeMedium/2)
+                ctx.moveTo(root.centerCross.x + K.UiUtils.baseSizeMedium/2, root.centerCross.y - K.UiUtils.baseSizeMedium/2)
+                ctx.lineTo(root.centerCross.x - K.UiUtils.baseSizeMedium/2, root.centerCross.y + K.UiUtils.baseSizeMedium/2)
             }
             ctx.stroke()
             if (root.addedPointIndex > -1 && !root.displayResize) {
@@ -314,15 +283,15 @@ Item {
                 ctx.fillStyle = activePalette.highlight
                 ctx.strokeStyle = activePalette.highlight
                 ctx.lineWidth = 1
-                ctx.roundedRect(addPointPossible.x - handleSize, addPointPossible.y - handleSize, 2 * handleSize, 2 * handleSize, handleSize, handleSize);
+                ctx.roundedRect(root.addPointPossible.x - canvas.handleSize, root.addPointPossible.y - canvas.handleSize, 2 * canvas.handleSize, 2 * canvas.handleSize, canvas.handleSize, canvas.handleSize);
                 if (root.addedPointIndex === 0) {
-                    p1 = convertPoint(root.centerPoints[root.centerPoints.length - 1])
+                    p1 = canvas.convertPoint(root.centerPoints[root.centerPoints.length - 1])
                 } else {
-                    p1 = convertPoint(root.centerPoints[root.addedPointIndex - 1])
+                    p1 = canvas.convertPoint(root.centerPoints[root.addedPointIndex - 1])
                 }
                 // Segment where the point would be added
                 ctx.moveTo(p1.x, p1.y)
-                var p2 = convertPoint(root.centerPoints[root.addedPointIndex])
+                const p2 = convertPoint(root.centerPoints[root.addedPointIndex])
                 ctx.lineTo(p2.x, p2.y)
                 ctx.stroke()
             }
@@ -332,62 +301,62 @@ Item {
                 ctx.fillStyle = alphaColor
                 ctx.strokeStyle = activePalette.highlight
                 ctx.lineWidth = 1
-                ctx.rect(bottomLeft.x, topRight.y, topRight.x - bottomLeft.x, bottomLeft.y - topRight.y)
+                ctx.rect(root.bottomLeft.x, root.topRight.y, root.topRight.x - root.bottomLeft.x, root.bottomLeft.y - root.topRight.y)
                 if (root.resizeContainsMouse == 4) {
                     ctx.fillStyle = activePalette.highlight
-                    ctx.fillRect(bottomLeft.x - handleSize, bottomLeft.y - handleSize, 2 * handleSize, 2 * handleSize);
+                    ctx.fillRect(root.bottomLeft.x - canvas.handleSize, root.bottomLeft.y - canvas.handleSize, 2 * canvas.handleSize, 2 * canvas.handleSize);
                     ctx.fillStyle = alphaColor
                 } else {
-                    ctx.fillRect(bottomLeft.x - handleSize, bottomLeft.y - handleSize, 2 * handleSize, 2 * handleSize);
+                    ctx.fillRect(root.bottomLeft.x - canvas.handleSize, root.bottomLeft.y - canvas.handleSize, 2 * canvas.handleSize, 2 * canvas.handleSize);
                 }
                 if (root.resizeContainsMouse == 3) {
                     ctx.fillStyle = activePalette.highlight
-                    ctx.fillRect(topRight.x - handleSize, bottomLeft.y - handleSize, 2 * handleSize, 2 * handleSize);
+                    ctx.fillRect(root.topRight.x - canvas.handleSize, root.bottomLeft.y - canvas.handleSize, 2 * canvas.handleSize, 2 * canvas.handleSize);
                     ctx.fillStyle = alphaColor
                 } else {
-                    ctx.fillRect(topRight.x - handleSize, bottomLeft.y - handleSize, 2 * handleSize, 2 * handleSize);
+                    ctx.fillRect(root.topRight.x - canvas.handleSize, root.bottomLeft.y - canvas.handleSize, 2 * canvas.handleSize, 2 * canvas.handleSize);
                 }
                 if (root.resizeContainsMouse == 2) {
                     ctx.fillStyle = activePalette.highlight
-                    ctx.fillRect(topRight.x - handleSize, topRight.y - handleSize, 2 * handleSize, 2 * handleSize);
+                    ctx.fillRect(root.topRight.x - canvas.handleSize, root.topRight.y - canvas.handleSize, 2 * canvas.handleSize, 2 * canvas.handleSize);
                     ctx.fillStyle = alphaColor
                 } else {
-                    ctx.fillRect(topRight.x - handleSize, topRight.y - handleSize, 2 * handleSize, 2 * handleSize);
+                    ctx.fillRect(root.topRight.x - canvas.handleSize, root.topRight.y - canvas.handleSize, 2 * canvas.handleSize, 2 * canvas.handleSize);
                 }
                 if (root.resizeContainsMouse == 1) {
                     ctx.fillStyle = activePalette.highlight
-                    ctx.fillRect(bottomLeft.x - handleSize, topRight.y - handleSize, 2 * handleSize, 2 * handleSize);
+                    ctx.fillRect(root.bottomLeft.x - canvas.handleSize, root.topRight.y - canvas.handleSize, 2 * canvas.handleSize, 2 * canvas.handleSize);
                     ctx.fillStyle = alphaColor
                 } else {
-                    ctx.fillRect(bottomLeft.x - handleSize, topRight.y - handleSize, 2 * handleSize, 2 * handleSize);
+                    ctx.fillRect(root.bottomLeft.x - canvas.handleSize, root.topRight.y - canvas.handleSize, 2 * canvas.handleSize, 2 * canvas.handleSize);
                 }
                 if (root.resizeContainsMouse == 5) {
                     ctx.fillStyle = activePalette.highlight
-                    ctx.fillRect(bottomLeft.x + (topRight.x - bottomLeft.x) / 2 - handleSize, topRight.y - handleSize, 2 * handleSize, 2 * handleSize);
+                    ctx.fillRect(root.bottomLeft.x + (root.topRight.x - root.bottomLeft.x) / 2 - handleSize, root.topRight.y - canvas.handleSize, 2 * canvas.handleSize, 2 * canvas.handleSize);
                     ctx.fillStyle = alphaColor
                 } else {
-                    ctx.fillRect(bottomLeft.x + (topRight.x - bottomLeft.x) / 2 - handleSize, topRight.y - handleSize, 2 * handleSize, 2 * handleSize);
+                    ctx.fillRect(root.bottomLeft.x + (root.topRight.x - root.bottomLeft.x) / 2 - handleSize, root.topRight.y - canvas.handleSize, 2 * canvas.handleSize, 2 * canvas.handleSize);
                 }
                 if (root.resizeContainsMouse == 7) {
                     ctx.fillStyle = activePalette.highlight
-                    ctx.fillRect(bottomLeft.x + (topRight.x - bottomLeft.x) / 2 - handleSize, bottomLeft.y - handleSize, 2 * handleSize, 2 * handleSize);
+                    ctx.fillRect(root.bottomLeft.x + (root.topRight.x - root.bottomLeft.x) / 2 - canvas.handleSize, root.bottomLeft.y - canvas.handleSize, 2 * canvas.handleSize, 2 * canvas.handleSize);
                     ctx.fillStyle = alphaColor
                 } else {
-                    ctx.fillRect(bottomLeft.x + (topRight.x - bottomLeft.x) / 2 - handleSize, bottomLeft.y - handleSize, 2 * handleSize, 2 * handleSize);
+                    ctx.fillRect(root.bottomLeft.x + (root.topRight.x - root.bottomLeft.x) / 2 - canvas.handleSize, root.bottomLeft.y - canvas.handleSize, 2 * canvas.handleSize, 2 * canvas.handleSize);
                 }
                 if (root.resizeContainsMouse == 6) {
                     ctx.fillStyle = activePalette.highlight
-                    ctx.fillRect(topRight.x - handleSize, topRight.y + (bottomLeft.y - topRight.y) / 2 - handleSize, 2 * handleSize, 2 * handleSize);
+                    ctx.fillRect(root.topRight.x - canvas.handleSize, root.topRight.y + (root.bottomLeft.y - root.topRight.y) / 2 - canvas.handleSize, 2 * canvas.handleSize, 2 * canvas.handleSize);
                     ctx.fillStyle = alphaColor
                 } else {
-                    ctx.fillRect(topRight.x - handleSize, topRight.y + (bottomLeft.y - topRight.y) / 2 - handleSize, 2 * handleSize, 2 * handleSize);
+                    ctx.fillRect(root.topRight.x - canvas.handleSize, root.topRight.y + (root.bottomLeft.y - root.topRight.y) / 2 - canvas.handleSize, 2 * canvas.handleSize, 2 * canvas.handleSize);
                 }
                 if (root.resizeContainsMouse == 8) {
                     ctx.fillStyle = activePalette.highlight
-                    ctx.fillRect(bottomLeft.x - handleSize, topRight.y + (bottomLeft.y - topRight.y) / 2 - handleSize, 2 * handleSize, 2 * handleSize);
+                    ctx.fillRect(root.bottomLeft.x - canvas.handleSize, root.topRight.y + (root.bottomLeft.y - root.topRight.y) / 2 - canvas.handleSize, 2 * canvas.handleSize, 2 * canvas.handleSize);
                     ctx.fillStyle = alphaColor
                 } else {
-                    ctx.fillRect(bottomLeft.x - handleSize, topRight.y + (bottomLeft.y - topRight.y) / 2 - handleSize, 2 * handleSize, 2 * handleSize);
+                    ctx.fillRect(root.bottomLeft.x - canvas.handleSize, root.topRight.y + (root.bottomLeft.y - root.topRight.y) / 2 - canvas.handleSize, 2 * canvas.handleSize, 2 * canvas.handleSize);
                 }
                 ctx.stroke()
             }
@@ -395,8 +364,8 @@ Item {
 
     function convertPoint(p)
     {
-        var x = frame.x + p.x * root.scalex
-        var y = frame.y + p.y * root.scaley
+        const x = frame.x + p.x * root.scalex
+        const y = frame.y + p.y * root.scaley
         return Qt.point(x,y);
     }
   }
@@ -414,13 +383,14 @@ Item {
         K.MonitorOverlay {
             anchors.fill: frame
             color: K.KdenliveSettings.overlayColor
-            overlayType: root.overlayType
+            overlayType: root.controller.overlayType
         }
         K.MonitorSafeZone {
             id: safeZone
             anchors.fill: frame
             color: K.KdenliveSettings.safeColor
-            showSafeZone: controller.showSafezone
+            showSafeZone: root.controller.showSafezone
+            profile: root.controller.profile
         }
     }
 
@@ -432,8 +402,8 @@ Item {
         opacity: 0.8
         Text {
             id: label
-            text: i18n("Click to add points,\nright click or press enter to close shape.")
-            font: fixedFont
+            text: KI18n.i18n("Click to add points,\nright click or press enter to close shape.")
+            font: K.UiUtils.fixedFont
             verticalAlignment: Text.AlignVCenter
             horizontalAlignment: Text.AlignHCenter
             anchors {
@@ -455,14 +425,14 @@ Item {
         property double lastMouseY
         property int lastMousePos
         hoverEnabled: true
-        cursorShape: (!root.isDefined || pointContainsMouse || centerContainsMouse || addedPointIndex >= 0 || resizeContainsMouse > 0 ) ? Qt.PointingHandCursor : Qt.ArrowCursor
+        cursorShape: (!root.isDefined || pointContainsMouse || centerContainsMouse || root.addedPointIndex >= 0 || root.resizeContainsMouse > 0 ) ? Qt.PointingHandCursor : Qt.ArrowCursor
         onEntered: {
             if(!root.isDefined) {
-                controller.setWidgetKeyBinding(emptyCanvasKeyBindInfo);
+                root.controller.setWidgetKeyBinding(root.emptyCanvasKeyBindInfo);
             } else if(root.displayResize){
-                controller.setWidgetKeyBinding(resizeKeyBindInfo);
+                root.controller.setWidgetKeyBinding(root.resizeKeyBindInfo);
             } else {
-                controller.setWidgetKeyBinding(defaultKeyBindInfo);
+                root.controller.setWidgetKeyBinding(root.defaultKeyBindInfo);
             }
         }
         onPressed: mouse=> {
@@ -470,15 +440,15 @@ Item {
             lastMouseY = mouse.y
         }
         onExited: {
-            controller.setWidgetKeyBinding()
+            root.controller.setWidgetKeyBinding()
         }
         onWheel: wheel => {
-            controller.seek(wheel.angleDelta.x + wheel.angleDelta.y, wheel.modifiers)
+            root.controller.seek(wheel.angleDelta.x + wheel.angleDelta.y, wheel.modifiers)
         }
         onDoubleClicked: {
             if (root.isDefined) {
-                if (controller.isKeyframe == false && K.KdenliveSettings.autoKeyframe) {
-                    controller.addRemoveKeyframe();
+                if (root.controller.isKeyframe == false && K.KdenliveSettings.autoKeyframe) {
+                    root.controller.addRemoveKeyframe();
                 }
                 if (root.displayResize) {
                     // Disable resize mode
@@ -503,17 +473,17 @@ Item {
                     return
                 }
                 // Add new keyframe
-                if (addPointPossible.x > 0 && root.addedPointIndex >= 0) {
-                    var p0; var p1; var p2;
-                    var newPoint = Qt.point((addPointPossible.x - frame.x) / root.scalex, (addPointPossible.y - frame.y) / root.scaley);
+                if (root.addPointPossible.x > 0 && root.addedPointIndex >= 0) {
+                    let p0; let p1; let p2;
+                    const newPoint = Qt.point((root.addPointPossible.x - frame.x) / root.scalex, (root.addPointPossible.y - frame.y) / root.scaley);
                     p1 = root.centerPoints[root.addedPointIndex]
                     if (root.addedPointIndex == 0) {
                         p0 = root.centerPoints[root.centerPoints.length - 1]
                     } else {
                         p0 = root.centerPoints[root.addedPointIndex - 1]
                     }
-                    var ctrl1 = Qt.point((p0.x - newPoint.x) / 5, (p0.y - newPoint.y) / 5);
-                    var ctrl2 = Qt.point((p1.x - newPoint.x) / 5, (p1.y - newPoint.y) / 5);
+                    const ctrl1 = Qt.point((p0.x - newPoint.x) / 5, (p0.y - newPoint.y) / 5);
+                    const ctrl2 = Qt.point((p1.x - newPoint.x) / 5, (p1.y - newPoint.y) / 5);
                     if (root.addedPointIndex == 0) {
                         root.centerPoints.push(newPoint)
                         root.centerPointsTypes.push(Qt.point(newPoint.x + ctrl1.x, newPoint.y + ctrl1.y))
@@ -531,10 +501,10 @@ Item {
 
         onClicked: mouse => {
             if (!root.isDefined) {
-                if (mouse.button == Qt.RightButton && root.centerPoints.length > 2) {
+                if (mouse.button === Qt.RightButton && root.centerPoints.length > 2) {
                     root.closeShape()
                 } else if (root.requestedKeyFrame < 0) {
-                    var newPoint = Qt.point((mouseX - frame.x) / root.scalex, (mouseY - frame.y) / root.scaley);
+                    const newPoint = Qt.point((mouseX - frame.x) / root.scalex, (mouseY - frame.y) / root.scaley);
                     root.centerPoints.push(newPoint)
                     canvas.requestPaint()
                 }
@@ -545,48 +515,48 @@ Item {
             if (pressed) {
                 if (root.resizeContainsMouse > 0) {
                     // resizing shape
-                    var movingCorner = []
-                    var referenceCorner = []
+                    let movingCorner = []
+                    let referenceCorner = []
                     if (root.resizeContainsMouse == 1) {
                         // Top left resize
-                        movingCorner = Qt.point(bottomLeft.x, topRight.y)
-                        referenceCorner = Qt.point(topRight.x, bottomLeft.y)
+                        movingCorner = Qt.point(root.bottomLeft.x, root.topRight.y)
+                        referenceCorner = Qt.point(root.topRight.x, root.bottomLeft.y)
                     } else if (root.resizeContainsMouse == 2) {
                         // Top right resize
-                        movingCorner = Qt.point(topRight.x, topRight.y)
-                        referenceCorner = Qt.point(bottomLeft.x, bottomLeft.y)
+                        movingCorner = Qt.point(root.topRight.x, root.topRight.y)
+                        referenceCorner = Qt.point(root.bottomLeft.x, root.bottomLeft.y)
                     } else if (root.resizeContainsMouse == 3) {
                         // Bottom right resize
-                        movingCorner = Qt.point(topRight.x, bottomLeft.y)
-                        referenceCorner = Qt.point(bottomLeft.x, topRight.y)
+                        movingCorner = Qt.point(root.topRight.x, root.bottomLeft.y)
+                        referenceCorner = Qt.point(root.bottomLeft.x, root.topRight.y)
                     } else if (root.resizeContainsMouse == 4) {
                         // Bottom left resize
-                        movingCorner = Qt.point(bottomLeft.x, bottomLeft.y)
-                        referenceCorner = Qt.point(topRight.x, topRight.y)
+                        movingCorner = Qt.point(root.bottomLeft.x, root.bottomLeft.y)
+                        referenceCorner = Qt.point(root.topRight.x, root.topRight.y)
                     } else if (root.resizeContainsMouse == 5) {
                         // top resize
-                        movingCorner = Qt.point(bottomLeft.x + (topRight.x - bottomLeft.x) / 2, topRight.y)
-                        referenceCorner = Qt.point(bottomLeft.x + (topRight.x - bottomLeft.x) / 2, bottomLeft.y)
+                        movingCorner = Qt.point(root.bottomLeft.x + (root.topRight.x - root.bottomLeft.x) / 2, root.topRight.y)
+                        referenceCorner = Qt.point(root.bottomLeft.x + (root.topRight.x - root.bottomLeft.x) / 2, root.bottomLeft.y)
                     } else if (root.resizeContainsMouse == 7) {
                         // bottom resize
-                        movingCorner = Qt.point(bottomLeft.x + (topRight.x - bottomLeft.x) / 2, bottomLeft.y)
-                        referenceCorner = Qt.point(bottomLeft.x + (topRight.x - bottomLeft.x) / 2, topRight.y)
+                        movingCorner = Qt.point(root.bottomLeft.x + (root.topRight.x - root.bottomLeft.x) / 2, root.bottomLeft.y)
+                        referenceCorner = Qt.point(root.bottomLeft.x + (root.topRight.x - root.bottomLeft.x) / 2, root.topRight.y)
                     } else if (root.resizeContainsMouse == 6) {
                         // right resize
-                        movingCorner = Qt.point(topRight.x, topRight.y + (bottomLeft.y - topRight.y) / 2)
-                        referenceCorner = Qt.point(bottomLeft.x, topRight.y + (bottomLeft.y - topRight.y) / 2)
+                        movingCorner = Qt.point(root.topRight.x, root.topRight.y + (root.bottomLeft.y - root.topRight.y) / 2)
+                        referenceCorner = Qt.point(root.bottomLeft.x, root.topRight.y + (root.bottomLeft.y - root.topRight.y) / 2)
                     } else if (root.resizeContainsMouse == 8) {
                         // left resize
-                        movingCorner = Qt.point(bottomLeft.x, topRight.y + (bottomLeft.y - topRight.y) / 2)
-                        referenceCorner = Qt.point(topRight.x, topRight.y + (bottomLeft.y - topRight.y) / 2)
+                        movingCorner = Qt.point(root.bottomLeft.x, root.topRight.y + (root.bottomLeft.y - root.topRight.y) / 2)
+                        referenceCorner = Qt.point(root.topRight.x, root.topRight.y + (root.bottomLeft.y - root.topRight.y) / 2)
                     }
                     if(mouse.modifiers && mouse.modifiers === Qt.ShiftModifier) {
-                        referenceCorner = Qt.point(centerCross.x, centerCross.y)
+                        referenceCorner = Qt.point(root.centerCross.x, root.centerCross.y)
                     }
-                    var originalDist = Math.sqrt( Math.pow(movingCorner.x - referenceCorner.x, 2) + Math.pow(movingCorner.y - referenceCorner.y, 2) );
-                    var mouseDist = Math.sqrt( Math.pow(mouseX - referenceCorner.x, 2) + Math.pow(mouseY - referenceCorner.y, 2) );
-                    var factor = Math.max(0.1, mouseDist / originalDist)
-                    for (var j = 0; j < root.centerPoints.length; j++) {
+                    const originalDist = Math.sqrt( Math.pow(movingCorner.x - referenceCorner.x, 2) + Math.pow(movingCorner.y - referenceCorner.y, 2) );
+                    const mouseDist = Math.sqrt( Math.pow(mouseX - referenceCorner.x, 2) + Math.pow(mouseY - referenceCorner.y, 2) );
+                    const factor = Math.max(0.1, mouseDist / originalDist)
+                    for (let j = 0; j < root.centerPoints.length; j++) {
                         if (root.resizeContainsMouse != 5 && root.resizeContainsMouse!= 7) {
                             root.centerPoints[j].x = (referenceCorner.x - frame.x + (root.centerPoints[j].x * root.scalex - (referenceCorner.x - frame.x)) * factor) / root.scalex
                             root.centerPointsTypes[j * 2].x = (referenceCorner.x - frame.x + (root.centerPointsTypes[j * 2].x * root.scalex - (referenceCorner.x - frame.x)) * factor) / root.scalex
@@ -604,16 +574,16 @@ Item {
                 }
                 if (centerContainsMouse) {
                     // moving shape
-                    if (controller.position == lastMousePos && K.KdenliveSettings.autoKeyframe && controller.speed > 0) {
+                    if (root.controller.position == lastMousePos && K.KdenliveSettings.autoKeyframe && root.controller.speed > 0) {
                         // Don't try to update existing keyframe when playing
                         return
                     }
-                    var xDiff = (mouse.x - lastMouseX) / root.scalex
-                    var yDiff = (mouse.y - lastMouseY) / root.scaley
+                    const xDiff = (mouse.x - lastMouseX) / root.scalex
+                    const yDiff = (mouse.y - lastMouseY) / root.scaley
                     lastMouseX = mouse.x
                     lastMouseY = mouse.y
-                    lastMousePos = controller.position
-                    for (j = 0; j < root.centerPoints.length; j++) {
+                    lastMousePos = root.controller.position
+                    for (let j = 0; j < root.centerPoints.length; j++) {
                         root.centerPoints[j].x += xDiff
                         root.centerPoints[j].y += yDiff
                         root.centerPointsTypes[j * 2].x += xDiff
@@ -626,8 +596,8 @@ Item {
                     return
                 }
                 if (root.requestedKeyFrame >= 0) {
-                    var xDiff = (mouseX - frame.x) / root.scalex - root.centerPoints[root.requestedKeyFrame].x
-                    var yDiff = (mouseY - frame.y) / root.scaley - root.centerPoints[root.requestedKeyFrame].y
+                    const xDiff = (mouseX - frame.x) / root.scalex - root.centerPoints[root.requestedKeyFrame].x
+                    const yDiff = (mouseY - frame.y) / root.scaley - root.centerPoints[root.requestedKeyFrame].y
                     root.centerPoints[root.requestedKeyFrame].x += xDiff
                     root.centerPoints[root.requestedKeyFrame].y += yDiff
                     if (root.centerPointsTypes.length > root.requestedKeyFrame * 2 + 1) {
@@ -646,41 +616,41 @@ Item {
                     canvas.requestPaint()
                     root.effectPolygonChanged(root.centerPoints, root.centerPointsTypes)
                 }
-            } else if ((controller.isKeyframe || K.KdenliveSettings.autoKeyframe) && root.centerPoints.length > 0) {
+            } else if ((root.controller.isKeyframe || K.KdenliveSettings.autoKeyframe) && root.centerPoints.length > 0) {
               // Check if we are over a keyframe
               if (!root.displayResize) {
-                  addPointPossible = Qt.point(0, 0)
-                  for(var i = 0; i < root.centerPoints.length; i++)
+                  root.addPointPossible = Qt.point(0, 0)
+                  for(let i = 0; i < root.centerPoints.length; i++)
                   {
-                      var p1 = canvas.convertPoint(root.centerPoints[i])
+                      const p1 = canvas.convertPoint(root.centerPoints[i])
                       if (Math.abs(p1.x - mouseX) <= canvas.handleSize && Math.abs(p1.y - mouseY) <= canvas.handleSize) {
                           if (i == root.requestedKeyFrame) {
                               centerContainsMouse = false
                               pointContainsMouse = true;
-                              addedPointIndex = -1
+                              root.addedPointIndex = -1
                               return;
                           }
                           root.requestedKeyFrame = i
                           centerContainsMouse = false
                           pointContainsMouse = true;
-                          addedPointIndex = -1
+                          root.addedPointIndex = -1
                           canvas.requestPaint()
                           return;
                       }
                   }
                   // Check if we are on a control point
-                  for(var i = 0; i < root.centerPointsTypes.length; i++)
+                  for(let i = 0; i < root.centerPointsTypes.length; i++)
                   {
-                      var p1 = canvas.convertPoint(root.centerPointsTypes[i])
+                      const p1 = canvas.convertPoint(root.centerPointsTypes[i])
                       if (Math.abs(p1.x - mouseX) <= canvas.handleSize/2 && Math.abs(p1.y - mouseY) <= canvas.handleSize/2) {
                           if (i == root.requestedSubKeyFrame) {
                               centerContainsMouse = false
                               pointContainsMouse = true;
-                              addedPointIndex = -1
+                              root.addedPointIndex = -1
                               return;
                           }
                           root.requestedSubKeyFrame = i
-                          addedPointIndex = -1
+                          root.addedPointIndex = -1
                           centerContainsMouse = false
                           pointContainsMouse = true;
                           canvas.requestPaint()
@@ -690,9 +660,9 @@ Item {
 
                   // Check if we are on a line segment
                   if (root.isDefined) {
-                      var p0; var p1; var p2; var dab; var dap; var dbp;
-                      var newPoint = Qt.point((mouseX - frame.x) / root.scalex, (mouseY - frame.y) / root.scaley);
-                      for (var i = 0; i < root.centerPoints.length; i++) {
+                      let p0; let p1; let p2; let dab; let dap; let dbp;
+                      const newPoint = Qt.point((mouseX - frame.x) / root.scalex, (mouseY - frame.y) / root.scaley);
+                      for (let i = 0; i < root.centerPoints.length; i++) {
                           p1 = root.centerPoints[i]
                           if (i == 0) {
                               p0 = root.centerPoints[root.centerPoints.length - 1]
@@ -703,8 +673,8 @@ Item {
                           dap = Math.sqrt(Math.pow(newPoint.x - p0.x, 2) + Math.pow(newPoint.y - p0.y, 2))
                           dbp = Math.sqrt(Math.pow(p1.x - newPoint.x, 2) + Math.pow(p1.y - newPoint.y, 2))
                           if (Math.abs(dab - dap - dbp) * root.scalex < 4 && dap > dab / 4 && dbp > dab / 4) {
-                              addPointPossible = Qt.point(mouseX, mouseY)
-                              addedPointIndex = i
+                              root.addPointPossible = Qt.point(mouseX, mouseY)
+                              root.addedPointIndex = i
                               root.requestedKeyFrame = -1
                               root.requestedSubKeyFrame = -1
                               centerContainsMouse = false
@@ -714,49 +684,49 @@ Item {
                           }
                       }
                   }
-                  addedPointIndex = -1
+                  root.addedPointIndex = -1
               }
               // Check if we are on center point
-              if (Math.abs(centerCross.x - mouseX) <= canvas.handleSize && Math.abs(centerCross.y - mouseY) <= canvas.handleSize) {
+              if (Math.abs(root.centerCross.x - mouseX) <= canvas.handleSize && Math.abs(root.centerCross.y - mouseY) <= canvas.handleSize) {
                     centerContainsMouse = true;
                     pointContainsMouse = false;
                     canvas.requestPaint()
                     return;
               }
               if (root.displayResize) {
-                  var currentResize = root.resizeContainsMouse
+                  const currentResize = root.resizeContainsMouse
                   root.resizeContainsMouse = 0
                   // Check if we are on a resize handle
-                  if (Math.abs(bottomLeft.x - mouseX) <= canvas.handleSize) {
+                  if (Math.abs(root.bottomLeft.x - mouseX) <= canvas.handleSize) {
                       // close to left side
-                      if (Math.abs(bottomLeft.y - mouseY) <= canvas.handleSize) {
+                      if (Math.abs(root.bottomLeft.y - mouseY) <= canvas.handleSize) {
                           // on the bottom left handle
                           root.resizeContainsMouse = 4
-                      } else if (Math.abs(topRight.y - mouseY) <= canvas.handleSize) {
+                      } else if (Math.abs(root.topRight.y - mouseY) <= canvas.handleSize) {
                           // on the top left handle
                           root.resizeContainsMouse = 1
-                      } else if (Math.abs(topRight.y + (bottomLeft.y - topRight.y) / 2 - mouseY) <= canvas.handleSize) {
+                      } else if (Math.abs(root.topRight.y + (root.bottomLeft.y - root.topRight.y) / 2 - mouseY) <= canvas.handleSize) {
                           // Middle left handle
                           root.resizeContainsMouse = 8
                       }
-                  } else if (Math.abs(topRight.x - mouseX) <= canvas.handleSize) {
+                  } else if (Math.abs(root.topRight.x - mouseX) <= canvas.handleSize) {
                       // close to right side
-                      if (Math.abs(bottomLeft.y - mouseY) <= canvas.handleSize) {
+                      if (Math.abs(root.bottomLeft.y - mouseY) <= canvas.handleSize) {
                           // on the bottom right handle
                           root.resizeContainsMouse = 3
-                      } else if (Math.abs(topRight.y - mouseY) <= canvas.handleSize) {
+                      } else if (Math.abs(root.topRight.y - mouseY) <= canvas.handleSize) {
                           // on the top right handle
                           root.resizeContainsMouse = 2
-                      } else if (Math.abs(topRight.y + (bottomLeft.y - topRight.y) / 2 - mouseY) <= canvas.handleSize) {
+                      } else if (Math.abs(root.topRight.y + (root.bottomLeft.y - root.topRight.y) / 2 - mouseY) <= canvas.handleSize) {
                           // Middle left handle
                           root.resizeContainsMouse = 6
                       }
-                  } else if (Math.abs(bottomLeft.x + (topRight.x - bottomLeft.x) / 2 - mouseX) <= canvas.handleSize) {
+                  } else if (Math.abs(root.bottomLeft.x + (root.topRight.x - root.bottomLeft.x) / 2 - mouseX) <= canvas.handleSize) {
                       // horizontal center
-                      if (Math.abs(bottomLeft.y - mouseY) <= canvas.handleSize) {
+                      if (Math.abs(root.bottomLeft.y - mouseY) <= canvas.handleSize) {
                           // on the bottom center handle
                           root.resizeContainsMouse = 7
-                      } else if (Math.abs(topRight.y - mouseY) <= canvas.handleSize) {
+                      } else if (Math.abs(root.topRight.y - mouseY) <= canvas.handleSize) {
                           // on the top center handle
                           root.resizeContainsMouse = 5
                       }
@@ -777,6 +747,8 @@ Item {
 }
     EffectToolBar {
         id: effectToolBar
+        monitorController: root.controller
+        isClipMonitor: false
         anchors {
             right: parent.right
             top: parent.top
@@ -792,7 +764,9 @@ Item {
             right: root.right
             bottom: root.bottom
         }
-        height: controller.rulerHeight
+        height: root.controller.rulerHeight
+        monitorController: root.controller
+        duration: root.duration
     }
 
 }

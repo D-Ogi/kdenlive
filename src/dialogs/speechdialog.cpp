@@ -8,7 +8,6 @@
 
 #include "bin/model/subtitlemodel.hpp"
 #include "core.h"
-#include "kdenlive_debug.h"
 #include "kdenlivesettings.h"
 #include "mainwindow.h"
 #include "monitor/monitor.h"
@@ -22,13 +21,13 @@
 #include <KLocalizedString>
 #include <KMessageBox>
 #include <KMessageWidget>
+#include <KNotification>
 #include <QButtonGroup>
 #include <QDir>
 #include <QFontDatabase>
 #include <QProcess>
 
 #include <memory>
-#include <utility>
 
 SpeechDialog::SpeechDialog(std::shared_ptr<TimelineItemModel> timeline, QPoint zone, int tid, bool, bool, QWidget *parent)
     : QDialog(parent)
@@ -74,11 +73,11 @@ SpeechDialog::SpeechDialog(std::shared_ptr<TimelineItemModel> timeline, QPoint z
     m_buttonGroup->addButton(timeline_track, 3);
     m_buttonGroup->addButton(timeline_clips, 4);
     connect(m_buttonGroup, QOverload<QAbstractButton *>::of(&QButtonGroup::buttonClicked), this,
-            [=, selectedTrack = tid, sourceZone = zone, bg = m_buttonGroup](QAbstractButton *button) {
+            [this, selectedTrack = tid, sourceZone = zone, timeline](QAbstractButton *button) {
                 if (speech_info->messageType() == KMessageWidget::Information) {
                     speech_info->animatedHide();
                 }
-                KdenliveSettings::setSubtitleMode(bg->checkedId());
+                KdenliveSettings::setSubtitleMode(m_buttonGroup->checkedId());
                 if (speech_model->count() > 0) {
                     buttonBox->button(QDialogButtonBox::Apply)->setEnabled(true);
                 }
@@ -309,6 +308,8 @@ void SpeechDialog::slotProcessSpeech()
     // TODO: do the rendering in another thread to not block the UI
     QReadLocker lock(&pCore->xmlMutex);
     Mlt::Producer producer(m_timeline->tractor()->get_profile(), "xml", sceneList.toUtf8().constData());
+    // Don't keep the lock while processing events below, an autosave would wait for it forever
+    lock.unlock();
     int tracksCount = m_timeline->tractor()->count();
     std::shared_ptr<Mlt::Service> s(new Mlt::Service(producer));
     std::shared_ptr<Mlt::Multitrack> multi = nullptr;
@@ -446,12 +447,14 @@ void SpeechDialog::slotProcessSpeechStatus(int exitCode, QProcess::ExitStatus st
         speech_info->setMessageType(KMessageWidget::Warning);
         speech_info->setText(i18n("Speech recognition failed:\n%1", m_speechJob->readAllStandardError()));
         speech_info->animatedShow();
+        KNotification::event(QStringLiteral("SpeechRecognitionFinished"), i18n("Speech recognition failed"), QPixmap());
         return;
     }
 
     m_timeline->getSubtitleModel()->importSubtitle(m_tmpSrtPath, m_zone.x(), true);
     speech_info->setMessageType(KMessageWidget::Positive);
     speech_info->setText(i18n("Subtitles imported"));
+    KNotification::event(QStringLiteral("SpeechRecognitionFinished"), i18n("Speech recognition finished, subtitles imported"), QPixmap());
     QFile::remove(m_tmpSrtPath);
     frame_progress->setVisible(false);
 }

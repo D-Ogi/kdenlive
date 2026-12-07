@@ -7,19 +7,21 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 
 #include "definitions.h"
 #include "jobs/taskmanager.h"
-#include "kdenlivecore_export.h"
-#include "layouts/layoutinfo.h"
 #include "undohelper.hpp"
 #include "utils/timecode.h"
 
+#include <KMessageWidget>
 #include <KSharedDataCache>
 
 #include <QColor>
+#include <QEventLoop>
 #include <QMutex>
 #include <QObject>
 #include <QPoint>
+#include <QQmlEngine>
 #include <QTextEdit>
 #include <QThreadPool>
+#include <QTimer>
 #include <QUrl>
 
 #include <memory>
@@ -69,6 +71,11 @@ class Producer;
 class /*KDENLIVECORE_EXPORT*/ Core : public QObject
 {
     Q_OBJECT
+    QML_ELEMENT
+    QML_SINGLETON
+
+    Q_PROPERTY(ToolType::ProjectTool activeTool READ activeTool NOTIFY activeToolChanged FINAL)
+    Q_PROPERTY(MediaCapture *audioCapture READ audioCapture CONSTANT)
 
 public:
     friend class KdenliveDoc;
@@ -77,6 +84,9 @@ public:
     Core &operator=(const Core &) = delete;
     Core(Core &&) = delete;
     Core &operator=(Core &&) = delete;
+    static Core *create(QQmlEngine *, QJSEngine *);
+    static QQmlEngine *sharedQmlEngine();
+
     QReadWriteLock xmlMutex;
     bool closing{false};
     QString lastActiveBin;
@@ -116,7 +126,12 @@ public:
     MainWindow *window();
 
     /** @brief Open a file using an external app. */
-    QString openExternalApp(QString appPath, const QStringList args);
+    QString openExternalApp(QString appPath, const QStringList args, ClipType::ProducerType clipType);
+
+    /** @brief Write info such as about data, available codecs and effects to a JSON file
+     *  @returns true on success and false otherwiese
+     */
+    bool writeJSONSetupReport(const QString &outputFilename);
 
     /** @brief Returns a pointer to the project manager. */
     ProjectManager *projectManager();
@@ -168,10 +183,10 @@ public:
     /** @brief Returns Sample Aspect Ratio of current profile */
     double getCurrentSar() const;
     /** @brief Returns Display Aspect Ratio of current profile */
-    double getCurrentDar() const;
+    Q_INVOKABLE double getCurrentDar() const;
 
     /** @brief Returns frame rate of current profile */
-    double getCurrentFps() const;
+    Q_INVOKABLE double getCurrentFps() const;
 
     /** @brief Returns the frame size (width x height) of current profile */
     const QSize getCurrentFrameSize() const;
@@ -188,7 +203,7 @@ public:
     /** @brief Returns a reference to a monitor (clip or project monitor) */
     Monitor *getMonitor(int id);
     /** @brief Seek a monitor to position */
-    void seekMonitor(int id, int position);
+    void seekMonitor(Kdenlive::MonitorId id, int position);
     void setMonitorZone(int id, QPoint zone);
     /** @brief Returns timeline's active track info (position and tag) */
     QPair<int, QString> currentTrackInfo() const;
@@ -226,6 +241,10 @@ public:
     /** @brief Mark an item as invalid for timeline preview */
     void invalidateItem(ObjectId itemId);
     void invalidateRange(QPair<int, int> range);
+    /** @brief Mark an item audio as invalid for timeline preview */
+    void invalidateAudio(ObjectId itemId);
+    /** @brief Mark an audio range as invalid for timeline preview */
+    void invalidateAudioRange(const QUuid &uuid, int in, int out);
     void prepareShutdown();
     void finishShutdown();
     /** the keyframe model changed (effect added, deleted, active effect changed), inform timeline */
@@ -367,8 +386,15 @@ public:
     void updateHideBarsTimer(bool inhibit);
     /** @brief This is the producer that serves as a placeholder while a clip is being loaded. It is created in Core at startup */
     std::unique_ptr<Mlt::Producer> mediaUnavailable;
-    /** Returns true if the project uses a vertical profile */
+    /** @brief Returns true if the project uses a vertical profile */
     bool isVertical() const;
+    /** @brief Returns a list of luma files compatible with current project profile */
+    const QStringList getLumasForProfile();
+    std::list<int> getAudioTrackIds();
+    /** @brief Returns true if clipId is a timeline instance of Bin clip with binId */
+    bool isParentBinClip(const ObjectId clipId, const ObjectId binId) const;
+    /** @brief Returns true if the current doc or application is being closed */
+    bool projectCloseRequested();
 
 private:
     explicit Core(LinuxPackageType packageType, bool debugMode = false);
@@ -376,6 +402,9 @@ private:
 
     /** @brief Makes sure Qt's locale and system locale settings match. */
     void initLocale();
+
+    /** @brief Same as getAudioDevice, but without shared_ptr for Q_PROPERTY */
+    MediaCapture *audioCapture();
 
     MainWindow *m_mainWindow{nullptr};
     ProjectManager *m_projectManager{nullptr};
@@ -423,9 +452,9 @@ protected:
 
 public Q_SLOTS:
     /** @brief Trigger (launch) an action by its actionCollection name */
-    void triggerAction(const QString &name);
+    Q_INVOKABLE void triggerAction(const QString &name);
     /** @brief Get an action's descriptive text by its actionCollection name */
-    const QString actionText(const QString &name);
+    Q_INVOKABLE const QString actionText(const QString &name);
     /** @brief Add an action to the app's actionCollection */
     void addActionToCollection(const QString &name, QAction *action);
     /** @brief display a user info/warning message in statusbar */
@@ -456,12 +485,14 @@ public Q_SLOTS:
     /** @brief Stop monitoring audio (without affecting the track header record control. */
     void setAudioMonitoring(bool);
     /** @brief Start audio recording (after countdown). */
-    void startRecording(bool showCountdown = false);
+    void startRecording(bool allowCountDown);
     /** @brief Show or hide track head audio rec controls. */
     void monitorAudio(int tid, bool monitor);
     /** @brief Open a documentation link, showing a warning box first */
     void openDocumentationLink(const QUrl &link);
     void openLink(const QUrl &link);
+    /** Open a file on demand, triggered by MacOS OpenFile event */
+    void openUrl(const QString &file);
 
 private Q_SLOTS:
     /** @brief display a user info/warning message in the project bin */
@@ -470,6 +501,8 @@ private Q_SLOTS:
     void displayBinLogMessagePrivate(const QString &text, int type, const QString logInfo);
     void cleanRestart(bool cleanAndRestart);
     void startFromGuessedProfile(QString descriptiveString, QString fps, bool interlaced, int vTracks, int aTracks);
+    /** @brief display status info for audio device in mixer widget */
+    void gotAudioDeviceMessage(const QString &message, KMessageWidget::MessageType mType);
 
 Q_SIGNALS:
     void coreIsReady();
@@ -480,6 +513,8 @@ Q_SIGNALS:
     void finalizeRecording(const QUuid uuid, const QString &captureFile);
     void autoScrollChanged();
     void centeredPlayheadChanged();
+    /** @brief The currently active editing tool changed */
+    void activeToolChanged();
     /** @brief Update the message about the current loading progress */
     void loadingMessageNewStage(const QString &message, int max = -1);
     /** @brief Increase the progress of the loading message by 1 */
@@ -505,11 +540,9 @@ Q_SIGNALS:
     /** @brief Emitted when a clip is resized (to handle clip monitor inserted zones) */
     void clipInstanceResized(const QString &binId);
     /** @brief Contains the project audio levels */
-    void audioLevelsAvailable(const QVector<double> &levels);
+    void audioLevelsAvailable(QMap<int, QVector<double>> levels);
     /** @brief Audio levels config changed, update audio level widgets */
     void audioLevelsConfigChanged();
-    /** @brief A frame was displayed in monitor, update audio mixer */
-    void updateMixerLevels(int pos);
     /** @brief Audio recording was started or stopped*/
     void switchTimelineRecord(bool on);
     /** @brief Launch audio recording on track tid*/
@@ -556,7 +589,6 @@ Q_SIGNALS:
     void hideBars(bool);
     void switchTitleBars();
     void loadLayoutById(QString layoutId, bool onlyIfNoPrevious = false);
-    void switchDarkPalette(bool dark);
     void mainWindowReady();
     void loadLayoutFromData(const QString layout, bool onlyIfNoPrevious = false);
     /** The project profile changed, check if we have a more appropriate layout (horizontal/vertical) */

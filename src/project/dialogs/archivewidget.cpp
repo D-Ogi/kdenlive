@@ -19,6 +19,8 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 
 #include "doc/kdenlivedoc.h"
 #include "kdenlive_debug.h"
+#include "project/projectmanager.h"
+#include <KArchiveDirectory>
 #include <KGuiItem>
 #include <KLocalizedString>
 #include <KMessageBox>
@@ -26,11 +28,58 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <KTar>
 #include <KZip>
 
+#include <QList>
 #include <QMimeDatabase>
 #include <QStorageInfo>
 #include <QTreeWidget>
 #include <QtConcurrent/QtConcurrentRun>
 #include <utility>
+
+namespace {
+bool archiveContainsUnsafeEntry(const KArchiveDirectory *rootDirectory)
+{
+    QList<const KArchiveDirectory *> pendingDirectories{rootDirectory};
+    while (!pendingDirectories.isEmpty()) {
+        const KArchiveDirectory *directory = pendingDirectories.takeLast();
+        for (const QString &entryName : directory->entries()) {
+            // KArchiveDirectory::entries() should only return direct children.
+            // Do not rely on that when deciding where archive data lands.
+            if (entryName.isEmpty() || entryName == QLatin1String(".") || entryName == QLatin1String("..") || entryName.contains(QLatin1Char('/')) ||
+                entryName.contains(QLatin1Char('\\')) || entryName.contains(QChar::Null)) {
+                return true;
+            }
+
+            const KArchiveEntry *entry = directory->entry(entryName);
+            if (!entry || !entry->symLinkTarget().isEmpty()) {
+                return true;
+            }
+            if (entry->isDirectory()) {
+                pendingDirectories.append(static_cast<const KArchiveDirectory *>(entry));
+            }
+        }
+    }
+    return false;
+}
+
+QString defaultExtractionDirectory(const QUrl &archiveUrl)
+{
+    QString directoryName = QFileInfo(archiveUrl.toLocalFile()).completeBaseName();
+    if (directoryName.endsWith(QLatin1String(".tar"), Qt::CaseInsensitive)) {
+        directoryName.chop(4);
+    }
+    if (directoryName.isEmpty()) {
+        directoryName = QStringLiteral("kdenlive-project");
+    }
+
+    const QDir homeDirectory(QDir::homePath());
+    QString destination = homeDirectory.filePath(directoryName);
+    for (int suffix = 1; QFileInfo(destination).exists() || QFileInfo(destination).isSymLink(); ++suffix) {
+        destination = homeDirectory.filePath(directoryName + QStringLiteral("-%1").arg(suffix));
+    }
+    return destination;
+}
+} // namespace
+
 ArchiveWidget::ArchiveWidget(const QString &projectName, const QString &xmlData, const QStringList &luma_list, const QStringList &other_list, QWidget *parent)
     : QDialog(parent)
     , m_requestedSize(0)
@@ -52,13 +101,8 @@ ArchiveWidget::ArchiveWidget(const QString &projectName, const QString &xmlData,
     connect(archive_url, &KUrlRequester::textChanged, this, &ArchiveWidget::slotCheckSpace);
     connect(this, &ArchiveWidget::archivingFinished, this, &ArchiveWidget::slotArchivingBoolFinished);
     connect(this, &ArchiveWidget::archiveProgress, this, &ArchiveWidget::slotArchivingIntProgress);
-#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
     connect(proxy_only, &QCheckBox::checkStateChanged, this, &ArchiveWidget::slotProxyOnly);
     connect(timeline_archive, &QCheckBox::checkStateChanged, this, &ArchiveWidget::onlyTimelineItems);
-#else
-    connect(proxy_only, &QCheckBox::stateChanged, this, &ArchiveWidget::slotProxyOnly);
-    connect(timeline_archive, &QCheckBox::stateChanged, this, &ArchiveWidget::onlyTimelineItems);
-#endif
 
     // Prepare xml
     m_doc.setContent(xmlData);
@@ -139,6 +183,7 @@ ArchiveWidget::ArchiveWidget(const QString &projectName, const QString &xmlData,
     QMap<QString, QString> imageUrls;
     QMap<QString, QString> playlistUrls;
     QMap<QString, QString> proxyUrls;
+    QMap<QString, QString> textUrls;
     QList<std::shared_ptr<ProjectClip>> clipList = pCore->projectItemModel()->getRootFolder()->childClips();
     QStringList handledUrls;
     for (const std::shared_ptr<ProjectClip> &clip : std::as_const(clipList)) {
@@ -158,9 +203,9 @@ ArchiveWidget::ArchiveWidget(const QString &projectName, const QString &xmlData,
         } else if (t == ClipType::QText) {
             allFonts << clip->getProducerProperty(QStringLiteral("family"));
         } else if (t == ClipType::Text) {
-            QString titleData = clip->getProducerProperty(QStringLiteral("xmldata"));
+            const QString titleData = clip->getProducerProperty(QStringLiteral("xmldata"));
             QStringList imagefiles = TitleWidget::extractImageList(titleData, pCore->currentDoc()->documentRoot());
-            QStringList fonts = TitleWidget::extractFontList(clip->getProducerProperty(QStringLiteral("xmldata")));
+            QStringList fonts = TitleWidget::extractFontList(titleData);
             extraImageUrls << imagefiles;
             allFonts << fonts;
         } else if (t == ClipType::Playlist) {
@@ -173,9 +218,19 @@ ArchiveWidget::ArchiveWidget(const QString &projectName, const QString &xmlData,
                 }
                 otherUrls << f;
             }
-        } else if (!clip->clipUrl().isEmpty()) {
+        } else if (!url.isEmpty()) {
             handledUrls << url;
-            if (t == ClipType::Audio) {
+            if (t == ClipType::TextTemplate) {
+                QFile titleFile(url);
+                if (titleFile.open(QIODevice::ReadOnly)) {
+                    const QString titleData = titleFile.readAll();
+                    QStringList imagefiles = TitleWidget::extractImageList(titleData, pCore->currentDoc()->documentRoot());
+                    QStringList fonts = TitleWidget::extractFontList(titleData);
+                    extraImageUrls << imagefiles;
+                    allFonts << fonts;
+                }
+                textUrls.insert(id, url);
+            } else if (t == ClipType::Audio) {
                 audioUrls.insert(id, url);
             } else {
                 videoUrls.insert(id, url);
@@ -199,6 +254,7 @@ ArchiveWidget::ArchiveWidget(const QString &projectName, const QString &xmlData,
     generateItems(images, extraImageUrls);
     generateItems(sounds, audioUrls);
     generateItems(videos, videoUrls);
+    generateItems(texts, textUrls);
     generateItems(images, imageUrls);
     generateItems(slideshows, slideUrls);
     generateItems(playlists, playlistUrls);
@@ -264,7 +320,7 @@ ArchiveWidget::ArchiveWidget(const QString &projectName, const QString &xmlData,
         buttonBox->button(QDialogButtonBox::Apply)->setEnabled(false);
     } else {
         // Don't allow archiving a modified or unsaved project
-        if (pCore->currentDoc()->isModified()) {
+        if (pCore->currentDoc()->isModified() || pCore->currentDoc()->url().isEmpty()) {
             m_infoMessage->setMessageType(KMessageWidget::Warning);
             m_infoMessage->setText(i18n("Please save your project before archiving"));
             m_infoMessage->animatedShow();
@@ -304,7 +360,7 @@ ArchiveWidget::ArchiveWidget(QUrl url, QWidget *parent)
     compression_type->setHidden(true);
     label->setText(i18n("Extract to"));
     setWindowTitle(i18nc("@title:window", "Open Archived Project"));
-    archive_url->setUrl(QUrl::fromLocalFile(QDir::homePath()));
+    archive_url->setUrl(QUrl::fromLocalFile(defaultExtractionDirectory(m_extractUrl)));
     buttonBox->button(QDialogButtonBox::Apply)->setText(i18n("Extract"));
     connect(buttonBox->button(QDialogButtonBox::Apply), &QAbstractButton::clicked, this, &ArchiveWidget::slotStartExtracting);
     buttonBox->button(QDialogButtonBox::Apply)->setEnabled(true);
@@ -355,12 +411,25 @@ void ArchiveWidget::openArchiveForExtraction()
         return;
     }
 
+    if (archiveContainsUnsafeEntry(m_archive->directory())) {
+        Q_EMIT showMessage(QStringLiteral("dialog-close"), i18n("Archive contains an unsafe path or symbolic link"));
+        groupBox->setEnabled(false);
+        buttonBox->button(QDialogButtonBox::Apply)->setEnabled(false);
+        return;
+    }
+
     // Check that it is a kdenlive project archive
     bool isProjectArchive = false;
     QStringList files = m_archive->directory()->entries();
     for (int i = 0; i < files.count(); ++i) {
         if (files.at(i).endsWith(QLatin1String(".kdenlive"))) {
-            m_projectName = files.at(i);
+            const QString matchFile = files.at(i);
+            auto archiveFile = m_archive->directory()->entry(matchFile);
+            if (!archiveFile->isFile() || !archiveFile->symLinkTarget().isEmpty()) {
+                // Symlink, do not allow this
+                continue;
+            }
+            m_projectFileName = matchFile;
             isProjectArchive = true;
             break;
         }
@@ -409,6 +478,9 @@ bool ArchiveWidget::closeAccepted()
             m_copyJob->kill();
         }
         m_archiveThread.waitForFinished();
+    }
+    if (!pCore->currentDoc()) {
+        pCore->projectManager()->newFile(false);
     }
     return true;
 }
@@ -584,13 +656,16 @@ void ArchiveWidget::slotCheckSpace()
 {
     QStorageInfo info(QFileInfo(archive_url->url().toLocalFile()).absolutePath());
     auto freeSize = static_cast<KIO::filesize_t>(info.bytesAvailable());
-    if (freeSize > m_requestedSize) {
+    bool docValid = !pCore->currentDoc()->isModified() && !pCore->currentDoc()->url().isEmpty();
+    if (freeSize > m_requestedSize && docValid) {
         // everything is ok
         buttonBox->button(QDialogButtonBox::Apply)->setEnabled(true);
         slotDisplayMessage(QStringLiteral("dialog-ok"), i18n("Available space on drive: %1", KIO::convertSize(freeSize)));
     } else {
         buttonBox->button(QDialogButtonBox::Apply)->setEnabled(false);
-        slotDisplayMessage(QStringLiteral("dialog-close"), i18n("Not enough space on drive, free space: %1", KIO::convertSize(freeSize)));
+        if (freeSize <= m_requestedSize) {
+            slotDisplayMessage(QStringLiteral("dialog-close"), i18n("Not enough space on drive, free space: %1", KIO::convertSize(freeSize)));
+        }
     }
 }
 
@@ -679,40 +754,26 @@ bool ArchiveWidget::slotStartArchiving(bool firstPass)
             }
             m_processedFiles << item->text(0);
             items++;
-            if (parentItem->data(0, Qt::UserRole).toString() == QLatin1String("playlist")) {
+            if (parentItem->data(0, Qt::UserRole).toString() == QLatin1String("texts")) {
+                // Special case: kdenlive title files may contain urls that need to be replaced
+                QString filename(QUrl::fromLocalFile(item->text(0)).fileName());
+                m_infoMessage->setText(i18n("Copying %1", filename));
+                const QString playList = processTitleFile(item->text(0));
+                if (!writeTmpFile(isArchive, playList, destPath, destUrl, filename)) {
+                    return false;
+                }
+            } else if (parentItem->data(0, Qt::UserRole).toString() == QLatin1String("playlist")) {
                 // Special case: playlists (mlt files) may contain urls that need to be replaced too
                 QString filename(QUrl::fromLocalFile(item->text(0)).fileName());
                 m_infoMessage->setText(i18n("Copying %1", filename));
                 const QString playList = processPlaylistFile(item->text(0));
-                if (isArchive) {
-                    m_temp = new QTemporaryFile();
-                    if (!m_temp->open()) {
-                        KMessageBox::error(this, i18n("Cannot create temporary file"));
-                    }
-                    m_temp->write(playList.toUtf8());
-                    m_temp->close();
-                    m_filesList.insert(m_temp->fileName(), destPath + filename);
-                } else {
-                    if (!destUrl.mkpath(QStringLiteral("."))) {
-                        KMessageBox::error(this, i18n("Cannot create directory %1", destUrl.absolutePath()));
-                    }
-                    QFile file(destUrl.absoluteFilePath(filename));
-                    if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
-                        qCWarning(KDENLIVE_LOG) << "//////  ERROR writing to file: " << file.fileName();
-                        KMessageBox::error(this, i18n("Cannot write to file %1", file.fileName()));
-                    }
-                    file.write(playList.toUtf8());
-                    if (file.error() != QFile::NoError) {
-                        KMessageBox::error(this, i18n("Cannot write to file %1", file.fileName()));
-                        file.close();
-                        return false;
-                    }
-                    file.close();
+                if (!writeTmpFile(isArchive, playList, destPath, destUrl, filename)) {
+                    return false;
                 }
             } else if (isSlideshow) {
                 // Special case: slideshows
                 destPath += item->data(0, Qt::UserRole).toString() + QLatin1Char('/');
-                destUrl = QDir(archive_url->url().toLocalFile() + QDir::separator() + destPath);
+                destUrl = QDir(archive_url->url().toLocalFile() + QLatin1Char('/') + destPath);
                 QStringList srcFiles = item->data(0, SlideshowImagesRole).toStringList();
                 for (int k = 0; k < srcFiles.count(); ++k) {
                     files << QUrl::fromLocalFile(srcFiles.at(k));
@@ -795,6 +856,36 @@ bool ArchiveWidget::slotStartArchiving(bool firstPass)
     return true;
 }
 
+bool ArchiveWidget::writeTmpFile(bool isArchive, const QString &playList, const QString &destPath, const QDir destUrl, const QString &filename)
+{
+    if (isArchive) {
+        m_temp = new QTemporaryFile();
+        if (!m_temp->open()) {
+            KMessageBox::error(this, i18n("Cannot create temporary file"));
+        }
+        m_temp->write(playList.toUtf8());
+        m_temp->close();
+        m_filesList.insert(m_temp->fileName(), destPath + filename);
+    } else {
+        if (!destUrl.mkpath(QStringLiteral("."))) {
+            KMessageBox::error(this, i18n("Cannot create directory %1", destUrl.absolutePath()));
+        }
+        QFile file(destUrl.absoluteFilePath(filename));
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+            qCWarning(KDENLIVE_LOG) << "//////  ERROR writing to file: " << file.fileName();
+            KMessageBox::error(this, i18n("Cannot write to file %1", file.fileName()));
+        }
+        file.write(playList.toUtf8());
+        if (file.error() != QFile::NoError) {
+            KMessageBox::error(this, i18n("Cannot write to file %1", file.fileName()));
+            file.close();
+            return false;
+        }
+        file.close();
+    }
+    return true;
+}
+
 void ArchiveWidget::slotArchivingFinished(KJob *job, bool finished)
 {
     if (job == nullptr || job->error() == 0) {
@@ -839,6 +930,15 @@ void ArchiveWidget::slotArchivingProgress(KJob *, qulonglong size)
     }
 }
 
+QString ArchiveWidget::processTitleFile(const QString &filename)
+{
+    QDomDocument doc;
+    if (!Xml::docContentFromFile(doc, filename, false)) {
+        return QString();
+    }
+    return processKdenliveTitleFile(doc, QStringLiteral("../"));
+}
+
 QString ArchiveWidget::processPlaylistFile(const QString &filename)
 {
     QDomDocument doc;
@@ -862,7 +962,7 @@ bool ArchiveWidget::processProjectFile()
         }
         m_temp->write(playList.toUtf8());
         m_temp->close();
-        m_archiveName = QString(archive_url->url().toLocalFile() + QDir::separator() + m_name);
+        m_archiveName = QString(archive_url->url().toLocalFile() + QLatin1Char('/') + m_name);
         if (compression_type->currentIndex() == 1) {
             m_archiveName.append(QStringLiteral(".zip"));
         } else {
@@ -878,7 +978,7 @@ bool ArchiveWidget::processProjectFile()
     }
 
     // Make a copy of original project file for extra safety
-    QString path = archive_url->url().toLocalFile() + QDir::separator() + m_name + QStringLiteral("-backup.kdenlive");
+    QString path = archive_url->url().toLocalFile() + QLatin1Char('/') + m_name + QStringLiteral("-backup.kdenlive");
     if (QFile::exists(path) && KMessageBox::warningTwoActions(this, i18n("File %1 already exists.\nDo you want to overwrite it?", path), {},
                                                               KStandardGuiItem::overwrite(), KStandardGuiItem::cancel()) != KMessageBox::PrimaryAction) {
         return false;
@@ -891,7 +991,7 @@ bool ArchiveWidget::processProjectFile()
         return false;
     }
 
-    path = archive_url->url().toLocalFile() + QDir::separator() + m_name + QStringLiteral(".kdenlive");
+    path = archive_url->url().toLocalFile() + QLatin1Char('/') + m_name + QStringLiteral(".kdenlive");
     QFile file(path);
     if (file.exists() && KMessageBox::warningTwoActions(this, i18n("Output file already exists. Do you want to overwrite it?"), {},
                                                         KStandardGuiItem::overwrite(), KStandardGuiItem::cancel()) != KMessageBox::PrimaryAction) {
@@ -983,7 +1083,7 @@ QString ArchiveWidget::processMltFile(const QDomDocument &doc, const QString &de
 {
     QTreeWidgetItem *item;
     bool isArchive = compressed_archive->isChecked();
-    QStringList clipsToRemove;
+    QMap<QString, QString> clipsToRemove;
     if (timeline_archive->isChecked()) {
         clipsToRemove = pCore->projectItemModel()->getUnusedClipIds();
     }
@@ -992,7 +1092,7 @@ QString ArchiveWidget::processMltFile(const QDomDocument &doc, const QString &de
     for (int i = 0; i < files_list->topLevelItemCount(); ++i) {
         QTreeWidgetItem *parentItem = files_list->topLevelItem(i);
         if (parentItem->childCount() > 0) {
-            // QDir destFolder(archive_url->url().toLocalFile() + QDir::separator() + parentItem->data(0, Qt::UserRole).toString());
+            // QDir destFolder(archive_url->url().toLocalFile() + QLatin1Char('/') + parentItem->data(0, Qt::UserRole).toString());
             bool isSlideshow = parentItem->data(0, Qt::UserRole).toString() == QLatin1String("slideshows");
             for (int j = 0; j < parentItem->childCount(); ++j) {
                 item = parentItem->child(j);
@@ -1012,6 +1112,10 @@ QString ArchiveWidget::processMltFile(const QDomDocument &doc, const QString &de
 
     QDomElement mlt = doc.documentElement();
     QString root = mlt.attribute(QStringLiteral("root"));
+    if (root.isEmpty()) {
+        // Use base project path as root
+        root = QDir::cleanPath(pCore->currentDoc()->url().adjusted(QUrl::RemoveFilename).toLocalFile());
+    }
     if (!root.isEmpty() && !root.endsWith(QLatin1Char('/'))) {
         root.append(QLatin1Char('/'));
     }
@@ -1053,6 +1157,17 @@ QString ArchiveWidget::processMltFile(const QDomDocument &doc, const QString &de
                 break;
             }
         }
+        const QStringList unusedKdenliveIds = clipsToRemove.values();
+        for (const QString &tag : {QStringLiteral("producer"), QStringLiteral("chain")}) {
+            QDomNodeList elements = mlt.elementsByTagName(tag);
+            for (int j = elements.count() - 1; j >= 0; --j) {
+                QDomElement el = elements.item(j).toElement();
+                const QString kdenliveId = Xml::getXmlProperty(el, QStringLiteral("kdenlive:id"));
+                if (clipsToRemove.contains(el.attribute(QStringLiteral("id"))) || (!kdenliveId.isEmpty() && unusedKdenliveIds.contains(kdenliveId))) {
+                    el.parentNode().removeChild(el);
+                }
+            }
+        }
     }
 
     // process mlt transitions (for luma files)
@@ -1092,6 +1207,50 @@ QString ArchiveWidget::processMltFile(const QDomDocument &doc, const QString &de
         endString = QLatin1Char('>') + basePath;
         playList.replace(startString, endString);
     }
+    return playList;
+}
+
+QString ArchiveWidget::processKdenliveTitleFile(const QDomDocument &doc, const QString &destPrefix)
+{
+    qDebug() << "::: PROCESSING TITLE REPLACEMENT... STEP 1";
+    QTreeWidgetItem *item;
+    m_replacementList.clear();
+    for (int i = 0; i < files_list->topLevelItemCount(); ++i) {
+        QTreeWidgetItem *parentItem = files_list->topLevelItem(i);
+        if (parentItem->childCount() > 0) {
+            // QDir destFolder(archive_url->url().toLocalFile() + QLatin1Char('/') + parentItem->data(0, Qt::UserRole).toString());
+            bool isSlideshow = parentItem->data(0, Qt::UserRole).toString() == QLatin1String("slideshows");
+            for (int j = 0; j < parentItem->childCount(); ++j) {
+                item = parentItem->child(j);
+                QUrl src = QUrl::fromLocalFile(item->text(0));
+                QUrl dest =
+                    QUrl::fromLocalFile(destPrefix + parentItem->data(0, Qt::UserRole).toString() + QLatin1Char('/') + item->data(0, Qt::UserRole).toString());
+                if (isSlideshow) {
+                    dest = QUrl::fromLocalFile(destPrefix + parentItem->data(0, Qt::UserRole).toString() + QLatin1Char('/') +
+                                               item->data(0, Qt::UserRole).toString() + QLatin1Char('/') + src.fileName());
+                } else if (item->data(0, Qt::UserRole).isNull()) {
+                    dest = QUrl::fromLocalFile(destPrefix + parentItem->data(0, Qt::UserRole).toString() + QLatin1Char('/') + src.fileName());
+                }
+                m_replacementList.insert(src, dest);
+            }
+        }
+    }
+    QDomElement mlt = doc.documentElement();
+
+    // process title urls
+    QDomNodeList content = mlt.elementsByTagName(QStringLiteral("content"));
+    for (int i = 0; i < content.count(); ++i) {
+        QDomElement e = content.item(i).toElement();
+        if (e.hasAttribute(QStringLiteral("url"))) {
+            QUrl srcUrl = QUrl::fromLocalFile(e.attribute(QStringLiteral("url")));
+            QUrl dest = m_replacementList.value(srcUrl);
+            if (!dest.isEmpty()) {
+                e.setAttribute(QStringLiteral("url"), dest.toLocalFile());
+            }
+        }
+    }
+
+    const QString playList = doc.toString();
     return playList;
 }
 
@@ -1207,12 +1366,25 @@ void ArchiveWidget::slotStartExtracting()
         // TODO: abort extracting
         return;
     }
+    const QString destination = archive_url->url().toLocalFile();
+    const QFileInfo destinationInfo(destination);
+    if (destinationInfo.isSymLink() || (destinationInfo.exists() && !destinationInfo.isDir())) {
+        KMessageBox::error(this, i18n("Extraction destination must be a directory and must not be a symbolic link"));
+        return;
+    }
+
+    QDir dir(destination);
+    if (destinationInfo.exists() && !dir.entryList(QDir::AllEntries | QDir::NoDotAndDotDot).isEmpty()) {
+        KMessageBox::error(this, i18n("Extraction destination must be empty"));
+        return;
+    }
+    if (!destinationInfo.exists() && !dir.mkpath(QStringLiteral("."))) {
+        KMessageBox::error(this, i18n("Cannot create directory %1", destination));
+        return;
+    }
+
     QFileInfo f(m_extractUrl.toLocalFile());
     m_requestedSize = static_cast<KIO::filesize_t>(f.size());
-    QDir dir(archive_url->url().toLocalFile());
-    if (!dir.mkpath(QStringLiteral("."))) {
-        KMessageBox::error(this, i18n("Cannot create directory %1", archive_url->url().toLocalFile()));
-    }
     slotDisplayMessage(QStringLiteral("system-run"), i18n("Extracting…"));
     buttonBox->button(QDialogButtonBox::Apply)->setText(i18n("Abort"));
     buttonBox->button(QDialogButtonBox::Apply)->setEnabled(true);
@@ -1234,14 +1406,20 @@ void ArchiveWidget::slotExtractProgress()
 
 void ArchiveWidget::doExtracting()
 {
-    m_archive->directory()->copyTo(archive_url->url().toLocalFile() + QDir::separator());
+    bool result = m_archive->directory()->copyTo(archive_url->url().toLocalFile() + QLatin1Char('/'));
     m_archive->close();
-    Q_EMIT extractingFinished();
+    if (result) {
+        Q_EMIT extractingFinished();
+    } else {
+        m_progressTimer->stop();
+        KMessageBox::error(QApplication::activeWindow(), i18n("Cannot open project file %1", extractedProjectFile()), i18n("Cannot open file"));
+        reject();
+    }
 }
 
 QString ArchiveWidget::extractedProjectFile() const
 {
-    return archive_url->url().toLocalFile() + QDir::separator() + m_projectName;
+    return QDir(archive_url->url().toLocalFile()).absoluteFilePath(m_projectFileName);
 }
 
 void ArchiveWidget::slotExtractingFinished()
@@ -1250,14 +1428,26 @@ void ArchiveWidget::slotExtractingFinished()
     // Process project file
     QFile file(extractedProjectFile());
     bool error = false;
-    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+    if (!file.symLinkTarget().isEmpty()) {
+        error = true;
+    } else if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
         error = true;
     } else {
+        // Minimal validation
         QString playList = QString::fromUtf8(file.readAll());
         file.close();
+        QDomDocument domDocument;
+        auto parseResults = domDocument.setContent(playList);
+        if (!parseResults) {
+            // Invalid file
+            playList.clear();
+        } else if (domDocument.documentElement().tagName() != QLatin1String("mlt")) {
+            // Invalid file
+            playList.clear();
+        }
         if (playList.isEmpty()) {
             error = true;
-        } else {
+        } else if (playList.contains(QLatin1String("$CURRENTPATH"))) {
             playList.replace(QLatin1String("$CURRENTPATH"), archive_url->url().adjusted(QUrl::StripTrailingSlash).toLocalFile());
             if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
                 qCWarning(KDENLIVE_LOG) << "//////  ERROR writing to file: ";

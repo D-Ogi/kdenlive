@@ -44,6 +44,7 @@ enum class ParamType {
     Position,
     Curve,
     Bezier_spline,
+    AvCurve,
     Roto_spline,
     Wipe,
     Url,
@@ -52,7 +53,7 @@ enum class ParamType {
     Filterjob,
     Readonly,
     Hidden,
-    ShaderEditor,
+    GradientEditor,
     Unknown
 };
 Q_DECLARE_METATYPE(ParamType)
@@ -61,10 +62,21 @@ static double convertValue(const QString &value, const QSize profileSize, double
 {
     if (value.isEmpty()) {
         return defaultValue;
-    } else if (value == QLatin1String("%width")) {
-        return profileSize.width();
-    } else if (value == QLatin1String("%height")) {
-        return profileSize.height();
+    } else if (value.contains(QLatin1String("%width")) || value.contains(QLatin1String("%height"))) {
+        QString evaluated = value;
+        evaluated.replace(QLatin1String("%width"), QString::number(profileSize.width()));
+        evaluated.replace(QLatin1String("%height"), QString::number(profileSize.height()));
+        if (evaluated.contains(QLatin1Char('-')) || evaluated.contains(QLatin1Char('+')) || evaluated.contains(QLatin1Char('*')) ||
+            evaluated.contains(QLatin1Char('/'))) {
+            QJSEngine engine;
+            QJSValue result = engine.evaluate(evaluated);
+            if (result.isNumber()) {
+                return result.toNumber();
+            } else {
+                qWarning() << "!! Could not evaluate math expression: " << value;
+            }
+        }
+        return evaluated.toInt();
     }
     return value.toDouble();
 }
@@ -85,7 +97,7 @@ struct AssetPointInfo
         const QSize profileSize = pCore->getCurrentFrameSize();
         // Default
         defaultValue.setX(convertValue(def.first, profileSize));
-        defaultValue.setY(convertValue(def.second, profileSize));
+        defaultValue.setX(convertValue(def.second, profileSize));
 
         // Min
         minimum.setX(convertValue(min.first, profileSize));
@@ -167,8 +179,8 @@ struct AssetRectInfo
     QString destName;
     QString target;
     double defaultValue;
-    double minimum;
-    double maximum;
+    double minimum{0};
+    double maximum{0};
     double factor{1};
     explicit AssetRectInfo(const QString &name, const QString &tar, const QString &value, const QString &min, const QString &max,
                            const QString &fac = QString())
@@ -194,9 +206,9 @@ struct AssetRectInfo
     int positionForTarget() const
     {
         int index = -1;
-        if (target == QStringLiteral("left")) {
+        if (target == QStringLiteral("left") || target == QStringLiteral("x")) {
             index = 0;
-        } else if (target == QStringLiteral("top")) {
+        } else if (target == QStringLiteral("top") || target == QStringLiteral("y")) {
             index = 1;
         } else if (target == QStringLiteral("width") || target == QStringLiteral("right")) {
             index = 2;
@@ -328,11 +340,7 @@ public:
         Enum14Role,
         Enum15Role,
         Enum16Role,
-        ExpressionRole,
-        ExpressionActiveRole,
-        ExpressionTemplateLinkRole,
-        ExpressionBaseValueRole,
-        GroupRole
+        CurveColorRole
     };
 
     /** @brief Returns true if @param type is animated */
@@ -344,6 +352,7 @@ public:
     const QString getAssetMltService();
     void setActive(bool active);
     bool isActive() const;
+    bool isAudio() const;
 
     /** @brief Set the parameter with given name to the given value
      */
@@ -389,14 +398,6 @@ public:
     /** @brief Must be called before using the keyframes of this model */
     void prepareKeyframes(int in = -1, int out = -1);
     void resetAsset(std::unique_ptr<Mlt::Properties> asset);
-    /** @brief Rebuild the parameter model from new XML (e.g. after dynamic param injection).
-     *  Clears all existing params and re-parses from the given XML element. */
-    void rebuildFromXml(const QDomElement &newXml);
-    /** @brief Re-parse shader params from the given shader file path and inject them into the model.
-     *  Called when shader_path changes on placebo.shader effects. */
-    void updateShaderParams(const QString &shaderPath);
-    /** @brief Re-parse shader params from shader source text and rebuild the model. */
-    void updateShaderParamsFromText(const QString &shaderText);
     /** @brief Returns true if the effect has more than one keyframe */
     bool hasMoreThanOneKeyframe() const;
     int time_to_frames(const QString &time) const;
@@ -408,52 +409,10 @@ public:
     const QString getParam(const QString &paramName);
     /** @brief Returns the current asset */
     Mlt::Properties *getAsset();
-    /** @brief Returns a frame time as click time (00:00:00.000) */
+    /** @brief Returns a frame time as clock time (00:00:00.000) */
     const QString framesToTime(int t) const;
     /** @brief Given an animation keyframe string, find out the keyframe type */
     static const QChar getKeyframeType(const QString keyframeString);
-
-    // ── Expression support ──────────────────────────────────────
-    /** @brief Set a JavaScript expression for the given parameter */
-    void setExpression(const QString &paramName, const QString &expression);
-    /** @brief Get the expression for the given parameter (empty if none) */
-    QString getExpression(const QString &paramName) const;
-    /** @brief Clear the expression for the given parameter */
-    void clearExpression(const QString &paramName);
-    /** @brief Check if the given parameter has an active expression */
-    bool hasExpression(const QString &paramName) const;
-
-    // ── Expression base value ─────────────────────────────────────
-    /** @brief Set the base value used by the `value` variable in expressions.
-     *  This is the slider value the user intended, separate from the baked result. */
-    void setExpressionBaseValue(const QString &paramName, double baseValue);
-    /** @brief Get the expression base value (returns current value if no expression active) */
-    double getExpressionBaseValue(const QString &paramName) const;
-
-    // ── Expression template linking ─────────────────────────────
-    /** @brief Link/unlink a parameter to a project expression template */
-    void setExpressionTemplateLink(const QString &paramName, const QString &templateId);
-    /** @brief Get the linked template ID (empty = detached) */
-    QString getExpressionTemplateLink(const QString &paramName) const;
-    /** @brief Check if a parameter is linked to a template */
-    bool hasExpressionTemplateLink(const QString &paramName) const;
-
-    // ── AnimatedRect per-component expressions ─────────────────
-    /** @brief Set a JS expression for one component of an AnimatedRect parameter.
-     *  @param componentIndex 0=X, 1=Y, 2=W, 3=H, 4=Opacity */
-    void setRectComponentExpression(const QString &paramName, int componentIndex, const QString &expression);
-    /** @brief Get the expression for one component (empty if none) */
-    QString getRectComponentExpression(const QString &paramName, int componentIndex) const;
-    /** @brief Clear the expression for one component */
-    void clearRectComponentExpression(const QString &paramName, int componentIndex);
-    /** @brief Check if any component of the given parameter has an expression */
-    bool hasRectComponentExpression(const QString &paramName) const;
-    /** @brief Get the base value for a specific rect component at clip in-point */
-    double getRectComponentBaseValue(const QString &paramName, int componentIndex) const;
-
-    /** @brief Restore expression data from MLT filter properties (kdenlive:expr.*).
-     *  Called during project load — does NOT trigger re-baking. */
-    void restoreExpressionsFromFilter();
 
 public Q_SLOTS:
     /** @brief Sets the value of a list of parameters
@@ -495,11 +454,6 @@ protected:
         QDomElement xml;
         QVariant value;
         QString name;
-        QString expression;                                ///< JavaScript expression (empty = disabled)
-        QString expressionTemplateId;                      ///< UUID of linked project template (empty = detached)
-        QVariant expressionBaseValue;                      ///< Snapshot of user's slider value when expression was set (the `value` variable in JS)
-        QMap<int, QString> componentExpressions;           ///< Per-component JS expressions for AnimatedRect (0=X,1=Y,2=W,3=H,4=Opacity)
-        QMap<int, QVariant> componentExpressionBaseValues; ///< Per-component base value snapshots; key -1 = full rect animation backup
     };
 
     QString m_assetId;
@@ -518,13 +472,11 @@ protected:
     std::unique_ptr<Mlt::Properties> m_asset;
 
     std::shared_ptr<KeyframeModelList> m_keyframes;
+    /** @brief List of selected keyframes indexes for this effect */
     QVector<int> m_selectedKeyframes;
     int m_activeKeyframe;
     /** @brief if true, keyframe tools will be hidden by default */
     bool m_hideKeyframesByDefault;
-    /** @brief Full shader text (with //!PARAM) pending rebuild in prepareKeyframes */
-    QString m_pendingShaderText;
-    QString m_pendingShaderPath;
     /** @brief if true, the effect's in/out will always be synced to clip in/out */
     bool m_requiresInOut;
     /** @brief true if this is an audio effect, used to prevent unnecessary monitor refresh / timeline invalidate */
@@ -541,12 +493,10 @@ protected:
     const QString animationToPercentage(const QString &inputValue) const;
 
 private:
-    /** @brief Bake all active component expressions into a composite AnimatedRect string and apply to MLT */
-    void bakeRectExpressions(const QString &paramName);
     /** @brief extract individual components for a fake rect from its animation string **/
-    void processFakeRect(const QString &name, const QString &paramValue, const QModelIndex &paramIndex);
+    void processFakeRect(const QString &name, const QModelIndex &paramIndex);
     /** @brief extract individual components for a fake point from its animation string **/
-    void processFakePoint(const QString &name, const QString &paramValue, const QModelIndex &paramIndex);
+    void processFakePoint(const QString &name, const QModelIndex &paramIndex);
 
 Q_SIGNALS:
     void modelChanged();
@@ -560,8 +510,4 @@ Q_SIGNALS:
     void enabledChange(bool enabled);
     void hideKeyframesChange(bool);
     void showEffectZone(ObjectId id, QPair<int, int> inOut, bool checked);
-    /** @brief Emitted when a parameter's expression changes */
-    void expressionChanged(const QString &paramName, const QString &expression);
-    /** @brief Emitted when a parameter's template link changes */
-    void expressionTemplateLinkChanged(const QString &paramName, const QString &templateId);
 };

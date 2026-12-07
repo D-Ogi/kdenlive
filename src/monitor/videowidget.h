@@ -18,9 +18,6 @@
 #include <QThread>
 #include <QTimer>
 
-#include "bin/model/markerlistmodel.hpp"
-#include "definitions.h"
-#include "kdenlivesettings.h"
 #include "scopes/sharedframe.h"
 
 #include <mlt++/MltEvent.h>
@@ -28,7 +25,6 @@
 #include <mlt++/MltProfile.h>
 
 namespace Mlt {
-class Filter;
 class Producer;
 class Consumer;
 } // namespace Mlt
@@ -94,7 +90,7 @@ public:
     int getCurrentPos() const;
     /** @brief Requests a monitor refresh */
     void requestRefresh(bool slowRefresh = false);
-    void setRulerInfo(int duration, const std::shared_ptr<MarkerSortModel> &model = nullptr);
+    void setRulerInfo(int duration);
     MonitorProxy *getControllerProxy();
     bool playZone(bool startFromIn = true, bool loop = false);
     bool loopClip(std::pair<int, int> inOut);
@@ -126,6 +122,10 @@ public:
     void setFixedImageSize(const QSize fixedSize);
     /** @brief Ensure image position on fixed size */
     void updateImagePosition();
+    /** @brief Enable/disable timer to hide mouse cursor in fullscreen */
+    void enableMouseTimer(bool enable);
+    /** @brief Ensure the clip monitor audio levels match the source channels */
+    void updateAudioChannels(int channels);
 
 protected:
     void mouseReleaseEvent(QMouseEvent *event) override;
@@ -161,6 +161,8 @@ public Q_SLOTS:
      *  @returns true is scaling was changed
      */
     bool updateScaling();
+    /** @brief Update aspect ration and colorspace from current project, to be used for mirror monitor */
+    void resetAspect();
 
 Q_SIGNALS:
     void frameDisplayed(const SharedFrame &frame);
@@ -198,6 +200,7 @@ protected:
     int m_maxTextureSize;
     /** @brief For some reason on Qt6 fullscreen switch, image position is not correctly updated, so use this to track state */
     bool refreshZoom{false};
+    bool m_fullScreen{false};
     SharedFrame m_sharedFrame;
     bool m_sendFrame;
     QSemaphore m_analyseSem;
@@ -218,6 +221,7 @@ private:
     QPoint m_panStart;
     QPoint m_dragStart;
     QSemaphore m_initSem;
+    QTimer m_mouseTimer;
     bool m_qmlEvent;
     bool m_swallowDrop{false};
     int m_bckpMax;
@@ -236,6 +240,7 @@ private:
     bool m_isLoopMode;
     int m_loopIn;
     int m_loopOut;
+    int m_audioChannels{-1};
     QPoint m_offset;
     MonitorProxy *m_proxy;
     std::unique_ptr<RenderThread> m_renderThread;
@@ -261,6 +266,8 @@ private:
     bool playZone(int in, int out, bool startFromIn, bool loop, bool zoneMode);
     bool isPaused() const;
     void pause();
+    /** @brief Update the producer speed, and sync the monitorproxy's speed */
+    void setProducerSpeed(double speed);
 
 private Q_SLOTS:
     void resizeVideo(int width, int height);
@@ -269,12 +276,16 @@ private Q_SLOTS:
     void switchRecordState(bool on);
     /** @brief Enforce a zoom refresh, can be useful when switching to/from fullscreen to adjust image size/position */
     void forceRefreshZoom();
+    /** @brief Hide cursor on inactivity over monitor */
+    void blankCursor();
 
 protected:
     void resizeEvent(QResizeEvent *event) override;
     void mousePressEvent(QMouseEvent *) override;
     void mouseMoveEvent(QMouseEvent *) override;
     void keyPressEvent(QKeyEvent *event) override;
+    void focusInEvent(QFocusEvent *event) override;
+    void focusOutEvent(QFocusEvent *event) override;
 };
 
 class RenderThread : public QThread

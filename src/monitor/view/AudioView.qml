@@ -4,39 +4,59 @@
     SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 */
 
+pragma ComponentBehavior: Bound
+
 import QtQuick.Controls
 import QtQuick
+
+import org.kde.ki18n
 
 import org.kde.kdenlive as K
 
 Item {
     id: audioThumb
+    required property K.MonitorProxy monitorController
+    property int viewType: K.SceneType.MonitorSceneAutoMask
+    required property double timeScale
+    required property int duration
+    required property bool forceVisible
     property bool isAudioClip: false
     property bool stateVisible: false
     property int audioZoomHeightRef: isAudioClip ? height / 5 : height / 3.5
     property bool displayAudioZoom: true
     property bool dragButtonsVisible: false
     property bool dirty: false
-    property bool containsMyMouse: thumbMouseArea.containsMouse || audioZoom.containsMouse || clipMonitorRuler.containsMouse || thumbMouseArea.pressed
-    property int clipId: controller.clipId
+    readonly property bool containsMyMouse: thumbMouseArea.containsMouse || audioZoom.containsMouse || thumbMouseArea.pressed
+    readonly property int clipId: monitorController.clipId
+    readonly property bool alwaysShowMonitorAudio: K.KdenliveSettings.alwaysShowMonitorAudio
     state: stateVisible ? "showAudio" : "hideAudio"
+
+    signal zoomOutRuler(int xPos)
+    signal zoomInRuler(int xPos)
+
     onDragButtonsVisibleChanged: {
-        if (!root.alwaysShowAudio) {
+        if (!K.KdenliveSettings.alwaysShowMonitorAudio) {
             if (dragButtonsVisible) {
                 zoomCollapseTimer.stop()
-                state = "showAudio"
-            } else if (controller.clipHasAV) {
+                audioThumb.state = "showAudio"
+            } else if (monitorController.clipHasAV) {
                 zoomCollapseTimer.start()
             }
         }
     }
+    SystemPalette { id: activePalette }
 
     Timer {
         id: zoomCollapseTimer
         interval: 1000; running: false; repeat: false
         onTriggered: {
-            state = "animatedHide"
+            audioThumb.state = "animatedHide"
         }
+    }
+
+    onAlwaysShowMonitorAudioChanged:
+    {
+        refreshView()
     }
 
     onClipIdChanged:
@@ -44,57 +64,54 @@ Item {
         refreshView()
     }
 
+    onForceVisibleChanged:
+    {
+        if (!K.KdenliveSettings.alwaysShowMonitorAudio) {
+            refreshView()
+        }
+    }
+
     function refreshView()
     {
-        audioThumb.isAudioClip = controller.clipType === K.ClipType.Audio
-        audioThumb.stateVisible = (root.alwaysShowAudio && controller.clipHasAV) || audioThumb.isAudioClip
+        audioThumb.isAudioClip = monitorController.clipType === K.ClipType.Audio
+        audioThumb.stateVisible = (monitorController.clipHasAV && (K.KdenliveSettings.alwaysShowMonitorAudio || audioThumb.forceVisible)) || audioThumb.isAudioClip
         checkAudioThumbState()
     }
 
     onContainsMyMouseChanged: {
         if (containsMyMouse) {
-            controller.dragType = '-'
-        }
-        if (!root.alwaysShowAudio) {
-            if (containsMyMouse) {
-                zoomCollapseTimer.stop()
-                state = "showAudio"
-            } else if (controller.clipHasAV) {
-                zoomCollapseTimer.start()
-            }
+            monitorController.dragType = '-'
         }
     }
 
     function checkAudioThumbState()
     {
-        if (!root.alwaysShowAudio) {
+        if (!K.KdenliveSettings.alwaysShowMonitorAudio) {
             zoomCollapseTimer.stop()
-            controller.rulerHeight = root.zoomOffset
+            monitorController.rulerHeight = 0
             if (audioThumb.stateVisible) {
-                state = "showAudio"
+                audioThumb.state = "showAudio"
             } else {
-                state = "hideAudio"
+                audioThumb.state = "hideAudio"
             }
         } else {
             // adjust monitor image size
             if (audioThumb.stateVisible) {
-                controller.rulerHeight = audioThumb.height + root.zoomOffset
-            } else {
-                controller.rulerHeight = root.zoomOffset
+                monitorController.rulerHeight = audioThumb.height
             }
-            state = "showAudio"
+            audioThumb.state = "showAudio"
         }
     }
 
     Label {
         id: clipStreamLabel
-        font: fixedFont
+        font: K.UiUtils.fixedFont
         anchors {
             bottom: audioThumb.isAudioClip ? parent.bottom : parent.top
             horizontalCenter: parent.horizontalCenter
         }
         color: "white"
-        text: controller.clipStream
+        text: audioThumb.monitorController.clipStream
         background: Rectangle {
             color: "#222277"
         }
@@ -132,7 +149,11 @@ Item {
     }]
     K.AudioZoomBar {
         id: audioZoom
-        visible: audioThumb.isAudioClip || controller.clipHasAV
+        monitorController: audioThumb.monitorController
+        duration: audioThumb.duration
+        onZoomInRuler: xpos => audioThumb.zoomInRuler(xpos)
+        onZoomOutRuler: xpos => audioThumb.zoomOutRuler(xpos)
+        visible: audioThumb.isAudioClip || audioThumb.monitorController.clipHasAV
         opacity: audioThumb.dirty ? 0.5 : 1
         anchors.top: parent.top
         height: audioThumb.audioZoomHeightRef
@@ -146,42 +167,42 @@ Item {
             // Audio monitor background
             id: audioBg
             color: Utils.mixColors(activePalette.base, K.KdenliveSettings.thumbColor1, 0.3)
-            opacity: audioThumb.isAudioClip || root.alwaysShowAudio ? 1 : 0.6
+            opacity: audioThumb.isAudioClip || K.KdenliveSettings.alwaysShowMonitorAudio ? 1 : 0.6
             anchors.fill: parent
         }
         Repeater {
             id: streamThumb
-            model: controller.audioStreams.length
-            onCountChanged: {
-                thumbTimer.start()
-            }
+            model: audioThumb.monitorController.audioStreams.length
             property double streamHeight: mainThumbsContainer.height / streamThumb.count
             Item {
                 id: streamContainer
+                required property int index
                 anchors.left: parent.left
                 anchors.right: parent.right
-                property int channelsInStream: controller.audioChannels[model.index]
+                property int channelsInStream: audioThumb.monitorController.audioChannels[streamContainer.index]
                 property double channelHeight: streamThumb.streamHeight / channelsInStream
-                y: model.index * streamThumb.streamHeight
+                y: streamContainer.index * streamThumb.streamHeight
                 height: streamThumb.streamHeight
                 // Normal color for the audio wave // top channel
                 Repeater {
-                    model: channelsInStream
+                    model: streamContainer.channelsInStream
                     Rectangle {
-                        y: channelHeight * model.index
-                        height: channelHeight - 2
-                        anchors.right: parent.right
-                        anchors.left: parent.left
-                        color: model.index %2 == 0 ? K.KdenliveSettings.thumbColor1 : K.KdenliveSettings.thumbColor2
+                        id: channelBackground
+                        required property int index
+                        y: streamContainer.channelHeight * channelBackground.index
+                        height: streamContainer.channelHeight - 2
+                        anchors.right: streamContainer.right
+                        anchors.left: streamContainer.left
+                        color: index %2 == 0 ? K.KdenliveSettings.thumbColor1 : K.KdenliveSettings.thumbColor2
                     }
                 }
                 // Highlight color for the selected wave part
                 Rectangle {
-                    x: controller.zoneIn * timeScale - (audioThumb.width / root.zoomFactor * root.zoomStart)
-                    width: (controller.zoneOut - controller.zoneIn) * timeScale
+                    x: audioThumb.monitorController.zoneIn * audioThumb.timeScale - (audioThumb.width / audioThumb.monitorController.timeZoomFactor * audioThumb.monitorController.timeZoomOffset)
+                    width: (audioThumb.monitorController.zoneOut - audioThumb.monitorController.zoneIn) * audioThumb.timeScale
                     height: streamThumb.streamHeight - 2
                     color:  Utils.mixColors(K.KdenliveSettings.thumbColor1, activePalette.highlight, 0.6)
-                    visible: controller.zoneOut > controller.zoneIn
+                    visible: audioThumb.monitorController.zoneOut > audioThumb.monitorController.zoneIn
                 }
                 K.TimelineWaveform {
                     id: waveform
@@ -190,14 +211,14 @@ Item {
                     isOpaque: false
                     height: streamThumb.streamHeight
                     channels: streamContainer.channelsInStream
-                    binId: controller.clipId
-                    audioStream: controller.audioStreams[model.index]
+                    binId: audioThumb.monitorController.clipId
+                    audioStream: audioThumb.monitorController.audioStreams[streamContainer.index]
                     format: K.KdenliveSettings.displayallchannels
                     normalize: K.KdenliveSettings.normalizechannels
-                    property int aClipDuration: root.duration + 1
-                    scaleFactor: audioThumb.width / aClipDuration / root.zoomFactor
-                    waveInPoint: waveform.aClipDuration * root.zoomStart
-                    waveOutPoint: waveform.aClipDuration * (root.zoomStart + root.zoomFactor)
+                    property int aClipDuration: audioThumb.duration + 1
+                    scaleFactor: audioThumb.width / aClipDuration / audioThumb.monitorController.timeZoomFactor
+                    waveInPoint: waveform.aClipDuration * audioThumb.monitorController.timeZoomOffset
+                    waveOutPoint: waveform.aClipDuration * (audioThumb.monitorController.timeZoomOffset + audioThumb.monitorController.timeZoomFactor)
                     fgColorEven: "#00000000" //K.KdenliveSettings.thumbColor1
                     fgColorOdd: "#00000000" //K.KdenliveSettings.thumbColor2
                     bgColorEven: audioBg.color //"#00000000"
@@ -206,11 +227,13 @@ Item {
                         id: centerLinesContainer
                         model: streamContainer.channelsInStream
                         Item {
+                            id: channelCenterLines
+                            required property int index
                             anchors.fill: parent
                             // Channel center line
                             Rectangle {
                                 width: parent.width
-                                y: K.KdenliveSettings.displayallchannels ? model.index * streamContainer.channelHeight + streamContainer.channelHeight / 2 - 0.5 : streamContainer.height / 2 - 0.5
+                                y: K.KdenliveSettings.displayallchannels ? channelCenterLines.index * streamContainer.channelHeight + streamContainer.channelHeight / 2 - 0.5 : streamContainer.height / 2 - 0.5
                                 height: 1
                                 opacity: 0.4
                                 color: audioBg.color
@@ -219,8 +242,8 @@ Item {
                             Rectangle {
                                 width: parent.width
                                 height: 1
-                                y: model.index * streamContainer.channelHeight - 0.5
-                                visible: model.index > 0 && K.KdenliveSettings.displayallchannels
+                                y: channelCenterLines.index * streamContainer.channelHeight - 0.5
+                                visible: channelCenterLines.index > 0 && K.KdenliveSettings.displayallchannels
                                 color: activePalette.base
                             }
                         }
@@ -231,7 +254,7 @@ Item {
                     width: parent.width
                     y: waveform.y - 1
                     height: 2
-                    visible: model.index > 0 || !audioThumb.isAudioClip
+                    visible: streamContainer.index > 0 || !audioThumb.isAudioClip
                     color: activePalette.base
                 }
             }
@@ -241,7 +264,7 @@ Item {
             color: "red"
             width: 2
             height: streamThumb.streamHeight * streamThumb.count
-            x: controller.position * timeScale - (audioThumb.width / root.zoomFactor * root.zoomStart)
+            x: audioThumb.monitorController.position * audioThumb.timeScale - (audioThumb.width / audioThumb.monitorController.timeZoomFactor * audioThumb.monitorController.timeZoomOffset)
         }
     }
     MouseArea {
@@ -266,12 +289,9 @@ Item {
                 mouse.accepted = false
                 return
             }
-            root.seeking = true
-            root.captureRightClick = true
             var pos = Math.max(mouseX, 0)
-            root.mouseRulerPos = mouseX
-            pos += audioThumb.width / root.zoomFactor * root.zoomStart
-            controller.setPosition(Math.min(pos / root.timeScale, root.duration));
+            pos += audioThumb.width / audioThumb.monitorController.timeZoomFactor * audioThumb.monitorController.timeZoomOffset
+            audioThumb.monitorController.setPosition(Math.min(pos / audioThumb.timeScale, audioThumb.duration));
         }
         onPositionChanged: mouse => {
             if (!(mouse.modifiers & Qt.ShiftModifier) && audioThumb.isAudioClip && mouseY < audioZoom.height) {
@@ -279,19 +299,9 @@ Item {
                 return
             }
             if (mouse.modifiers & Qt.ShiftModifier || pressed) {
-                var pos = Math.max(mouseX, 0)
-                root.mouseRulerPos = mouseX
-                pos += audioThumb.width / root.zoomFactor * root.zoomStart
-                controller.setPosition(Math.min(pos / root.timeScale, root.duration));
-            }
-        }
-        onReleased: {
-            root.seeking = false
-            root.captureRightClick = false
-        }
-        onDoubleClicked: {
-            if (audioThumb.dirty) {
-                controller.refreshAudio()
+                let pos = Math.max(mouseX, 0)
+                pos += audioThumb.width / audioThumb.monitorController.timeZoomFactor * audioThumb.monitorController.timeZoomOffset
+                audioThumb.monitorController.setPosition(Math.min(pos / audioThumb.timeScale, audioThumb.duration));
             }
         }
 
@@ -303,10 +313,10 @@ Item {
                 }
                 if (wheel.angleDelta.y < 0) {
                     // zoom out
-                    clipMonitorRuler.zoomOutRuler(wheel.x)
+                    audioThumb.zoomOutRuler(wheel.x)
                 } else {
                     // zoom in
-                    clipMonitorRuler.zoomInRuler(wheel.x)
+                    audioThumb.zoomInRuler(wheel.x)
                 }
             } else {
                 wheel.accepted = false
@@ -314,9 +324,22 @@ Item {
 
         }
     }
-    ToolTip {
-        text: audioThumb.dirty ? i18n("Audio wave not synced. Double click to update") : ""
-        delay: 1000
-        visible: thumbMouseArea.containsMouse
+    Rectangle {
+        visible: audioThumb.dirty
+        width: K.UiUtils.baseSizeMedium * 3
+        anchors.left: parent.left
+        anchors.bottom: parent.bottom
+        anchors.leftMargin: 6
+        anchors.bottomMargin: 6
+        height: width
+        radius: 4
+        color: audioRefresh.hovered ? activePalette.highlight : Qt.rgba(activePalette.base.r, activePalette.base.g, activePalette.base.b, 0.5)
+        K.MonitorToolButton {
+            id: audioRefresh
+            hoverEnabled: true
+            iconName: "view-refresh"
+            toolTipText: KI18n.i18n("Click to refresh audio waveform")
+            onClicked: audioThumb.monitorController.refreshAudio()
+        }
     }
 }

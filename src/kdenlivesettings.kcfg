@@ -163,9 +163,22 @@
       <default>false</default>
     </entry>
 
-    <entry name="assetsInfoHeight" type="Double">
-      <label>Height of the info box.</label>
-      <default>0</default>
+    <entry name="effectsInfoHeight" type="String">
+      <label>Splitter data for height of the info box.</label>
+      <default></default>
+    </entry>
+    <entry name="showEffectsInfo" type="Bool">
+      <label>Shall we show the info box.</label>
+      <default>false</default>
+    </entry>
+
+    <entry name="transitionsInfoHeight" type="String">
+      <label>Splitter data for height of the info box.</label>
+      <default></default>
+    </entry>
+    <entry name="showTransitionsInfo" type="Bool">
+      <label>Shall we show the info box.</label>
+      <default>false</default>
     </entry>
 
     <entry name="disable_effect_parameters" type="Bool">
@@ -323,7 +336,7 @@
 
     <entry name="renderDeinterlacer" type="String">
     <label>default deinterlacer.</label>
-      <default>onefield</default>
+      <default>yadif</default>
     </entry>
 
     <entry name="vaapiEnabled" type="Bool">
@@ -361,6 +374,10 @@
     <entry name="defaultkeyframeinterp" type="Int">
       <label>Default interpolation for keyframes.</label>
       <default>1</default>
+    </entry>
+    <entry name="usepreviouskeyframeinterp" type="Bool">
+      <label>Use previous keyframe interpolation for new keyframes.</label>
+      <default>true</default>
     </entry>
     <entry name="timelinechunks" type="Int">
       <label>Default size of video chunks for timeline preview.</label>
@@ -439,6 +456,11 @@
     <entry name="pauseonseek" type="Bool">
       <label>Pause playback when seeking.</label>
       <default>true</default>
+    </entry>
+
+    <entry name="rewindOnStop" type="Bool">
+      <label>Return playhead to start position when stopping playback.</label>
+      <default>false</default>
     </entry>
 
     <entry name="seekonaddeffect" type="Bool">
@@ -613,6 +635,10 @@
       <label>Play/pause monitor on click.</label>
       <default>true</default>
     </entry>
+    <entry name="mirrorMonitorOnFullscreen" type="Bool">
+      <label>Whether to mirror the monitor on fullscreen instead of moving it.</label>
+      <default>false</default>
+    </entry>
     <entry name="fullscreen_monitor" type="String">
       <label>Monitor used for fullscreen output.</label>
       <default></default>
@@ -664,6 +690,12 @@
       <default></default>
     </entry>
 
+    <entry name="safeFFmpegParams" type="StringList">
+      <label>Custom safe known parameters for ffmpeg.</label>
+      <default></default>
+    </entry>
+
+
     <entry name="ffplaypath" type="Path">
       <label>FFplay / avplay binary path.</label>
       <default></default>
@@ -709,6 +741,12 @@
       <default>true</default>
     </entry>
 
+    <entry name="lowMemoryThreshold" type="Int">
+      <label>Show a warning when the free memory during rendering is below this value (in MB), 0 calculates it automatically from the render</label>
+      <default>0</default>
+      <min>0</min>
+    </entry>
+
     <entry name="lastCacheCheck" type="DateTime">
       <label>Kdenlive will check every 2 weeks on startup if the cached data exceeds the defined maxcachesize. This is the last checked date</label>
       <default></default>
@@ -719,14 +757,9 @@
       <default></default>
     </entry>
 
-    <entry name="customprojectfolder" type="Bool">
-      <label>Don't use default XDG folders to store project files.</label>
-      <default>false</default>
-    </entry>
-
-    <entry name="sameprojectfolder" type="Bool">
-      <label>Use the parent folder of the *.kdenlive file to store project files.</label>
-      <default>false</default>
+    <entry name="defaultprojectstoragetype" type="Int">
+      <label>Default location for project file storage.</label>
+      <default>1</default>
     </entry>
 
     <entry name="capturetoprojectfolder" type="Int">
@@ -779,6 +812,11 @@
       <default></default>
     </entry>
 
+    <entry name="defaultvideoapp" type="String">
+      <label>Default video editing application name.</label>
+      <default></default>
+    </entry>
+
     <entry name="nice_tasks" type="Bool">
       <label>Use lower CPU priority for proxy and transcode tasks</label>
       <default>true</default>
@@ -824,6 +862,11 @@
     <entry name="audiocapturesamplerate" type="Int">
       <label>Audio capture sample rate</label>
       <default>48000</default>
+    </entry>
+
+    <entry name="audiocapturesampleformat" type="Int">
+      <label>Audio capture sample format</label>
+      <default>2</default>
     </entry>
 
     <entry name="defaultcapture" type="Int">
@@ -1063,10 +1106,19 @@
       <label>The default guide categories.</label>
       <default></default>
     </entry>
+    <entry name="projectBinTags" type="StringList">
+      <label>The default Project Bin tag categories.</label>
+      <default></default>
+    </entry>
 
     <entry name="tagsintimeline" type="Bool">
       <label>Show color tags in timeline.</label>
       <default>true</default>
+    </entry>
+
+    <entry name="timelinemousezoomonplayhead" type="Bool">
+      <label>Mouse zoom on timeline based on playhead position, not mouse position.</label>
+      <default>false</default>
     </entry>
 
     <entry name="transitionfollowcursor" type="Bool">
@@ -1234,6 +1286,31 @@
       <default>#2ed172</default>
     </entry>
 
+    <entry name="videoColor" type="Color">
+      <label>Color for video clips in the timeline.</label>
+      <default>#00000000</default>
+    </entry>
+
+    <entry name="audioColor" type="Color">
+      <label>Color for audio clips in the timeline.</label>
+      <default>#00000000</default>
+    </entry>
+
+    <entry name="titleColor" type="Color">
+      <label>Color for title clips in the timeline.</label>
+      <default>#00000000</default>
+    </entry>
+
+    <entry name="imageColor" type="Color">
+      <label>Color to draw image clips in the timeline.</label>
+      <default>#00000000</default>
+    </entry>
+    
+    <entry name="slideshowColor" type="Color">
+      <label>Color for slideshow clips in the timeline.</label>
+      <default>#00000000</default>
+    </entry>
+
     <entry name="overlayColor" type="Color">
       <label>Color to draw the monitor overlay guides.</label>
       <default>#00ffff</default>
@@ -1383,11 +1460,19 @@
     </entry>
     <entry name="favorite_transitions" type="StringList">
       <label>List of favorite transitions ids.</label>
-      <default>wipe,qtblend</default>
+      <default>dissolve,qtblend</default>
     </entry>
     <entry name="selected_effecttab" type="Int">
       <label>Last opened tab in effects list.</label>
       <default>0</default>
+    </entry>
+    <entry name="effectViewAsIcon" type="Bool">
+      <label>Show effects as icon list.</label>
+      <default>false</default>
+    </entry>
+    <entry name="transitionViewAsIcon" type="Bool">
+      <label>Show transitions as icon list.</label>
+      <default>false</default>
     </entry>
     </group>
   <group name="startup">

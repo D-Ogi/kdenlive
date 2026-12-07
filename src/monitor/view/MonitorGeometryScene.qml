@@ -3,8 +3,12 @@
     SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 */
 
+pragma ComponentBehavior: Bound
+
 import QtQuick 2.15
 import QtQuick.Shapes 1.15
+
+import org.kde.ki18n
 
 import org.kde.kdenlive as K
 import "ResizeLogic.js" as ResizeLogic
@@ -17,6 +21,8 @@ Item {
 
     // default size, but scalable by user
     height: 300; width: 400
+    required property K.MonitorProxy controller
+    property int viewType: K.SceneType.MonitorSceneGeometry
     property string comment
     property string framenum
     property rect framesize: _framesize
@@ -25,27 +31,16 @@ Item {
     property rect _framesize
     property rect pendingFramesize // : Qt.rect(0, 0, 0, 0)
     property point profile: controller.profile
-    property int overlayType: controller.overlayType
     property point center
     property double scalex
     property double scaley
-    property bool captureRightClick: false
-    property bool seeking: false
-    // Zoombar properties
-    property double zoomStart: 0
-    property double zoomFactor: 1
-    property int zoomOffset: 0
-    property bool showZoomBar: false
     property double offsetx : 0
     property double offsety : 0
     property double lockratio : -1
-    property double timeScale: 1
-    property double frameSize: 10
     property int duration: 300
-    property real baseUnit: fontMetrics.font.pixelSize * 0.8
-    property int mouseRulerPos: 0
     property bool rotatable: false
     property double rect_rotation: _rotation
+    property point rect_anchor: Qt.point(0.5, 0.5)
     // private property used to prevent circular updates when frame is transformed via Monitor, the change is signaled to cpp, 
     // it updates its model and calls us back to update the Monitor
     property double _rotation: 0
@@ -60,6 +55,11 @@ Item {
             canvas.requestPaint()
         }
     }
+    onRect_anchorChanged: {
+        console.log('RECT ANCHOR CHANGED TO: ', rect_anchor)
+        updateRotationAnchor()
+    }
+
     onFramesizeChanged: {
         if (!(transformedFrame.isResizing || transformedFrame.isMoving)) _framesize = framesize
     }
@@ -68,13 +68,14 @@ Item {
     property int requestedKeyFrame: 0
     property var centerPoints: []
     property var centerPointsTypes: []
+    enum RotationAnchorModes { Center, TopLeft }
+    property string rotationAnchorMode: MonitorGeometryScene.RotationAnchorModes.Center
     signal effectChanged(rect frame)
     signal centersChanged()
     signal effectRotationChanged(double rotation)
 
     Component.onCompleted: {
-      // adjust monitor image size if audio thumb is displayed
-        controller.rulerHeight = root.zoomOffset
+        controller.rulerHeight = 0
     }
 
     function updatePoints(types, points) {
@@ -99,15 +100,11 @@ Item {
       }
       return SnappingLogic.getSnappedRect(frameRect, rotationAngle, K.KdenliveSettings.monitorGridH, K.KdenliveSettings.monitorGridV)
     }
-
-    function updateClickCapture() {
-        root.captureRightClick = false
-    }
     
     function shouldFlipText(rotationAngle) {
         // Flip text when rotation is between 90-270 degrees to prevent upside-down text
         // Direction/sign of the rotation does not matter for this purpose
-        var normalizedRotation = Math.abs(rotationAngle)
+        const normalizedRotation = Math.abs(rotationAngle)
         return normalizedRotation >= 90 && normalizedRotation <= 270
     }
 
@@ -117,11 +114,11 @@ Item {
         if (root.centerPoints.length === 0) {
             return -1
         }
-        var mouseInRoot = sourceItem.mapToItem(root, mouseX, mouseY)
-        for (var i = 0; i < root.centerPoints.length; i++) {
-            var localPoint = Qt.point(root.centerPoints[i].x * root.scalex, root.centerPoints[i].y * root.scaley)
-            var mappedPoint = frame.mapToItem(transformedFrame, localPoint.x, localPoint.y)
-            var handleInRoot = transformedFrame.mapToItem(root, mappedPoint.x, mappedPoint.y)
+        const mouseInRoot = sourceItem.mapToItem(root, mouseX, mouseY)
+        for (let i = 0; i < root.centerPoints.length; i++) {
+            const localPoint = Qt.point(root.centerPoints[i].x * root.scalex, root.centerPoints[i].y * root.scaley)
+            const mappedPoint = frame.mapToItem(transformedFrame, localPoint.x, localPoint.y)
+            const handleInRoot = transformedFrame.mapToItem(root, mappedPoint.x, mappedPoint.y)
             if (Math.abs(handleInRoot.x - mouseInRoot.x) <= canvas.handleSize && Math.abs(handleInRoot.y - mouseInRoot.y) <= canvas.handleSize) {
                 return i
             }
@@ -129,17 +126,14 @@ Item {
         return -1
     }
 
-    onDurationChanged: {
-        clipMonitorRuler.updateRuler()
-    }
-    onWidthChanged: {
-        clipMonitorRuler.updateRuler()
+    function updateRotationAnchor()
+    {
+        transformedFrame.rotationAnchorX = transformedFrame.width * root.rect_anchor.x;
+        transformedFrame.rotationAnchorY = transformedFrame.height * root.rect_anchor.y;
+        console.log("updated rotation anchor to", transformedFrame.rotationAnchorX, transformedFrame.rotationAnchorY, "mode", root.rotationAnchorMode, "MonitorGeometryScene.RotationAnchorModes.TopLeft", MonitorGeometryScene.RotationAnchorModes.TopLeft);
     }
 
-    FontMetrics {
-        id: fontMetrics
-        font.family: "Arial"
-    }
+    onRotationAnchorModeChanged: updateRotationAnchor()
 
     Canvas {
       id: canvas
@@ -148,7 +142,7 @@ Item {
       height: root.height
       anchors.centerIn: root
       contextType: "2d";
-      handleSize: root.baseUnit / 2
+      handleSize: K.UiUtils.baseSizeMedium / 2
       renderStrategy: Canvas.Threaded;
       onPaint:
       {
@@ -158,11 +152,11 @@ Item {
             context.fillStyle = Qt.rgba(1, 0, 0, 1)
             context.lineWidth = 1
             context.setLineDash([3,3])
-            var p1 = convertPoint(root.centerPoints[0])
+            let p1 = convertPoint(root.centerPoints[0])
             context.moveTo(p1.x, p1.y)
             context.clearRect(0,0, width, height);
             if (!root.disableHandles) {
-              for(var i = 0; i < root.centerPoints.length; i++)
+              for(let i = 0; i < root.centerPoints.length; i++)
               {
                 context.translate(p1.x, p1.y)
                 context.rotate(Math.PI/4);
@@ -170,9 +164,10 @@ Item {
                 context.fillRect(0, - handleSize, 1, 2 * handleSize);
                 context.rotate(-Math.PI/4);
                 context.translate(-p1.x, -p1.y)
+                let end = convertPoint(root.centerPoints[0])
                 if (i + 1 < root.centerPoints.length)
                 {
-                    var end = convertPoint(root.centerPoints[i + 1])
+                    end = convertPoint(root.centerPoints[i + 1])
 
                     if (root.centerPointsTypes.length != root.centerPoints.length || root.centerPointsTypes[i] == 0) {
                         context.lineTo(end.x, end.y)
@@ -180,18 +175,18 @@ Item {
                         continue
                     }
 
-                    var j = i - 1
+                    let j = i - 1
                     if (j < 0) {
                         j = 0
                     }
-                    var pre = convertPoint(root.centerPoints[j])
+                    const pre = convertPoint(root.centerPoints[j])
                     j = i + 2
                     if (j >= root.centerPoints.length) {
                         j = root.centerPoints.length - 1
                     }
-                    var post = convertPoint(root.centerPoints[j])
-                    var c1 = substractPoints(end, pre, 6.0)
-                    var c2 = substractPoints(p1, post, 6.0)
+                    const post = convertPoint(root.centerPoints[j])
+                    let c1 = substractPoints(end, pre, 6.0)
+                    let c2 = substractPoints(p1, post, 6.0)
                     c1 = addPoints(c1, p1)
                     c2 = addPoints(c2, end)
                     context.bezierCurveTo(c1.x, c1.y, c2.x, c2.y, end.x, end.y);
@@ -208,26 +203,26 @@ Item {
 
     function convertPoint(p)
     {
-        var x = frame.x + p.x * root.scalex
-        var y = frame.y + p.y * root.scaley
+        const x = frame.x + p.x * root.scalex
+        const y = frame.y + p.y * root.scaley
         return Qt.point(x,y);
     }
     function addPoints(p1, p2)
     {
-        var x = p1.x + p2.x
-        var y = p1.y + p2.y
+        const x = p1.x + p2.x
+        const y = p1.y + p2.y
         return Qt.point(x,y);
     }
     function distance(p1, p2)
     {
-        var x = p1.x + p2.x
-        var y = p1.y + p2.y
+        const x = p1.x + p2.x
+        const y = p1.y + p2.y
         return Math.sqrt(Math.pow(p2.x - p1.x, 2) + Math.pow(p2.y - p1.y, 2));
     }
     function substractPoints(p1, p2, f)
     {
-        var x = (p1.x - p2.x) / f
-        var y = (p1.y - p2.y) / f
+        const x = (p1.x - p2.x) / f
+        const y = (p1.y - p2.y) / f
         return Qt.point(x,y);
     }
   }
@@ -245,13 +240,14 @@ Item {
         K.MonitorOverlay {
             anchors.fill: frame
             color: K.KdenliveSettings.overlayColor
-            overlayType: root.overlayType
+            overlayType: root.controller.overlayType
         }
         K.MonitorSafeZone {
             id: safeZone
             anchors.fill: frame
             color: K.KdenliveSettings.safeColor
-            showSafeZone: controller.showSafezone
+            showSafeZone: root.controller.showSafezone
+            profile: root.controller.profile
         }
 
         Repeater {
@@ -284,7 +280,7 @@ Item {
         anchors.bottomMargin: clipMonitorRuler.height
         hoverEnabled: true
         acceptedButtons: Qt.LeftButton
-        cursorShape: handleContainsMouse ? Qt.PointingHandCursor : (moveArea.containsMouse && !controller.cursorOutsideEffect) ? Qt.SizeAllCursor : Qt.ArrowCursor
+        cursorShape: handleContainsMouse ? Qt.PointingHandCursor : (moveArea.containsMouse && !root.controller.cursorOutsideEffect) ? Qt.SizeAllCursor : Qt.ArrowCursor
         readonly property bool handleContainsMouse: {
               if (isMoving) {
                   return true
@@ -293,7 +289,7 @@ Item {
                   root.requestedKeyFrame = -1
                   return false
               }
-              var idx = getHandleIndexAtMouse(mouseX, mouseY, global)
+              const idx = root.getHandleIndexAtMouse(mouseX, mouseY, global)
               root.requestedKeyFrame = idx
               return idx !== -1
         }
@@ -309,9 +305,9 @@ Item {
                     root.centerPoints[root.requestedKeyFrame].x = (mouseX - frame.x) / root.scalex;
                     root.centerPoints[root.requestedKeyFrame].y = (mouseY - frame.y) / root.scaley;
                   } else {
-                    var positionInFrame = mapToItem(frame, mouse.x, mouse.y)
-                    var logicalPosition = Qt.point(positionInFrame.x / root.scalex, positionInFrame.y / root.scaley)
-                    var adjustedMouse = getSnappedPoint(logicalPosition)
+                    const positionInFrame = mapToItem(frame, mouse.x, mouse.y)
+                    const logicalPosition = Qt.point(positionInFrame.x / root.scalex, positionInFrame.y / root.scaley)
+                    const adjustedMouse = root.getSnappedPoint(logicalPosition)
                     root.centerPoints[root.requestedKeyFrame].x = adjustedMouse.x;
                     root.centerPoints[root.requestedKeyFrame].y = adjustedMouse.y;
                   }
@@ -321,32 +317,30 @@ Item {
         }
 
         onPressed: mouse => {
-            root.captureRightClick = true
             if (mouse.button & Qt.LeftButton) {
                 if (mouse.modifiers & Qt.AltModifier) {
-                    controller.switchFocusClip()
+                    root.controller.switchFocusClip()
                 } else if (root.requestedKeyFrame >= 0 && !isMoving) {
-                    controller.seekToKeyframe(root.requestedKeyFrame, 0);
+                    root.controller.seekToKeyframe(root.requestedKeyFrame, 0);
                 }
             }
             isMoving = false
         }
         onDoubleClicked: {
-            controller.addRemoveKeyframe()
+            root.controller.addRemoveKeyframe()
         }
         onReleased: {
-            root.captureRightClick = false
             root.requestedKeyFrame = -1
             isMoving = false;
         }
         onEntered: {
-            controller.setWidgetKeyBinding(xi18nc("@info:whatsthis","<shortcut>Double click</shortcut> to add a keyframe, <shortcut>Shift drag</shortcut> for proportional rescale, <shortcut>Ctrl drag</shortcut> for center-based rescale, <shortcut>Hover right</shortcut> for toolbar, <shortcut>Click</shortcut> on a center to seek to its keyframe"));
+            root.controller.setWidgetKeyBinding(KI18n.xi18nc("@info:whatsthis","<shortcut>Double click</shortcut> to add a keyframe, <shortcut>Shift drag</shortcut> for proportional rescale, <shortcut>Ctrl drag</shortcut> for center-based rescale, <shortcut>Hover right</shortcut> for toolbar, <shortcut>Click</shortcut> on a center to seek to its keyframe"));
         }
         onExited: {
-            controller.setWidgetKeyBinding();
+            root.controller.setWidgetKeyBinding();
         }
         onWheel: wheel => {
-            controller.seek(wheel.angleDelta.x + wheel.angleDelta.y, wheel.modifiers)
+            root.controller.seek(wheel.angleDelta.x + wheel.angleDelta.y, wheel.modifiers)
         }
     }
 
@@ -363,8 +357,8 @@ Item {
         x: frame.x + root.pendingFramesize.x * root.scalex
         y: frame.y + root.pendingFramesize.y * root.scaley
         transform: Rotation {
-            origin.x: pendingFrame.width/2
-            origin.y: pendingFrame.height/2
+            origin.x: pendingFrame.width * root.rect_anchor.x
+            origin.y: pendingFrame.height * root.rect_anchor.y
             angle: root.pendingRotation
         }
         antialiasing: true
@@ -379,7 +373,7 @@ Item {
                 horizontalCenter: pendingFrame.horizontalCenter
             }
             text: Math.round(root.pendingRotation) + "°"
-            flipText: shouldFlipText(root.pendingRotation)
+            flipText: root.shouldFlipText(root.pendingRotation)
         }
         
         // Position label
@@ -389,11 +383,11 @@ Item {
             anchors {
                 top: pendingFrame.top
                 left: pendingFrame.left
-                topMargin: 2 * Math.min(1.5 * root.baseUnit, root.baseUnit * pendingFramesize.height / pendingFramesize.width)
-                leftMargin: 2 * root.baseUnit
+                topMargin: 2 * Math.min(1.5 * K.UiUtils.baseSizeMedium, K.UiUtils.baseSizeMedium * root.pendingFramesize.height / root.pendingFramesize.width)
+                leftMargin: 2 * K.UiUtils.baseSizeMedium
             }
-            text: pendingFramesize.x.toFixed(0) + " x " + pendingFramesize.y.toFixed(0)
-            flipText: shouldFlipText(root.pendingRotation)
+            text: root.pendingFramesize.x.toFixed(0) + " x " + root.pendingFramesize.y.toFixed(0)
+            flipText: root.shouldFlipText(root.pendingRotation)
         }
 
         // Size label
@@ -403,11 +397,11 @@ Item {
             anchors {
                 bottom: pendingFrame.bottom
                 right: pendingFrame.right
-                bottomMargin: 2 * Math.min(1.5 * root.baseUnit, root.baseUnit * pendingFramesize.height / pendingFramesize.width)
-                rightMargin: 2 * root.baseUnit
+                bottomMargin: 2 * Math.min(1.5 * K.UiUtils.baseSizeMedium, K.UiUtils.baseSizeMedium * root.pendingFramesize.height / root.pendingFramesize.width)
+                rightMargin: 2 * K.UiUtils.baseSizeMedium
             }
-            text: pendingFramesize.width.toFixed(0) + " x " + pendingFramesize.height.toFixed(0)
-            flipText: shouldFlipText(root.pendingRotation)
+            text: root.pendingFramesize.width.toFixed(0) + " x " + root.pendingFramesize.height.toFixed(0)
+            flipText: root.shouldFlipText(root.pendingRotation)
         }
     }
 
@@ -417,23 +411,28 @@ Item {
         property bool isMoving: false
         property bool isResizing: false
         property bool isRotating: false
-        property int smallRectMargin: transformedFrame.width < 2 * root.baseUnit || transformedFrame.height < 2 * root.baseUnit ? root.baseUnit : 0
-        property double handlesBottomMargin: root.height - clipMonitorRuler.height - transformedFrame.y - transformedFrame.height < root.baseUnit/2 ? 0 : -root.baseUnit/2 - smallRectMargin
-        property double handlesRightMargin: root.width - transformedFrame.x - transformedFrame.width < root.baseUnit/2 ? 0 : -root.baseUnit/2 - smallRectMargin
-        property double handlesTopMargin: transformedFrame.y < root.baseUnit/2 ? 0 : -root.baseUnit/2 - smallRectMargin
-        property double handlesLeftMargin: transformedFrame.x < root.baseUnit/2 ? 0 : -root.baseUnit/2 - smallRectMargin
+        property int smallRectMargin: transformedFrame.width < 2 * K.UiUtils.baseSizeMedium || transformedFrame.height < 2 * K.UiUtils.baseSizeMedium ? K.UiUtils.baseSizeMedium : 0
+        property double handlesBottomMargin: root.height - clipMonitorRuler.height - transformedFrame.y - transformedFrame.height < K.UiUtils.baseSizeMedium/2 ? 0 : -K.UiUtils.baseSizeMedium/2 - smallRectMargin
+        property double handlesRightMargin: root.width - transformedFrame.x - transformedFrame.width < K.UiUtils.baseSizeMedium/2 ? 0 : -K.UiUtils.baseSizeMedium/2 - smallRectMargin
+        property double handlesTopMargin: transformedFrame.y < K.UiUtils.baseSizeMedium/2 ? 0 : -K.UiUtils.baseSizeMedium/2 - smallRectMargin
+        property double handlesLeftMargin: transformedFrame.x < K.UiUtils.baseSizeMedium/2 ? 0 : -K.UiUtils.baseSizeMedium/2 - smallRectMargin
+        property double rotationAnchorX: width / 2
+        property double rotationAnchorY: height / 2
 
         x: frame.x + root._framesize.x * root.scalex
         y: frame.y + root._framesize.y * root.scaley
         width: root._framesize.width * root.scalex
         height: root._framesize.height * root.scaley
-        enabled: controller.isKeyframe || K.KdenliveSettings.autoKeyframe
+        enabled: root.controller.isKeyframe || K.KdenliveSettings.autoKeyframe
         color: "transparent"
         border.color: root.disableHandles ? 'transparent' : "#ff0000"
         opacity: (isMoving || isResizing || isRotating) ? 0 : 1
+        onWidthChanged: root.updateRotationAnchor()
+        onHeightChanged: root.updateRotationAnchor()
+
         transform: Rotation {
-            origin.x: transformedFrame.width/2
-            origin.y: transformedFrame.height/2
+            origin.x: transformedFrame.rotationAnchorX
+            origin.y: transformedFrame.rotationAnchorY
             angle: root._rotation
         }
         antialiasing: true
@@ -469,6 +468,48 @@ Item {
                 }
             }
         }
+        // Rotation anchor indicator
+        Shape {
+            anchors.fill: parent
+            //visible: transformedFrame.isRotating
+            ShapePath {
+                strokeColor: "red"
+                strokeWidth: 2
+                fillColor: "transparent"
+                // Circle using PathAngleArc
+                PathMove {
+                    x: transformedFrame.rotationAnchorX + 8
+                    y: transformedFrame.rotationAnchorY
+                }
+                PathAngleArc {
+                    centerX: transformedFrame.rotationAnchorX
+                    centerY: transformedFrame.rotationAnchorY
+                    radiusX: 8
+                    radiusY: 8
+                    startAngle: 0
+                    sweepAngle: 360
+                }
+                // Horizontal line of the cross
+                PathMove {
+                    x: transformedFrame.rotationAnchorX - 10
+                    y: transformedFrame.rotationAnchorY
+                }
+                PathLine {
+                    x: transformedFrame.rotationAnchorX + 10
+                    y: transformedFrame.rotationAnchorY
+                }
+                // Vertical line of the cross
+                PathMove {
+                    x: transformedFrame.rotationAnchorX
+                    y: transformedFrame.rotationAnchorY - 10
+                }
+                PathLine {
+                    x: transformedFrame.rotationAnchorX
+                    y: transformedFrame.rotationAnchorY + 10
+                }
+            }
+        }
+
         MouseArea {
           id: moveArea
           anchors.fill: parent
@@ -486,7 +527,7 @@ Item {
                   root.requestedKeyFrame = -1
                   return false
               }
-              var idx = getHandleIndexAtMouse(mouseX, mouseY, moveArea)
+              const idx = root.getHandleIndexAtMouse(mouseX, mouseY, moveArea)
               root.requestedKeyFrame = idx
               return idx !== -1
           }
@@ -494,8 +535,7 @@ Item {
             if (mouse.button & Qt.LeftButton) {
                 if (mouse.modifiers & Qt.AltModifier) {
                     mouse.accepted = true
-                    root.captureRightClick = true
-                    controller.switchFocusClip()
+                    root.controller.switchFocusClip()
                     return;
                 } else if (handleContainsMouse) {
                     // Moving to another keyframe
@@ -503,19 +543,17 @@ Item {
                     return
                 } else {
                     // Ok, get ready for the move
-                    root.pendingFramesize = _framesize
+                    root.pendingFramesize = root._framesize
                     root.pendingRotation = root._rotation
-                    mouseClickPos = mapToItem(frame, mouse.x, mouse.y)
-                    frameClicksize.x = _framesize.x * root.scalex
-                    frameClicksize.y = _framesize.y * root.scaley
+                    moveArea.mouseClickPos = mapToItem(frame, mouse.x, mouse.y)
+                    moveArea.frameClicksize.x = root._framesize.x * root.scalex
+                    moveArea.frameClicksize.y = root._framesize.y * root.scaley
                 }
                 mouse.accepted = true
-                root.captureRightClick = true
                 transformedFrame.isMoving = true
             }
           }
           onReleased: mouse => {
-            root.captureRightClick = false
             root.requestedKeyFrame = -1
             mouse.accepted = true
 
@@ -525,17 +563,17 @@ Item {
           }
           onPositionChanged: mouse => {
             if (pressed) {
-                var delta = mapToItem(frame, mouse.x, mouse.y)
+                let delta = mapToItem(frame, mouse.x, mouse.y)
                 delta.x += - mouseClickPos.x + frameClicksize.x
                 delta.y += - mouseClickPos.y + frameClicksize.y
 
-                var logicalFrameRect = Qt.rect(delta.x / root.scalex, delta.y / root.scaley, _framesize.width, _framesize.height)
-                var snappedRect = getSnappedRect(logicalFrameRect, root._rotation)
+                const logicalFrameRect = Qt.rect(delta.x / root.scalex, delta.y / root.scaley, root._framesize.width, root._framesize.height)
+                const snappedRect = root.getSnappedRect(logicalFrameRect, root._rotation)
                 root.pendingFramesize.x = snappedRect.x;
                 root.pendingFramesize.y = snappedRect.y;
                 
-                if (controller.isKeyframe == false && K.KdenliveSettings.autoKeyframe) {
-                  controller.addRemoveKeyframe();
+                if (root.controller.isKeyframe == false && K.KdenliveSettings.autoKeyframe) {
+                    root.controller.addRemoveKeyframe();
                 }
                 root.effectChanged(root.pendingFramesize)
                 mouse.accepted = true
@@ -545,11 +583,10 @@ Item {
 
         RotationHandle {
             id: rotationHandle
-            baseUnit: root.baseUnit
             rotatable: root.rotatable
             showHandle: root.showHandles
             smallRectMargin: transformedFrame.smallRectMargin
-            isKeyframe: controller.isKeyframe
+            isKeyframe: root.controller.isKeyframe
             rotationAngle: root._rotation
             
             onRotationStart: {
@@ -569,12 +606,8 @@ Item {
                 root.effectRotationChanged(angle)
             }
             
-            onCaptureRightClick: (capture) => {
-                root.captureRightClick = capture
-            }
-            
             onAddRemoveKeyframe: {
-                controller.addRemoveKeyframe()
+                root.controller.addRemoveKeyframe()
             }
         }
         
@@ -592,9 +625,9 @@ Item {
             ]
             
             ResizeHandle {
+                required property string modelData
                 // Configuration
                 handleType: modelData
-                baseUnit: root.baseUnit
                 showHandle: root.showHandles
                 otherResizeHandleInUse: transformedFrame.isResizing
                 
@@ -603,7 +636,7 @@ Item {
                 scalex: root.scalex  
                 scaley: root.scaley
                 lockRatio: root.lockratio
-                isKeyframe: controller.isKeyframe
+                isKeyframe: root.controller.isKeyframe
                 
                 // Margin properties
                 handlesTopMargin: transformedFrame.handlesTopMargin
@@ -631,12 +664,8 @@ Item {
                     transformedFrame.isResizing = false
                 }
                 
-                onCaptureRightClick: (capture) => {
-                    root.captureRightClick = capture
-                }
-                
                 onAddRemoveKeyframe: () => {
-                    controller.addRemoveKeyframe()
+                    root.controller.addRemoveKeyframe()
                 }
             }
         }
@@ -644,6 +673,8 @@ Item {
 
     EffectToolBar {
         id: effectToolBar
+        monitorController: root.controller
+        isClipMonitor: false
         anchors {
             right: parent.right
             top: parent.top
@@ -659,6 +690,8 @@ Item {
             right: root.right
             bottom: root.bottom
         }
-        height: controller.rulerHeight
+        height: root.controller.rulerHeight
+        monitorController: root.controller
+        duration: root.duration
     }
 }

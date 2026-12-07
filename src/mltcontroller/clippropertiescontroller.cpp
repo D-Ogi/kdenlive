@@ -7,6 +7,8 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 */
 
 #include "clippropertiescontroller.h"
+#include "bin/projectclip.h"
+#include "bin/bin.h"
 #include "clipcontroller.h"
 #include "core.h"
 #include "dialogs/profilesdialog.h"
@@ -310,11 +312,7 @@ QHBoxLayout *ClipPropertiesController::comboboxProperty(const QString &label, co
     } else if (!defaultValue.isEmpty()) {
         combo->setCurrentIndex(combo->findData(defaultValue));
     }
-#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
     connect(box, &QCheckBox::checkStateChanged, this, &ClipPropertiesController::slotEnableForce);
-#else
-    connect(box, &QCheckBox::stateChanged, this, &ClipPropertiesController::slotEnableForce);
-#endif
     connect(box, &QAbstractButton::toggled, combo, &QWidget::setEnabled);
     box->setChecked(!propertyValue.isEmpty());
     combo->setEnabled(!propertyValue.isEmpty());
@@ -339,6 +337,7 @@ QHBoxLayout *ClipPropertiesController::doubleSpinboxProperty(const QString &labe
     auto *spin = new QDoubleSpinBox(this);
     spin->setObjectName(QStringLiteral("%1_value").arg(propertyName));
     spin->setMaximum(maxValue);
+    spin->setKeyboardTracking(false);
 
     // connect signals and initialize state
     connect(spin, &QDoubleSpinBox::valueChanged, this, [this, propertyName](double value) {
@@ -353,11 +352,7 @@ QHBoxLayout *ClipPropertiesController::doubleSpinboxProperty(const QString &labe
     } else if (defaultValue > 0) {
         spin->setValue(defaultValue);
     }
-#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
     connect(box, &QCheckBox::checkStateChanged, this, &ClipPropertiesController::slotEnableForce);
-#else
-    connect(box, &QCheckBox::stateChanged, this, &ClipPropertiesController::slotEnableForce);
-#endif
     connect(box, &QAbstractButton::toggled, spin, &QWidget::setEnabled);
     box->setChecked(!propertyValue.isEmpty());
     spin->setEnabled(!propertyValue.isEmpty());
@@ -404,11 +399,7 @@ QHBoxLayout *ClipPropertiesController::proxyProperty(const QString &label, const
         pbox->setCheckState(Qt::Unchecked);
     }
     pbox->setEnabled(pCore->projectManager()->current()->useProxy());
-#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
     connect(pbox, &QCheckBox::checkStateChanged, this, [this, pbox](Qt::CheckState state) {
-#else
-    connect(pbox, &QCheckBox::stateChanged, this, [this, pbox](int state) {
-#endif
         Q_EMIT requestProxy(state == Qt::PartiallyChecked);
         if (state == Qt::Checked) {
             QSignalBlocker bk(pbox);
@@ -497,11 +488,7 @@ QHBoxLayout *ClipPropertiesController::durationProperty(const QString &label, co
     }
 
     connect(box, &QAbstractButton::toggled, timePos, &QWidget::setEnabled);
-#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
     connect(box, &QCheckBox::checkStateChanged, this, &ClipPropertiesController::slotEnableForce);
-#else
-    connect(box, &QCheckBox::stateChanged, this, &ClipPropertiesController::slotEnableForce);
-#endif
     connect(timePos, &TimecodeDisplay::timeCodeEditingFinished, this, &ClipPropertiesController::slotDurationChanged);
     connect(this, SIGNAL(durationModified(int)), timePos, SLOT(setValue(int)));
 
@@ -549,11 +536,7 @@ QHBoxLayout *ClipPropertiesController::aspectRatioProperty(const QString &label)
     QCheckBox *box = new QCheckBox(label, this);
     box->setObjectName(QStringLiteral("force_ar"));
 
-#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
     connect(box, &QCheckBox::checkStateChanged, this, &ClipPropertiesController::slotEnableForce);
-#else
-    connect(box, &QCheckBox::stateChanged, this, &ClipPropertiesController::slotEnableForce);
-#endif
 
     auto *numSpin = new QSpinBox(this);
     numSpin->setMaximum(8000);
@@ -655,11 +638,7 @@ QWidget *ClipPropertiesController::constructPropertiesPage()
             m_originalProperties.insert(QStringLiteral("disable_exif"), QString::number(autorotate));
             hlay = new QHBoxLayout;
             auto box = new QCheckBox(i18n("Disable autorotate"), this);
-#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
             connect(box, &QCheckBox::checkStateChanged, this, &ClipPropertiesController::slotEnableForce);
-#else
-            connect(box, &QCheckBox::stateChanged, this, &ClipPropertiesController::slotEnableForce);
-#endif
             box->setObjectName(QStringLiteral("disable_exif"));
             box->setChecked(autorotate == 1);
             hlay->addWidget(box);
@@ -735,8 +714,10 @@ QWidget *ClipPropertiesController::constructPropertiesPage()
 
         // Video index
         if (!m_videoStreams.isEmpty()) {
-            QString vix = m_properties->get("video_index");
+            const QString vix = m_properties->get("video_index");
             m_originalProperties.insert(QStringLiteral("video_index"), vix);
+            const QString vStream = m_properties->get("vstream");
+            m_originalProperties.insert(QStringLiteral("vstream"), vStream);
             hlay = new QHBoxLayout;
 
             KDualAction *ac = new KDualAction(i18n("Disable video"), i18n("Enable video"), this);
@@ -765,18 +746,23 @@ QWidget *ClipPropertiesController::constructPropertiesPage()
                 int vindx = -1;
                 if (activated) {
                     videoStream->setEnabled(false);
+                    properties.insert(QStringLiteral("video_index"), QStringLiteral("-1"));
+                    properties.insert(QStringLiteral("vstream"), QStringLiteral("-1"));
+                    properties.insert(QStringLiteral("set.test_image"), QStringLiteral("1"));
                 } else {
                     videoStream->setEnabled(true);
                     vindx = videoStream->currentData().toInt();
+                    properties.insert(QStringLiteral("video_index"), QString::number(vindx));
+                    properties.insert(QStringLiteral("vstream"), QString());
+                    properties.insert(QStringLiteral("set.test_image"), QStringLiteral("0"));
                 }
-                properties.insert(QStringLiteral("video_index"), QString::number(vindx));
-                properties.insert(QStringLiteral("set.test_image"), vindx > -1 ? QStringLiteral("0") : QStringLiteral("1"));
                 Q_EMIT updateClipProperties(m_id, m_originalProperties, properties);
                 m_originalProperties = properties;
             });
             QObject::connect(videoStream, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged), this, [this, videoStream]() {
                 QMap<QString, QString> properties;
                 properties.insert(QStringLiteral("video_index"), QString::number(videoStream->currentData().toInt()));
+                properties.insert(QStringLiteral("vstream"), QString::number(videoStream->currentIndex()));
                 Q_EMIT updateClipProperties(m_id, m_originalProperties, properties);
                 m_originalProperties = properties;
             });
@@ -807,10 +793,11 @@ QWidget *ClipPropertiesController::constructPropertiesPage()
         // Check for variable frame rate
         if (m_properties->get_int("meta.media.variable_frame_rate")) {
             m_warningMessage->setText(i18n("File uses a variable frame rate, not recommended"));
-            QAction *ac = new QAction(i18n("Transcode"));
-            QObject::connect(ac, &QAction::triggered, [id = m_id, resource = m_controller->clipUrl()]() {
-                QMetaObject::invokeMethod(pCore->bin(), "requestTranscoding", Qt::QueuedConnection, Q_ARG(QString, resource), Q_ARG(QString, id), Q_ARG(int, 0),
-                                          Q_ARG(bool, false));
+            QAction *ac = new QAction(i18n("Transcode"), m_warningMessage);
+            QObject::connect(ac, &QAction::triggered, [id = m_id]() {
+                QMetaObject::invokeMethod(pCore->bin(), "requestTranscoding", Qt::QueuedConnection, Q_ARG(QString, id),
+                                          Q_ARG(TranscodeSeek::TranscodeInfo, TranscodeSeek::TranscodeInfo()), Q_ARG(bool, false), Q_ARG(QString, QString()),
+                                          Q_ARG(QString, QString()));
             });
             m_warningMessage->setMessageType(KMessageWidget::Warning);
             m_warningMessage->addAction(ac);
@@ -987,11 +974,7 @@ QWidget *ClipPropertiesController::constructAudioPropertiesPage()
         auto *vbox = new QVBoxLayout;
         // Normalize
         m_normalize = new QCheckBox(i18n("Normalize"), this);
-#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
         connect(m_normalize, &QCheckBox::checkStateChanged, this, [this](Qt::CheckState state) {
-#else
-        connect(m_normalize, &QCheckBox::stateChanged, this, [this](int state) {
-#endif
             if (m_activeAudioStreams == -1) {
                 // No stream selected, abort
                 return;
@@ -1009,11 +992,7 @@ QWidget *ClipPropertiesController::constructAudioPropertiesPage()
 
         // Swap channels
         m_swapChannels = new QCheckBox(i18n("Swap channels"), this);
-#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
         connect(m_swapChannels, &QCheckBox::checkStateChanged, this, [this](Qt::CheckState state) {
-#else
-        connect(m_swapChannels, &QCheckBox::stateChanged, this, [this](int state) {
-#endif
             if (m_activeAudioStreams == -1) {
                 // No stream selected, abort
                 return;
@@ -1427,6 +1406,16 @@ QList<QStringList> ClipPropertiesController::getVideoProperties(int streamIndex)
     int b_frames = m_sourceProperties->get_int("meta.media.has_b_frames");
     propertyMap.append({i18n("B frames:"), (b_frames == 1 ? i18n("Yes") : i18n("No"))});
 
+    // Timecode
+    auto *projectClip = dynamic_cast<ProjectClip *>(m_controller);
+    if (projectClip) {
+        int startFrame = projectClip->getStartTimecode(streamIndex);
+        if (startFrame > 0) {
+            QString timecode = pCore->timecode().getTimecode(GenTime(startFrame, pCore->getCurrentFps()));
+            propertyMap.append({i18n("Timecode"), timecode});
+        }
+    }
+
     return propertyMap;
 }
 
@@ -1457,6 +1446,16 @@ QList<QStringList> ClipPropertiesController::getAudioProperties(int streamIndex)
     int bitrate = m_sourceProperties->get_int(property.toUtf8().constData()) / 1000;
     if (bitrate > 0) {
         propertyMap.append({i18n("Audio bitrate:"), QString::number(bitrate) + QLatin1Char(' ') + i18nc("Kilobytes per seconds", "kb/s")});
+    }
+
+    // Timecode
+    auto *projectClip = dynamic_cast<ProjectClip *>(m_controller);
+    if (projectClip) {
+        int startFrame = projectClip->getStartTimecode(streamIndex);
+        if (startFrame > 0) {
+            QString timecode = pCore->timecode().getTimecode(GenTime(startFrame, pCore->getCurrentFps()));
+            propertyMap.append({i18n("Timecode"), timecode});
+        }
     }
 
     return propertyMap;
@@ -1515,11 +1514,30 @@ void ClipPropertiesController::fillProperties()
 
         // Find maximum stream index values
         m_videoStreams.clear();
-        int aStreams = m_sourceProperties->get_int("meta.media.nb_streams");
+        int aStreams = qMin(99, m_sourceProperties->get_int("meta.media.nb_streams"));
         for (int ix = 0; ix < aStreams; ++ix) {
             const QString propertName = QStringLiteral("meta.media.%1.stream.type").arg(ix);
             QString type = m_sourceProperties->get(propertName.toUtf8().constData());
             if (type == QLatin1String("video")) {
+                // Discard attached pic streams
+                QString key = QStringLiteral("meta.media.%1.codec.name").arg(ix);
+                QString codec_name = m_properties->get(key.toLatin1().constData());
+                if (codec_name == QLatin1String("png")) {
+                    // This is a cover image, skip
+                    continue;
+                }
+                if (codec_name == QLatin1String("mjpeg")) {
+                    key = QStringLiteral("meta.media.%1.stream.frame_rate").arg(ix);
+                    QString fps = m_properties->get(key.toLatin1().constData());
+                    if (fps.isEmpty()) {
+                        key = QStringLiteral("meta.media.%1.codec.frame_rate").arg(ix);
+                        fps = m_properties->get(key.toLatin1().constData());
+                    }
+                    if (fps == QLatin1String("90000")) {
+                        // This is a cover image, skip
+                        continue;
+                    }
+                }
                 m_videoStreams << ix;
             }
         }
@@ -1536,6 +1554,12 @@ void ClipPropertiesController::fillProperties()
         propertyMap.append({QString(), QString()});
         // Audio streams
         propertyMap.append({i18n("Audio streams:"), QString::number(m_controller->audioStreamsCount())});
+
+        // Subtitle streams
+        int subtitleCount = m_controller->subtitleStreamsCount();
+        if (subtitleCount > 0) {
+            propertyMap.append({i18n("Subtitle streams:"), QString::number(subtitleCount)});
+        }
 
         if (default_audio > -1) {
             propertyMap << getAudioProperties(default_audio);
@@ -1660,7 +1684,7 @@ QMap<QString, QString> ClipPropertiesController::getMetadataExif()
                 metadata.insert(key, value);
             }
         }
-        return metadata; //TODO: this copies the current behaviour but maybe we should continue below eg. if metadate is empty yet?
+        return metadata; // TODO: this copies the current behaviour but maybe we should continue below eg. if metadate is empty yet?
     }
 
     if (!(m_type == ClipType::Image || m_controller->codec(false) == QLatin1String("h264"))) {
@@ -1730,7 +1754,7 @@ void ClipPropertiesController::slotFillMeta(QTreeWidget *tree)
         QMapIterator<QString, QString> i(exifMetadata);
         while (i.hasNext()) {
             i.next();
-            new QTreeWidgetItem(exif, { i.key(), i.value() });
+            new QTreeWidgetItem(exif, {i.key(), i.value()});
         }
     }
 
@@ -1750,7 +1774,7 @@ void ClipPropertiesController::slotFillMeta(QTreeWidget *tree)
 
     if (!magicLanternMetadata.isEmpty()) {
         // Parent tree item
-        QTreeWidgetItem *magicL = new QTreeWidgetItem(tree, { i18n("Magic Lantern"), QString() });
+        QTreeWidgetItem *magicL = new QTreeWidgetItem(tree, {i18n("Magic Lantern"), QString()});
         QIcon icon(QStandardPaths::locate(QStandardPaths::AppDataLocation, QStringLiteral("meta_magiclantern.png")));
         magicL->setIcon(0, icon);
         magicL->setExpanded(true);
@@ -1759,7 +1783,7 @@ void ClipPropertiesController::slotFillMeta(QTreeWidget *tree)
         QMapIterator<QString, QString> i(magicLanternMetadata);
         while (i.hasNext()) {
             i.next();
-            new QTreeWidgetItem(magicL, { i.key(), i.value() });
+            new QTreeWidgetItem(magicL, {i.key(), i.value()});
         }
     }
 
@@ -1791,8 +1815,8 @@ void ClipPropertiesController::slotDeleteAnalysis()
 
 void ClipPropertiesController::slotSaveAnalysis()
 {
-    const QString url = QFileDialog::getSaveFileName(this, i18nc("@title:window", "Save Analysis Data"), QFileInfo(m_controller->clipUrl()).absolutePath(),
-                                                     i18n("Text File (*.txt)"));
+    const QString url = UiUtils::getSaveFileName(this, i18nc("@title:window", "Save Analysis Data"), QFileInfo(m_controller->clipUrl()).absolutePath(),
+                                                 i18n("Text File (*.txt)"), QStringLiteral(".txt"));
     if (url.isEmpty()) {
         return;
     }

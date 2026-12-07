@@ -15,8 +15,10 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "ui_configcolors_ui.h"
 #include "ui_configenv_ui.h"
 #include "ui_configjogshuttle_ui.h"
+#include "ui_configmarkers_ui.h"
 #include "ui_configmisc_ui.h"
 #include "ui_configproject_ui.h"
+#include "ui_configprojectdefaults_ui.h"
 #include "ui_configproxy_ui.h"
 #include "ui_configsdl_ui.h"
 #include "ui_configtimeline_ui.h"
@@ -56,6 +58,7 @@ private Q_SLOTS:
     void slotUpdateShuttleDevice(int ix = 0);
     void slotEditImageApplication();
     void slotEditAudioApplication();
+    void slotEditVideoApplication();
     void slotEditGlaxnimateApplication();
     void slotReadAudioDevices();
     void slotUpdateGrabRegionStatus();
@@ -83,6 +86,10 @@ private Q_SLOTS:
     /** @brief Open an external browser window */
     void openBrowserUrl(const QString &url);
     void loadExternalProxyProfiles();
+    /** @brief Enable/disable Breeze drag window from empty areas behavior */
+    void slotUpdateBreezeDrag(bool dragOnTitleBar);
+    /** @brief Use current device's default recording profile */
+    void useRecordDefault();
 
 private:
     KPageWidgetItem *m_pageMisc;
@@ -106,15 +113,19 @@ private:
     Ui::ConfigJogShuttle_UI m_configShuttle;
     Ui::ConfigSdl_UI m_configSdl;
     Ui::ConfigTranscode_UI m_configTranscode;
+    Ui::ConfigProjectDefaults_UI m_configProjectDefaults;
     Ui::ConfigProject_UI m_configProject;
     Ui::ConfigProxy_UI m_configProxy;
+    Ui::ConfigMarkers_UI m_configMarkers;
     PluginsSettings *m_pluginsPage;
     GuideCategories *m_guidesCategories;
+    GuideCategories *m_projectBinTagsCategories;
     ProfileWidget *m_pw;
     KProcess m_readProcess;
     bool m_modified;
     bool m_shuttleModified;
     bool m_voskUpdated;
+    bool m_breezeDragFromTitlebarOnly{false};
 
     QMap<QString, QString> m_mappable_actions;
     QVector<QComboBox *> m_shuttle_buttons;
@@ -134,7 +145,6 @@ private:
     bool initAudioRecDevice();
     void initMiscPage();
     void initProjectPage();
-    void initProxyPage();
     void initTimelinePage();
     void initEnviromentPage();
     void initColorsPage();
@@ -144,6 +154,7 @@ private:
     void initJogShuttlePage();
     void initSdlPage(bool gpuAllowed);
     void initTranscodePage();
+    void updateRecordProperties();
 
 Q_SIGNALS:
     void customChanged();

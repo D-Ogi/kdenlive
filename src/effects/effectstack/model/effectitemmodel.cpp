@@ -80,7 +80,29 @@ std::shared_ptr<EffectItemModel> EffectItemModel::construct(std::unique_ptr<Mlt:
             currentParameter.setAttribute(QStringLiteral("value"), paramValues.join(QLatin1Char('\n')));
             continue;
         }
+        if (paramType == QLatin1String("av_curve")) {
+            // av_curve stores a KisCubicCurve string in the model, avfilter format in MLT
+            // read from MLT (avfilter "x/y x/y") and convert back to KisCubicCurve "x/y;x/y;"
+            const QString avVal = QString::fromUtf8(effect->get(paramName.toUtf8().constData()));
+            const QStringList pts = avVal.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+            const QString kisVal = pts.join(QLatin1Char(';')) + (pts.isEmpty() ? QString() : QStringLiteral(";"));
+            currentParameter.setAttribute(QStringLiteral("value"), kisVal);
+            continue;
+        }
         QString paramValue = effect->get(paramName.toUtf8().constData());
+        if (paramType == QLatin1String("gradient_editor")) {
+            // Reconstruct internal pipe-separated string from individual stop.N MLT params
+            QStringList stops;
+            for (int s = 1; s <= 32; s++) {
+                const QString key = QStringLiteral("stop.%1").arg(s);
+                const char *val = effect->get(key.toUtf8().constData());
+                if (!val || val[0] == '\0') break;
+                stops << QString::fromUtf8(val);
+            }
+            if (!stops.isEmpty()) {
+                paramValue = stops.join(QLatin1Char('|'));
+            }
+        }
         if (paramValue.isEmpty() && paramType == QLatin1String("animatedfakerect")) {
             // Check if we have existing values for the fake rect individual components
             QDomNodeList children = currentParameter.elementsByTagName(QLatin1String("parammap"));
@@ -99,9 +121,13 @@ std::shared_ptr<EffectItemModel> EffectItemModel::construct(std::unique_ptr<Mlt:
             QStringList paramOrder;
             if (sortedParams.contains(QStringLiteral("x"))) {
                 paramOrder << QStringLiteral("x");
+            } else if (sortedParams.contains(QStringLiteral("left"))) {
+                paramOrder << QStringLiteral("left");
             }
             if (sortedParams.contains(QStringLiteral("y"))) {
                 paramOrder << QStringLiteral("y");
+            } else if (sortedParams.contains(QStringLiteral("top"))) {
+                paramOrder << QStringLiteral("top");
             }
             for (auto param = sortedParams.cbegin(), end = sortedParams.cend(); param != end; ++param) {
                 if (!paramOrder.contains(param.key())) {
@@ -138,9 +164,9 @@ std::shared_ptr<EffectItemModel> EffectItemModel::construct(std::unique_ptr<Mlt:
                     for (auto &k : keyframeMap.keys()) {
                         QRectF rect = rectValues.value(k);
                         double value = effect->anim_get_double(paramMltName.toUtf8().constData(), k);
-                        if (pName == QStringLiteral("x")) {
+                        if (pName == QStringLiteral("x") || pName == QStringLiteral("left")) {
                             rect.setX(value);
-                        } else if (pName == QStringLiteral("y")) {
+                        } else if (pName == QStringLiteral("y") || pName == QStringLiteral("top")) {
                             rect.setY(value);
                         } else if (pName == QStringLiteral("width")) {
                             rect.setWidth(value);
@@ -173,15 +199,6 @@ std::shared_ptr<EffectItemModel> EffectItemModel::construct(std::unique_ptr<Mlt:
     bool disable = effect->get_int("disable") == 0;
     std::shared_ptr<EffectItemModel> self(new EffectItemModel(data, std::move(effect), xml, effectId, stack, disable, originalDecimalPoint));
     baseFinishConstruct(self);
-
-    // For placebo.shader effects loaded from project: inject dynamic shader params
-    if (effectId == QLatin1String("placebo.shader")) {
-        const QString shaderPath = self->getParam(QStringLiteral("shader_path"));
-        if (!shaderPath.isEmpty()) {
-            self->updateShaderParams(shaderPath);
-        }
-    }
-
     return self;
 }
 
@@ -339,9 +356,13 @@ void EffectItemModel::updateEnable(bool updateTimeline)
     } else {
         filter().set("disable", 1);
     }
-    if (updateTimeline && !isAudio()) {
-        pCore->refreshProjectItem(m_ownerId);
-        pCore->invalidateItem(m_ownerId);
+    if (updateTimeline) {
+        if (!isAudio()) {
+            pCore->refreshProjectItem(m_ownerId);
+            pCore->invalidateItem(m_ownerId);
+        } else {
+            pCore->invalidateAudio(m_ownerId);
+        }
     }
     const QModelIndex start = AssetParameterModel::index(0, 0);
     const QModelIndex end = AssetParameterModel::index(rowCount() - 1, 0);
@@ -419,6 +440,8 @@ void EffectItemModel::setInOut(const QString &effectName, QPair<int, int> bounds
         if (!isAudio()) {
             pCore->refreshProjectItem(m_ownerId);
             pCore->invalidateItem(m_ownerId);
+        } else {
+            pCore->invalidateAudio(m_ownerId);
         }
         Q_EMIT showEffectZone(m_ownerId, currentInOut, currentState == 1);
         return true;
@@ -436,6 +459,8 @@ void EffectItemModel::setInOut(const QString &effectName, QPair<int, int> bounds
         if (!isAudio()) {
             pCore->refreshProjectItem(m_ownerId);
             pCore->invalidateItem(m_ownerId);
+        } else {
+            pCore->invalidateAudio(m_ownerId);
         }
         Q_EMIT showEffectZone(m_ownerId, bounds, enabled);
         return true;
@@ -517,19 +542,6 @@ QDomDocument EffectItemModel::toXml() const
         QDomElement xmlParam = doc.createElement(QStringLiteral("property"));
         effect.appendChild(xmlParam);
         xmlParam.setAttribute(QStringLiteral("name"), param.first);
-        // Save expression as attribute if present (backward compatible)
-        QString expr = getExpression(param.first);
-        if (!expr.isEmpty()) {
-            xmlParam.setAttribute(QStringLiteral("expression"), expr);
-            // Save expression base value (the user's intended slider value)
-            double baseVal = getExpressionBaseValue(param.first);
-            xmlParam.setAttribute(QStringLiteral("expressionbasevalue"), QString::number(baseVal, 'g', 15));
-        }
-        // Save expression template link if present
-        QString tmplId = getExpressionTemplateLink(param.first);
-        if (!tmplId.isEmpty()) {
-            xmlParam.setAttribute(QStringLiteral("expressiontemplate"), tmplId);
-        }
         QString value;
         value = param.second.toString();
         QDomText val = doc.createTextNode(value);

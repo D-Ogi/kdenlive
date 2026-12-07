@@ -24,6 +24,8 @@ class MonitorProxy : public QObject
     friend class AutomaskHelper;
 
     Q_OBJECT
+    QML_ELEMENT
+    QML_UNCREATABLE("MonitorProxy is owned by VideoWidget; obtained via setInitialProperties()")
 
     // Q_PROPERTY(int consumerPosition READ consumerPosition NOTIFY consumerPositionChanged)
     Q_PROPERTY(int position MEMBER m_position WRITE setPosition NOTIFY positionChanged)
@@ -31,6 +33,10 @@ class MonitorProxy : public QObject
     Q_PROPERTY(int seekFinished MEMBER m_seekFinished NOTIFY seekFinishedChanged)
     Q_PROPERTY(int zoneIn READ zoneIn WRITE setZoneIn NOTIFY zoneChanged)
     Q_PROPERTY(int zoneOut READ zoneOut WRITE setZoneOut NOTIFY zoneChanged)
+    /** @brief The time zoom factor (between 0 and 1). 1 means no zoom, 0.5 means 2x zoom */
+    Q_PROPERTY(double timeZoomFactor READ timeZoomFactor WRITE setTimeZoomFactor NOTIFY timeZoomFactorChanged)
+    /** @brief The start position of the zoomed area, between 0 and 1 */
+    Q_PROPERTY(double timeZoomOffset READ timeZoomOffset WRITE setTimeZoomOffset NOTIFY timeZoomOffsetChanged)
     Q_PROPERTY(bool audioSynced MEMBER m_audioSynced WRITE setAudioSynced NOTIFY audioSyncedChanged)
     Q_PROPERTY(int rulerHeight READ rulerHeight WRITE setRulerHeight NOTIFY rulerHeightChanged)
     Q_PROPERTY(QString markerComment MEMBER m_markerComment NOTIFY markerChanged)
@@ -46,9 +52,6 @@ class MonitorProxy : public QObject
     Q_PROPERTY(int maskOpacity READ maskOpacity WRITE setMaskOpacity NOTIFY maskOpacityChanged)
     Q_PROPERTY(bool maskInverted READ maskInverted WRITE setMaskInverted)
     Q_PROPERTY(MaskModeType::MaskCreationMode maskMode MEMBER m_maskMode NOTIFY maskModeChanged)
-    /** @brief Overlay mode: 0=Color Overlay, 1=Alpha Boundary, 2=Alpha Channel */
-    Q_PROPERTY(int maskOverlayMode READ maskOverlayMode WRITE setMaskOverlayMode NOTIFY maskOverlayModeChanged)
-    Q_PROPERTY(int maskProgress READ maskProgress WRITE setMaskProgress NOTIFY maskProgressChanged)
     Q_PROPERTY(double speed MEMBER m_speed NOTIFY speedChanged)
     Q_PROPERTY(QStringList lastClips MEMBER m_lastClips NOTIFY lastClipsChanged)
     Q_PROPERTY(QString dragType MEMBER m_dragType NOTIFY dragTypeChanged)
@@ -71,11 +74,14 @@ class MonitorProxy : public QObject
     Q_PROPERTY(bool isKeyframe READ isKeyframe WRITE setIsKeyframe NOTIFY isKeyframeChanged)
     Q_PROPERTY(bool cursorOutsideEffect READ cursorOutsideEffect WRITE setCursorOutsideEffect NOTIFY cursorOutsideEffectChanged)
 
+    Q_PROPERTY(MarkerSortModel *markersModel READ markersModel NOTIFY markersModelChanged)
+
 public:
     MonitorProxy(VideoWidget *parent);
     /** brief: Returns true if we are still in a seek operation
      * */
     int rulerHeight() const;
+    Q_INVOKABLE void nextOverlay();
     int overlayType() const;
     bool showSafezone() const;
     void setOverlayType(int ix);
@@ -86,10 +92,6 @@ public:
     void setMaskInverted(bool);
     void setMaskMode(MaskModeType::MaskCreationMode ix);
     MaskModeType::MaskCreationMode maskMode() const;
-    int maskOverlayMode() const;
-    void setMaskOverlayMode(int mode);
-    int maskProgress() const;
-    void setMaskProgress(int progress);
     const QString trimmingTC1() const;
     const QString trimmingTC2() const;
     const QString timecode() const;
@@ -103,6 +105,7 @@ public:
     Q_INVOKABLE QByteArray getUuid() const;
     Q_INVOKABLE void selectClip(int ix);
     Q_INVOKABLE const QPoint clipBoundary(int ix);
+    Q_INVOKABLE QString thumbPath(int frame) const;
     void positionFromConsumer(int pos, bool playing);
     void setMarker(const QString &comment, const QColor &color);
     int zoneIn() const;
@@ -110,6 +113,11 @@ public:
     void setZoneIn(int pos);
     void setZoneOut(int pos);
     Q_INVOKABLE void setZone(int in, int out, bool sendUpdate = true);
+    double timeZoomFactor() const;
+    double timeZoomOffset() const;
+    void setTimeZoomFactor(double factor);
+    void setTimeZoomOffset(double offset);
+    void resetTimeZoom();
     /** brief: Activate clip monitor if param is true, project monitor otherwise
      * */
     Q_INVOKABLE void activateClipMonitor(bool isClipMonitor);
@@ -120,7 +128,7 @@ public:
     Q_INVOKABLE void startZoneMove();
     Q_INVOKABLE void endZoneMove();
     Q_INVOKABLE void switchGrid();
-    Q_INVOKABLE double fps() const;
+    Q_INVOKABLE void updateMultiTrackLayout(int width, int height);
     Q_INVOKABLE void setWidgetKeyBinding(const QString &text = QString()) const;
     Q_INVOKABLE void addEffect(const QString &effectData, const QString &effectSource);
     Q_INVOKABLE void terminateJob(const QString &uuid);
@@ -140,7 +148,9 @@ public:
     Q_INVOKABLE bool createRangeMarkerFromZone(const QString &comment = QString(), int type = -1);
     QPoint profile();
     QImage extractFrame(const QString &path = QString(), int width = -1, int height = -1, bool useSourceProfile = false);
-    void setClipProperties(int clipId, ClipType::ProducerType type, bool hasAV, const QString &clipName, bool audioSynced);
+    void setClipProperties(int clipId, ClipType::ProducerType type, bool hasAV, const QString &clipName, bool audioSynced,
+                           std::shared_ptr<MarkerSortModel> markerModel);
+
     void setAudioThumb(const QList <int> &streamIndexes = QList <int>(), const QList <int> &channels = QList <int>());
     void setAudioStream(const QString &name);
     void setRulerHeight(int height);
@@ -179,18 +189,17 @@ Q_SIGNALS:
     void zoneChanged();
     void saveZone(const QPoint zone);
     void saveZoneWithUndo(const QPoint, const QPoint&);
+    void timeZoomFactorChanged();
+    void timeZoomOffsetChanged();
     void markerChanged();
     void audioSyncedChanged();
     void rulerHeightChanged();
     void addSnap(int);
     void removeSnap(int);
-    void triggerAction(const QString &name);
     void overlayTypeChanged();
     void showSafezoneChanged();
     void maskOpacityChanged();
     void maskModeChanged();
-    void maskOverlayModeChanged();
-    void maskProgressChanged();
     void builtinEffectsEnabledChanged();
     void addRemoveKeyframe(bool addOnly = false);
     /** @brief Seek to an effect keyframe
@@ -203,6 +212,7 @@ Q_SIGNALS:
     void clipStreamChanged();
     void clipTypeChanged();
     void clipIdChanged();
+    void markersModelChanged();
     void audioThumbChanged();
     void audioThumbFormatChanged();
     void audioThumbNormalizeChanged();
@@ -234,6 +244,8 @@ private:
     int m_position;
     int m_zoneIn;
     int m_zoneOut;
+    double m_timeZoomFactor{1};
+    double m_timeZoomOffset{0};
     bool m_hasAV;
     double m_speed;
     QList <int> m_audioStreams;
@@ -246,6 +258,7 @@ private:
     int m_clipId;
     bool m_seekFinished;
     bool m_audioSynced{false};
+    std::shared_ptr<MarkerSortModel> m_markerModel;
     QPoint m_undoZone;
     TimecodeDisplay *m_td;
     int m_trimmingFrames1;
@@ -261,13 +274,14 @@ private:
     bool m_switchFlag{false};
     bool m_isKeyframe{false};
     bool m_cursorOutsideEffect{true};
+
+    /** @brief Without shared_ptr for Q_PROPERTY */
+    MarkerSortModel *markersModel();
+
+protected:
     QUrl m_previewOverlay;
     /** @brief Mode for mask overlay. 0 = preview keyframe image, 1 = preview video mask*/
     MaskModeType::MaskCreationMode m_maskMode{MaskModeType::MaskNone};
-    /** @brief Overlay visualization mode: 0=Color Overlay, 1=Alpha Boundary, 2=Alpha Channel */
-    int m_maskOverlayMode{0};
-    /** @brief Mask generation progress: 0-100, -1 = not generating */
-    int m_maskProgress{-1};
 
 public Q_SLOTS:
     void updateClipBounds(const QVector <QPoint>&bounds);

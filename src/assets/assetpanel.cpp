@@ -14,7 +14,6 @@
 #include "kdenlivesettings.h"
 #include "model/assetparametermodel.hpp"
 #include "monitor/monitor.h"
-#include "monitor/monitorproxy.h"
 #include "transitions/transitionsrepository.hpp"
 #include "transitions/view/mixstackview.hpp"
 #include "transitions/view/transitionstackview.hpp"
@@ -57,12 +56,7 @@ AssetPanel::AssetPanel(QWidget *parent)
     // Edit composition button
     m_switchCompoButton = new QComboBox(this);
     m_switchCompoButton->setFrame(false);
-    auto allTransitions = TransitionsRepository::get()->getNames();
-    for (const auto &transition : std::as_const(allTransitions)) {
-        if (transition.first != QLatin1String("mix")) {
-            m_switchCompoButton->addItem(transition.second, transition.first);
-        }
-    }
+    fillTransitionsList();
     connect(m_switchCompoButton, static_cast<void (QComboBox::*)(int)>(&QComboBox::activated), this, [&]() {
         if (m_transitionWidget->stackOwner().type == KdenliveObjectType::TimelineComposition) {
             Q_EMIT switchCurrentComposition(m_transitionWidget->stackOwner().itemId, m_switchCompoButton->currentData().toString());
@@ -203,6 +197,17 @@ AssetPanel::AssetPanel(QWidget *parent)
     connect(&m_dragScrollTimer, &QTimer::timeout, this, &AssetPanel::checkDragScroll);
 }
 
+void AssetPanel::fillTransitionsList()
+{
+    m_switchCompoButton->clear();
+    auto allTransitions = TransitionsRepository::get()->getNamesByType(m_onAudioTrack);
+    for (const auto &transition : std::as_const(allTransitions)) {
+        if (transition.first != QLatin1String("mix")) {
+            m_switchCompoButton->addItem(transition.second, transition.first);
+        }
+    }
+}
+
 void AssetPanel::showTransition(int tid, const std::shared_ptr<AssetParameterModel> &transitionModel)
 {
     Q_UNUSED(tid)
@@ -212,8 +217,12 @@ void AssetPanel::showTransition(int tid, const std::shared_ptr<AssetParameterMod
         return;
     }
     clear();
+    if (m_onAudioTrack != transitionModel->isAudio()) {
+        m_onAudioTrack = !m_onAudioTrack;
+        fillTransitionsList();
+    }
     m_switchCompoButton->setCurrentIndex(m_switchCompoButton->findData(transitionModel->getAssetId()));
-    m_switchAction->setVisible(true);
+    m_switchAction->setVisible(m_switchCompoButton->count() > 1);
     m_transitionWidget->setVisible(true);
     m_compositionHelpLink->setVisible(true);
     m_timelineButton->setVisible(true);
@@ -249,12 +258,35 @@ void AssetPanel::showMix(int cid, const std::shared_ptr<AssetParameterModel> &tr
 
 void AssetPanel::showEffectStack(const QString &itemName, const std::shared_ptr<EffectStackModel> &effectsModel, QSize frameSize, bool showKeyframes)
 {
-    if ((m_effectStackWidget->isVisible() && m_effectStackWidget->isLocked()) || m_maskManager->isLocked()) {
-        return;
+    if (m_maskManager->isLocked()) {
+        if (!effectsModel || m_waitingFeedback || pCore->projectCloseRequested()) {
+            // Don't clear stack
+            return;
+        }
+        const ObjectId id = effectsModel->getOwnerId();
+        if (m_effectStackWidget->stackOwner() == id) {
+            // Nothing to do
+            return;
+        }
+        // Check if we are trying to display the bin clip for this timeline clip
+        if (pCore->isParentBinClip(m_effectStackWidget->stackOwner(), id)) {
+            return;
+        }
+        m_waitingFeedback = true;
+        // Ensure the qml click event triggering this is processed
+        qApp->processEvents(QEventLoop::AllEvents);
+        if (KMessageBox::warningContinueCancel(this, i18n("Exit Mask Mode ?")) != KMessageBox::Continue) {
+            m_waitingFeedback = false;
+            return;
+        }
+        m_waitingFeedback = false;
+        m_maskManager->abortPreviewByMonitor();
     }
     if (effectsModel == nullptr) {
         // Item is not ready
-        clear();
+        if (m_effectStackWidget->isVisible()) {
+            clear();
+        }
         return;
     }
     ObjectId id = effectsModel->getOwnerId();
@@ -320,7 +352,7 @@ void AssetPanel::showEffectStack(const QString &itemName, const std::shared_ptr<
 
 void AssetPanel::clearAssetPanel(int itemId)
 {
-    if ((m_effectStackWidget->isVisible() && m_effectStackWidget->isLocked()) || m_maskManager->isLocked()) {
+    if (m_maskManager->isLocked()) {
         return;
     }
     if (itemId == -1) {
@@ -346,7 +378,7 @@ void AssetPanel::clearAssetPanel(int itemId)
 
 void AssetPanel::clear()
 {
-    if ((m_effectStackWidget->isVisible() && m_effectStackWidget->isLocked()) || m_maskManager->isLocked()) {
+    if (m_maskManager->isLocked()) {
         return;
     }
     if (m_splitButton->isActive()) {

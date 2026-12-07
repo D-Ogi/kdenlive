@@ -25,11 +25,56 @@
 #include <QVBoxLayout>
 #include <utility>
 
+namespace {
+/** @brief A form layout that lays its rows out again when it was changed while it placed them.
+ *
+ * QFormLayout::setGeometry places the rows from a table of row positions. When a row widget changes the layout while
+ * it is placed, the layout is laid out again at once and then asked for its size, which rebuilds that table without
+ * positions; the rows after that widget then get position 0 and height 0 (labels of height 0, fields on top of each
+ * other) and nothing lays them out again. The keyframe toolbar does this when the effect stack gets narrower (its
+ * scrollbar appears): a QToolBar that changes width invalidates its parent layout.
+ */
+class RelayoutFormLayout : public QFormLayout
+{
+public:
+    using QFormLayout::QFormLayout;
+    void setGeometry(const QRect &rect) override
+    {
+        if (m_placing) {
+            m_changed = true;
+            QFormLayout::setGeometry(rect);
+            return;
+        }
+        m_placing = true;
+        m_changed = false;
+        QFormLayout::setGeometry(rect);
+        if (m_changed) {
+            // Once only: the row widgets now have their new size and do not change the layout again
+            QFormLayout::invalidate();
+            QFormLayout::setGeometry(rect);
+        }
+        m_placing = false;
+        m_changed = false;
+    }
+    void invalidate() override
+    {
+        if (m_placing) {
+            m_changed = true;
+        }
+        QFormLayout::invalidate();
+    }
+
+private:
+    bool m_placing{false};
+    bool m_changed{false};
+};
+} // namespace
+
 AssetParameterView::AssetParameterView(QWidget *parent)
     : QWidget(parent)
 
 {
-    m_lay = new QFormLayout(this);
+    m_lay = new RelayoutFormLayout(this);
     m_lay->setVerticalSpacing(2);
     // Presets Combo
     m_presetMenu = new QMenu(this);
@@ -76,30 +121,6 @@ void AssetParameterView::setModel(const std::shared_ptr<AssetParameterModel> &mo
     });
     Q_EMIT updatePresets();
     connect(m_model.get(), &AssetParameterModel::dataChanged, this, &AssetParameterView::refresh);
-    // Connect rebuildEffect to fully rebuild the view when dynamic params change
-    connect(m_model.get(), &AssetParameterModel::rebuildEffect, this, [this, model, frameSize, addSpacer]() {
-        if (m_isRebuilding) return;
-        m_isRebuilding = true;
-        unsetModel();
-        setModel(model, frameSize, addSpacer);
-        // Re-apply hideKeyframes after rebuild (new KeyframeContainer starts with keyframes visible).
-        // Check actual user state from MLT filter first, fall back to XML default.
-        if (m_mainKeyframeWidget && model->rowCount() > 0) {
-            Mlt::Properties *asset = model->getAsset();
-            bool hideKf = false;
-            if (asset && asset->property_exists("kdenlive:kfrhidden")) {
-                // User explicitly set the state — respect it
-                hideKf = asset->get_int("kdenlive:kfrhidden") == 1;
-            } else {
-                // No user state — use XML default (hideKeyframes attribute)
-                hideKf = model->data(model->index(0, 0), AssetParameterModel::HideKeyframesFirstRole).toBool();
-            }
-            if (hideKf) {
-                toggleKeyframes(false);
-            }
-        }
-        m_isRebuilding = false;
-    });
     // First pass: find and create the keyframe widget for the first animated parameter
     for (int i = 0; i < model->rowCount(); ++i) {
         QModelIndex index = model->index(i, 0);
@@ -111,6 +132,7 @@ void AssetParameterView::setModel(const std::shared_ptr<AssetParameterModel> &mo
                 connect(this, &AssetParameterView::initKeyframeView, m_mainKeyframeWidget, &KeyframeContainer::slotInitMonitor);
                 connect(m_mainKeyframeWidget, &KeyframeContainer::seekToPos, this, &AssetParameterView::seekToPos);
                 connect(m_mainKeyframeWidget, &KeyframeContainer::activateEffect, this, &AssetParameterView::activateEffect);
+                connect(m_mainKeyframeWidget, &KeyframeContainer::disableCurrentFilter, this, &AssetParameterView::disableCurrentFilter);
                 connect(m_mainKeyframeWidget, &KeyframeContainer::updateHeight, this, [&]() {
                     setFixedHeight(contentHeight());
                     Q_EMIT updateHeight();
@@ -133,6 +155,32 @@ void AssetParameterView::setModel(const std::shared_ptr<AssetParameterModel> &mo
             if (type != ParamType::ColorWheel) {
                 m_mainKeyframeWidget->addParameter(index);
             }
+        } else if (type == ParamType::AvCurve) {
+            if (!m_mainCurveWidget) {
+                // First AvCurve param: create the widget
+                auto paramWidgets = AbstractParamWidget::construct(model, index, frameSize, this, m_lay);
+                AbstractParamWidget *w = paramWidgets.first;
+                if (w) {
+                    m_mainCurveWidget = w;
+                    connect(this, &AssetParameterView::initKeyframeView, w, &AbstractParamWidget::slotInitMonitor);
+                    connect(w, &AbstractParamWidget::valueChanged, this, &AssetParameterView::commitChanges);
+                    connect(w, &AbstractParamWidget::disableCurrentFilter, this, &AssetParameterView::disableCurrentFilter);
+                    connect(w, &AbstractParamWidget::seekToPos, this, &AssetParameterView::seekToPos);
+                    connect(w, &AbstractParamWidget::activateEffect, this, &AssetParameterView::activateEffect);
+                    connect(w, &AbstractParamWidget::updateHeight, this, [&]() {
+                        setMinimumHeight(contentHeight());
+                        Q_EMIT updateHeight();
+                    });
+                    m_lay->insertRow(nonKeyframeRow, w);
+                    nonKeyframeRow++;
+                }
+                m_widgets.push_back(w);
+            } else {
+                // Subsequent AvCurve params: add a tab to the existing widget
+                m_mainCurveWidget->addAvCurveTab(index);
+                // store a null placeholder so m_widgets indexing stays aligned with model rows
+                m_widgets.push_back(nullptr);
+            }
         } else {
             auto paramWidgets = AbstractParamWidget::construct(model, index, frameSize, this, m_lay);
             AbstractParamWidget *w = paramWidgets.first;
@@ -146,7 +194,7 @@ void AssetParameterView::setModel(const std::shared_ptr<AssetParameterModel> &mo
                     setMinimumHeight(contentHeight());
                     Q_EMIT updateHeight();
                 });
-                if (type == ParamType::Curve || type == ParamType::Bezier_spline || type == ParamType::Keywords || type == ParamType::ShaderEditor) {
+                if (type == ParamType::Curve || type == ParamType::Bezier_spline || type == ParamType::Keywords) {
                     m_lay->insertRow(nonKeyframeRow, w);
                     nonKeyframeRow++;
                 } else if (type != ParamType::Hidden) {
@@ -156,10 +204,6 @@ void AssetParameterView::setModel(const std::shared_ptr<AssetParameterModel> &mo
             }
             m_widgets.push_back(w);
         }
-    }
-    // Check if any animated param has an existing expression
-    if (m_mainKeyframeWidget) {
-        m_mainKeyframeWidget->checkInitialExpressionMode();
     }
     setMinimumHeight(contentHeight());
     // Ensure effect parameters are adjusted to current position
@@ -215,6 +259,7 @@ void AssetParameterView::commitChanges(const QModelIndex &index, const QString &
     // Warning: please note that some widgets (for example keyframes) do NOT send the valueChanged signal and do modifications on their own
     const QString previousValue = m_model->data(index, AssetParameterModel::ValueRole).toString();
     auto *command = new AssetCommand(m_model, index, value);
+    qDebug() << "::: COMMIT CHANGES: " << index.data(AssetParameterModel::NameRole).toString() << value;
     if (storeUndo && m_model->getOwnerId().itemId != -1) {
         if (m_model->getOwnerId().type == KdenliveObjectType::TimelineClip || m_model->getOwnerId().type == KdenliveObjectType::BinClip) {
             pCore->groupAssetCommand(m_model->getOwnerId(), m_model->getAssetId(), index, previousValue, value, command);
@@ -258,10 +303,10 @@ void AssetParameterView::unsetModel()
     if (m_model) {
         // if a model is already there, we have to disconnect signals first
         disconnect(m_model.get(), &AssetParameterModel::dataChanged, this, &AssetParameterView::refresh);
-        disconnect(m_model.get(), &AssetParameterModel::rebuildEffect, this, nullptr);
     }
     delete m_mainKeyframeWidget;
     m_mainKeyframeWidget = nullptr;
+    m_mainCurveWidget = nullptr; // owned by m_widgets or the layout, not separately
     // Delete widgets
     while (m_lay->rowCount() > 0) {
         m_lay->removeRow(0);
@@ -300,10 +345,18 @@ void AssetParameterView::refresh(const QModelIndex &topLeft, const QModelIndex &
         if (bottomRight.isValid()) {
             max = qMin(max, size_t(bottomRight.row()));
         }
+        bool curveWidgetRefreshed = false;
         for (auto i = size_t(topLeft.row()); i <= max; ++i) {
             if (m_widgets.at(i)) {
                 m_widgets.at(i)->slotRefresh();
+                if (m_widgets.at(i) == m_mainCurveWidget) {
+                    curveWidgetRefreshed = true;
+                }
             }
+        }
+        // If a secondary AvCurve param changed, refresh the shared curve widget too
+        if (m_mainCurveWidget && !curveWidgetRefreshed) {
+            m_mainCurveWidget->slotRefresh();
         }
     }
     if (m_mainKeyframeWidget) {
@@ -316,23 +369,23 @@ int AssetParameterView::contentHeight() const
     return m_lay->minimumSize().height();
 }
 
-MonitorSceneType AssetParameterView::needsMonitorEffectScene() const
+SceneType::MonitorSceneType AssetParameterView::needsMonitorEffectScene() const
 {
-    MonitorSceneType requestedType = MonitorSceneDefault;
+    SceneType::MonitorSceneType requestedType = SceneType::MonitorSceneDefault;
     if (m_mainKeyframeWidget) {
         requestedType = m_mainKeyframeWidget->requiredScene();
     }
-    if (requestedType != MonitorSceneDefault) {
+    if (requestedType != SceneType::MonitorSceneDefault) {
         return requestedType;
     }
     for (int i = 0; i < m_model->rowCount(); ++i) {
         QModelIndex index = m_model->index(i, 0);
         auto type = m_model->data(index, AssetParameterModel::TypeRole).value<ParamType>();
         if (type == ParamType::Geometry || type == ParamType::FakeRect) {
-            return MonitorSceneGeometry;
+            return SceneType::MonitorSceneGeometry;
         }
     }
-    return MonitorSceneDefault;
+    return SceneType::MonitorSceneDefault;
 }
 
 void AssetParameterView::slotRefresh()

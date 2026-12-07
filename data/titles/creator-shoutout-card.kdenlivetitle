@@ -1,0 +1,61 @@
+<kdenlivetitle width="1920" height="1080" out="250" LC_NUMERIC="C">
+ <!-- Card background -->
+ <item z-index="1" type="QGraphicsRectItem">
+  <position x="410" y="340">
+   <transform zoom="100">1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content pencolor="0,0,0,0" rect="0,0,1100,400" penwidth="0" brushcolor="22,18,32,230"/>
+ </item>
+ <!-- Top gold border line -->
+ <item z-index="2" type="QGraphicsRectItem">
+  <position x="410" y="340">
+   <transform zoom="100">1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content pencolor="0,0,0,0" rect="0,0,1100,2" penwidth="0" brushcolor="212,175,55,255"/>
+ </item>
+ <!-- Decorative large quotation mark -->
+ <item z-index="2" type="QGraphicsTextItem">
+  <position x="430" y="340">
+   <transform>1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content font-color="212,175,55,50" font-outline-color="0,0,0,0" font-pixel-size="140" font-italic="1" font-underline="0" font-weight="50" font="Georgia" font-outline="0">"</content>
+ </item>
+ <!-- "SHOUTOUT TO" label -->
+ <item z-index="3" type="QGraphicsTextItem">
+  <position x="480" y="390">
+   <transform>1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content font-color="212,175,55,255" font-outline-color="0,0,0,0" font-pixel-size="16" font-italic="0" font-underline="0" font-weight="75" font="Arial" font-outline="0" letter-spacing="6">SHOUTOUT TO</content>
+ </item>
+ <!-- Recipient name (gold, large) -->
+ <item z-index="3" type="QGraphicsTextItem">
+  <position x="480" y="420">
+   <transform>1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content font-color="212,175,55,255" font-outline-color="0,0,0,0" font-pixel-size="52" font-italic="0" font-underline="0" font-weight="75" font="Arial" font-outline="0" letter-spacing="2">%s</content>
+ </item>
+ <!-- Divider line -->
+ <item z-index="2" type="QGraphicsRectItem">
+  <position x="480" y="495">
+   <transform zoom="100">1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content pencolor="0,0,0,0" rect="0,0,300,1" penwidth="0" brushcolor="255,255,255,40"/>
+ </item>
+ <!-- Message body -->
+ <item z-index="3" type="QGraphicsTextItem">
+  <position x="480" y="515">
+   <transform>1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content font-color="230,225,235,220" font-outline-color="0,0,0,0" font-pixel-size="28" font-italic="0" font-underline="0" font-weight="50" font="Arial" font-outline="0" letter-spacing="0" box-width="960" box-height="120" line-spacing="6">Custom message text goes here. Edit this with your personalized message.</content>
+ </item>
+ <!-- Bottom-right handle -->
+ <item z-index="2" type="QGraphicsTextItem">
+  <position x="1110" y="700">
+   <transform>1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content font-color="255,255,255,60" font-outline-color="0,0,0,0" font-pixel-size="16" font-italic="1" font-underline="0" font-weight="50" font="Arial" font-outline="0" letter-spacing="0" alignment="2" box-width="380" box-height="30">@creatorhandle</content>
+ </item>
+ <startviewport rect="0,0,1920,1080"/>
+ <endviewport rect="0,0,1920,1080"/>
+ <background color="0,0,0,0"/>
+</kdenlivetitle>

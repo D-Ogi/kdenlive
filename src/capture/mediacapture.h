@@ -7,6 +7,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 
 #pragma once
 
+#include <KMessageWidget>
 #include <QAudioBuffer>
 #include <QAudioDevice>
 #include <QAudioInput>
@@ -15,7 +16,6 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <QElapsedTimer>
 #include <QIODevice>
 #include <QMediaCaptureSession>
-#include <QMediaDevices>
 #include <QMediaFormat>
 #include <QMediaRecorder>
 #include <QMutex>
@@ -23,6 +23,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <QTimer>
 #include <QUrl>
 #include <QUuid>
+#include <QtQmlIntegration>
 #include <memory>
 
 class AudioDevInfo: public QIODevice
@@ -45,6 +46,9 @@ private:
 class MediaCapture : public QObject
 {
     Q_OBJECT
+    QML_ELEMENT
+    QML_UNCREATABLE("MediaCapture is owned by Core; obtain it via Core::getAudioDevice()")
+
     Q_PROPERTY(QVector<qreal> levels READ levels NOTIFY levelsChanged)
     Q_PROPERTY(int recordState READ recordState NOTIFY recordStateChanged)
     Q_PROPERTY(int recDuration READ recDuration NOTIFY recDurationChanged)
@@ -73,14 +77,14 @@ public:
     Q_INVOKABLE QVector<qreal> levels() const;
     Q_INVOKABLE int recordState() const;
     Q_INVOKABLE int recDuration() const;
-    void switchMonitorState(bool run);
+    bool changeMonitorState(int tid, bool run);
     const QVector<double> recLevels() const;
     /** @brief Start monitoring a track **/
     Q_INVOKABLE void switchMonitorState(int tid, bool run);
     void pauseRecording();
     void resumeRecording();
     /** @brief Start the real audio capture **/
-    int startCapture(bool showCountdown);
+    int startCapture(bool allowCountDown);
     void initializeAudioSetup();
 
 public Q_SLOTS:
@@ -92,8 +96,8 @@ private:
     std::unique_ptr<QMediaCaptureSession> m_mediaCapture;
     std::unique_ptr<QMediaRecorder> m_mediaRecorder;
     std::unique_ptr<QAudioSource> m_audioSource{nullptr};
-    std::unique_ptr<QAudioInput> m_audioInput;
-    QScopedPointer<AudioDevInfo> m_audioInfo;
+    std::unique_ptr<QAudioInput> m_audioInput{nullptr};
+    QScopedPointer<AudioDevInfo> m_audioInfo{nullptr};
     QUuid m_recordingSequence;
     std::unique_ptr<QMediaRecorder> m_videoRecorder;
     std::unique_ptr<QCamera> m_camera;
@@ -109,10 +113,6 @@ private:
     /** @brief Duration of pre-pause recording */
     int m_recOffset;
     int m_tid;
-    // Channels supported by rec device
-    int m_captureSampleRate{48000};
-    // Channels supported by rec device
-    int m_captureChannels{2};
     /** @brief true if we started the record countdown */
     bool m_readyForRecord;
     QTimer m_resetTimer;
@@ -124,7 +124,9 @@ private Q_SLOTS:
 Q_SIGNALS:
     void levelsChanged();
     void recordStateChanged(int tid, bool recording);
+    void monitorFailed(int tid);
     void recordDone();
     void audioLevels(QVector<qreal> levels);
     void recDurationChanged();
+    void displayMessage(const QString &message, KMessageWidget::MessageType type);
 };

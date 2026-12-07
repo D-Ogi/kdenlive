@@ -13,25 +13,29 @@
 #include <QVector>
 
 /**
- * @brief Maps After Effects effects to MLT equivalents and generates
- * Kdenlive effect-group XML templates.
+ * @brief Maps After Effects effects to ae.* GPU shader equivalents
+ * and generates Kdenlive effect-group XML templates.
+ *
+ * Each AE effect maps to a dedicated ae.* effect (backed by placebo.shader)
+ * with shader_param.* keys that match AE parameter ranges directly.
  */
 class AepMapper
 {
 public:
-    /// A single MLT effect with its parameter values.
-    struct MltEffect {
-        QString mltEffectId;
-        QMap<QString, QString> params; ///< MLT param name -> value
+    /// A single effect with its parameter values.
+    struct MltEffect
+    {
+        QString mltEffectId;           ///< e.g. "ae.gaussian_blur"
+        QMap<QString, QString> params; ///< shader_param.* name -> value
     };
 
     /**
      * @brief Result of mapping one AE effect.
      *
-     * A single AE effect can map to one or more MLT effects
-     * (e.g. Lumetri -> avfilter.eq + avfilter.colorbalance).
+     * Each AE effect maps to exactly one ae.* effect (1:1 mapping).
      */
-    struct MltMapping {
+    struct MltMapping
+    {
         QVector<MltEffect> effects;
         bool supported{false};
     };
@@ -49,26 +53,11 @@ public:
     static QDomDocument toEffectGroupXml(const QVector<AEEffectParade> &parades, const QString &presetName);
 
     /**
-     * @brief Map a single AE effect to its MLT equivalent(s).
+     * @brief Map a single AE effect to its ae.* GPU shader equivalent.
      */
     static MltMapping mapEffect(const AEEffect &aeEffect);
 
 private:
-    /// FOV in degrees -> frei0r.defish0r "Amount" parameter (0-1 range)
-    static double fovToDefish(double fovDegrees);
-
-    /// AE Gaussian Blur "Blurriness" -> avfilter.boxblur av.lr
-    static int blurToBoxblur(double blurriness);
-
-    /// AE Glo2 -> frei0r.softglow params
-    static QMap<QString, QString> glo2ToSoftglow(const AEEffect &effect);
-
-    /// AE Noise HLS2 -> avfilter.noise params
-    static QMap<QString, QString> noiseToAvfilter(const AEEffect &effect);
-
-    /// AE Luma Key -> lumakey params
-    static QMap<QString, QString> lumaKeyToMlt(const AEEffect &effect);
-
     /// Find a parameter by partial ID match within an AE effect
     static const AEParam *findParam(const AEEffect &effect, const QString &idFragment);
     static double paramValue(const AEEffect &effect, const QString &idFragment, double defaultVal = 0.0);

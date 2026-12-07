@@ -265,6 +265,7 @@ QHash<int, QByteArray> TimelineItemModel::roleNames() const
     roles[MaxDurationRole] = "maxDuration";
     roles[MarkersRole] = "markers";
     roles[KeyframesRole] = "keyframeModel";
+    roles[KeyframesListRole] = "keyframeModelList";
     roles[ShowKeyframesRole] = "showKeyframes";
     roles[PlaylistStateRole] = "clipState";
     roles[StatusRole] = "clipStatus";
@@ -281,6 +282,7 @@ QHash<int, QByteArray> TimelineItemModel::roleNames() const
     roles[AudioStreamIndexRole] = "audioStreamIndex";
     roles[IsCompositeRole] = "composite";
     roles[IsLockedRole] = "locked";
+    roles[IsHiddenRole] = "hideItem";
     roles[FadeInRole] = "fadeIn";
     roles[FadeOutRole] = "fadeOut";
     roles[FadeInMethodRole] = "fadeInMethod";
@@ -376,6 +378,9 @@ QVariant TimelineItemModel::data(const QModelIndex &index, int role) const
         }
         case KeyframesRole: {
             return QVariant::fromValue<KeyframeModel *>(clip->getKeyframeModel());
+        }
+        case KeyframesListRole: {
+            return QVariant::fromValue<KeyframeModelList *>(clip->getKeyframeModelList());
         }
         case PlaylistStateRole:
             return QVariant::fromValue(clip->clipState());
@@ -515,6 +520,8 @@ QVariant TimelineItemModel::data(const QModelIndex &index, int role) const
             return compo->showKeyframes();
         case ItemATrack:
             return compo->getForcedTrack();
+        case IsHiddenRole:
+            return compo->isHidden();
         case MarkersRole: {
             QVariantList markersList;
             return markersList;
@@ -566,10 +573,14 @@ void TimelineItemModel::setTrackProperty(int trackId, const QString &name, const
         roles.push_back(IsLockedRole);
     } else if (name == QLatin1String("hide")) {
         roles.push_back(IsDisabledRole);
-        if (!track->isAudioTrack() && !isLoading) {
-            pCore->invalidateItem(ObjectId(KdenliveObjectType::TimelineTrack, trackId, m_uuid));
-            pCore->refreshProjectMonitorOnce();
-            updateMultiTrack = true;
+        if (!isLoading) {
+            if (!track->isAudioTrack()) {
+                pCore->invalidateItem(ObjectId(KdenliveObjectType::TimelineTrack, trackId, m_uuid));
+                pCore->refreshProjectMonitorOnce();
+                updateMultiTrack = true;
+            } else {
+                pCore->invalidateAudio(ObjectId(KdenliveObjectType::TimelineTrack, trackId, m_uuid));
+            }
         }
     } else if (name == QLatin1String("kdenlive:timeline_active")) {
         roles.push_back(TrackActiveRole);
@@ -732,7 +743,7 @@ bool TimelineItemModel::copyClipEffect(int clipId, const QString sourceId)
     int itemId = source.at(1).toInt();
     int itemRow = source.at(2).toInt();
     const QUuid uuid(source.at(3));
-    bool singleTarget = source.at(4).toInt() == 1;
+    bool singleTarget = source.at(4).toInt() & 1;
     std::shared_ptr<EffectStackModel> effectStack = pCore->getItemEffectStack(uuid, itemType, itemId);
     if (effectStack == nullptr) {
         pCore->displayMessage(i18n("Cannot add effect to clip"), MessageType::ErrorMessage);
@@ -803,7 +814,6 @@ void TimelineItemModel::buildTrackCompositing(bool rebuild)
     }
     QScopedPointer<Mlt::Field> field(m_tractor->field());
     QScopedPointer<Mlt::Service> service(m_tractor->field());
-    field->block();
     QString composite;
     if (pCore->currentDoc()->getSequenceProperty(m_uuid, QStringLiteral("compositing"), QStringLiteral("1")).toInt() > 0) {
         composite = TransitionsRepository::get()->getCompositingTransition();
@@ -813,31 +823,45 @@ void TimelineItemModel::buildTrackCompositing(bool rebuild)
     }
     int videoTracks = 0;
     int audioTracks = 0;
-    auto it = m_allTracks.cbegin();
-    while (it != m_allTracks.cend()) {
-        int trackPos = getTrackMltIndex((*it)->getId());
-        if (!composite.isEmpty() && !(*it)->isAudioTrack()) {
-            // video track, add composition
-            std::unique_ptr<Mlt::Transition> transition = TransitionsRepository::get()->getTransition(composite);
-            transition->set("internal_added", 237);
-            transition->set("always_active", 1);
-            transition->set_tracks(0, trackPos);
-            field->plant_transition(*transition.get(), 0, trackPos);
-            videoTracks++;
-        } else if ((*it)->isAudioTrack()) {
-            // audio mix
-            std::unique_ptr<Mlt::Transition> transition = TransitionsRepository::get()->getTransition(QStringLiteral("mix"));
-            transition->set("internal_added", 237);
-            transition->set("always_active", 1);
-            transition->set("accepts_blanks", 1);
-            transition->set("sum", 1);
-            transition->set_tracks(0, trackPos);
-            field->plant_transition(*transition.get(), 0, trackPos);
-            audioTracks++;
+    if (m_allTracks.size() > 0) {
+        field->block();
+        auto it = m_allTracks.cbegin();
+        while (it != m_allTracks.cend()) {
+            if (!composite.isEmpty() && !(*it)->isAudioTrack()) {
+                // video track, add composition
+                int trackPos = getTrackMltIndex((*it)->getId());
+                std::unique_ptr<Mlt::Transition> transition = TransitionsRepository::get()->getTransition(composite);
+                transition->set("internal_added", 237);
+                transition->set("always_active", 1);
+                transition->set_tracks(0, trackPos);
+                field->plant_transition(*transition.get(), 0, trackPos);
+                videoTracks++;
+            }
+            ++it;
         }
-        ++it;
+        // Audio mixes must be top down
+        it = m_allTracks.cend();
+        it--;
+        while (*it) {
+            if ((*it)->isAudioTrack()) {
+                // audio mix
+                int trackPos = getTrackMltIndex((*it)->getId());
+                std::unique_ptr<Mlt::Transition> transition = TransitionsRepository::get()->getTransition(QStringLiteral("mix"));
+                transition->set("internal_added", 237);
+                transition->set("always_active", 1);
+                transition->set("accepts_blanks", 1);
+                transition->set("sum", 1);
+                transition->set_tracks(0, trackPos);
+                field->plant_transition(*transition.get(), 0, trackPos);
+                audioTracks++;
+            }
+            if (it == m_allTracks.cbegin()) {
+                break;
+            }
+            it--;
+        }
+        field->unblock();
     }
-    field->unblock();
     if (rebuild) {
         rebuildMixer();
     }
@@ -925,7 +949,7 @@ void TimelineItemModel::processTimelineReplacement(QList<int> instances, const Q
         if ((replaceAudio && m_allClips.at(id)->isAudioOnly()) || (replaceVideo && m_allClips.at(id)->clipState() == PlaylistState::VideoOnly)) {
             // Match, replace
             std::shared_ptr<ClipModel> clip = m_allClips.at(id);
-            if (clip->getOut() > maxDuration || lockedTracks.contains(clip->getCurrentTrackId())) {
+            if ((maxDuration > -1 && clip->getOut() > maxDuration) || lockedTracks.contains(clip->getCurrentTrackId())) {
                 notReplacedIds << id;
             }
         }
@@ -1204,4 +1228,16 @@ int TimelineItemModel::getEndMixDuration(int cid) const
         }
     }
     return 0;
+}
+
+std::list<int> TimelineItemModel::getAudioTrackIndexes() const
+{
+    std::list<int> trackIds;
+    std::list<std::shared_ptr<TrackModel>>::const_reverse_iterator it;
+    for (it = m_allTracks.rbegin(); it != m_allTracks.rend(); it++) {
+        if ((*it)->isAudioTrack() && !(*it)->isMute()) {
+            trackIds.push_back((*it)->getId());
+        }
+    }
+    return trackIds;
 }

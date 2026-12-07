@@ -8,8 +8,8 @@ cmake_minimum_required(VERSION 3.16)
 
 # KDE Application Version, managed by release script
 set (RELEASE_SERVICE_VERSION_MAJOR "26")
-set (RELEASE_SERVICE_VERSION_MINOR "03")
-set (RELEASE_SERVICE_VERSION_MICRO "70")
+set (RELEASE_SERVICE_VERSION_MINOR "12")
+set (RELEASE_SERVICE_VERSION_MICRO "0")
 
 set(KDENLIVE_VERSION "${RELEASE_SERVICE_VERSION_MAJOR}.${RELEASE_SERVICE_VERSION_MINOR}.${RELEASE_SERVICE_VERSION_MICRO}")
 
@@ -34,17 +34,24 @@ if(UNIX AND NOT APPLE AND NOT ANDROID AND NOT HAIKU)
 endif()
 option(USE_DBUS "Build components using DBus" ${USE_DBUS_DEFAULT})
 
+# The scripting API (ScriptApi, org.kde.kdenlive.scripting) lives on D-Bus. Craft passes
+# -DUSE_DBUS=OFF on Windows (blueprint), so force it on unless explicitly disabled.
+option(KDENLIVE_SCRIPT_API "Build the D-Bus scripting API (forces USE_DBUS=ON)" ON)
+if(KDENLIVE_SCRIPT_API)
+    set(USE_DBUS ON CACHE BOOL "Build components using DBus" FORCE)
+endif()
+
 option(BUILD_DESIGNERPLUGIN "Build plugin for Qt Designer" OFF)
 
 # Minimum versions of main dependencies.
 set(MLT_MIN_MAJOR_VERSION 7)
-set(MLT_MIN_MINOR_VERSION 34)
-set(MLT_MIN_PATCH_VERSION 1)
+set(MLT_MIN_MINOR_VERSION 42)
+set(MLT_MIN_PATCH_VERSION 0)
 set(MLT_MIN_VERSION ${MLT_MIN_MAJOR_VERSION}.${MLT_MIN_MINOR_VERSION}.${MLT_MIN_PATCH_VERSION})
 
 # Qt version
-set(QT_MIN_VERSION 6.5.0)
-set(KF_DEP_VERSION "6.3.0")
+set(QT_MIN_VERSION 6.10.0)
+set(KF_DEP_VERSION "6.21.0")
 
 find_package(ECM ${KF_DEP_VERSION} REQUIRED CONFIG)
 set(CMAKE_MODULE_PATH ${ECM_MODULE_PATH} ${CMAKE_SOURCE_DIR}/cmake/modules)
@@ -104,7 +111,6 @@ find_package(KF${KF_MAJOR} ${KF_DEP_VERSION}
     Purpose
 
     OPTIONAL_COMPONENTS
-    DocTools
     Crash
 )
 
@@ -188,11 +194,6 @@ else()
     set(DATA_INSTALL_PREFIX "/kdenlive")
 endif()
 
-if(KF${KF_MAJOR}DocTools_FOUND)
-    add_subdirectory(doc)
-    kdoctools_install(po)
-endif()
-
 # Get current version.
 set(KDENLIVE_VERSION_STRING "${KDENLIVE_VERSION}")
 if(EXISTS ${CMAKE_SOURCE_DIR}/.git)
@@ -207,6 +208,9 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/.git)
   else()
     message(STATUS "Kdenlive Git revision could not be determined")
   endif()
+endif()
+if(NOT KDENLIVE_FULL_VERSION_STRING)
+  set(KDENLIVE_FULL_VERSION_STRING "${KDENLIVE_VERSION}")
 endif()
 
 if(CRASH_AUTO_TEST)
@@ -258,6 +262,7 @@ ecm_qt_install_logging_categories(
 # Tests
 if(BUILD_TESTING)
     add_subdirectory(tests)
+    add_subdirectory(benchmark)
     add_subdirectory(appiumtests)
 endif()
 if(BUILD_FUZZING AND ("${CMAKE_CXX_COMPILER_ID}" STREQUAL "Clang"))

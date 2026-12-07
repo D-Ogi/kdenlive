@@ -45,7 +45,9 @@ lift_gamma_gain.xml
 lightshow.xml
 loudness.xml
 luma.xml
+lumakey.xml
 lumaliftgaingamma.xml
+mapclip.xml
 mask_start.xml
 mask_start_frei0r_alphaspot.xml
 mask_start_frei0r_select0r.xml
@@ -60,6 +62,7 @@ obscure.xml
 oldfilm.xml
 pan_zoom.xml
 pillar_echo.xml
+posterize_time.xml
 qtblend.xml
 qtcrop.xml
 rboctaveshift.xml

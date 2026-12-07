@@ -25,7 +25,7 @@ private Q_SLOTS:
 private:
     int m_jobDuration{0};
     bool m_isFfmpegJob;
-    QProcess *m_jobProcess;
     QString m_errorMessage;
     QString m_logDetails;
+    QProcess *m_jobProcess{nullptr};
 };

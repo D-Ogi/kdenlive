@@ -7,16 +7,14 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 */
 
 #include "clipcontroller.h"
+#include "bin/bin.h"
 #include "bin/clipcreator.hpp"
 #include "bin/model/markerlistmodel.hpp"
 #include "bin/model/markersortmodel.h"
-#include "doc/docundostack.hpp"
 #include "doc/kdenlivedoc.h"
 #include "doc/kthumb.h"
 #include "effects/effectstack/model/effectstackmodel.hpp"
-#include "kdenlivesettings.h"
 #include "lib/audio/audioStreamInfo.h"
-#include "profiles/profilemodel.hpp"
 #include "xml/xml.hpp"
 
 #include "core.h"
@@ -143,7 +141,8 @@ void ClipController::addMasterProducer(const std::shared_ptr<Mlt::Producer> &pro
         // Check if clip has multiple video streams
         QList<int> videoStreams;
         QList<int> audioStreams;
-        int aStreams = m_properties->get_int("meta.media.nb_streams");
+        QList<int> subtitleStreams;
+        int aStreams = qMin(99, m_properties->get_int("meta.media.nb_streams"));
         for (int ix = 0; ix < aStreams; ++ix) {
             char property[200];
             snprintf(property, sizeof(property), "meta.media.%d.stream.type", ix);
@@ -174,7 +173,12 @@ void ClipController::addMasterProducer(const std::shared_ptr<Mlt::Producer> &pro
                 videoStreams << ix;
             } else if (type == QLatin1String("audio")) {
                 audioStreams << ix;
+            } else if (type == QLatin1String("subtitle")) {
+                subtitleStreams << ix;
             }
+        }
+        if (subtitleStreams.count() > 0) {
+            setProducerProperty(QStringLiteral("kdenlive:subtitle_streams"), (int)subtitleStreams.count());
         }
         if (videoStreams.count() > 1) {
             setProducerProperty(QStringLiteral("kdenlive:multistreams"), 1);
@@ -222,9 +226,9 @@ void ClipController::getProducerXML(QDomDocument &document, bool includeMeta, bo
         document.setContent(xml);
     } else {
         if (!m_temporaryUrl.isEmpty()) {
-            document = ClipCreator::getXmlFromUrl(m_temporaryUrl);
+            document = ClipCreator::getXmlFromUrl(m_temporaryUrl, m_clipType);
         } else if (!m_path.isEmpty()) {
-            document = ClipCreator::getXmlFromUrl(m_path);
+            document = ClipCreator::getXmlFromUrl(m_path, m_clipType);
         }
         qCDebug(KDENLIVE_LOG) << " + + ++ NO MASTER PROD";
     }
@@ -246,13 +250,13 @@ void ClipController::getInfoForProducer()
     if (!m_service.isEmpty() && proxy.length() > 2) {
         if (QFileInfo(path).isRelative() && path != QLatin1String("<tractor>")) {
             path.prepend(pCore->currentDoc()->documentRoot());
-            m_properties->set("resource", path.toUtf8().constData());
+            m_properties->set("resource", QDir::cleanPath(path).toUtf8().constData());
         }
         if (QFileInfo(proxy).isRelative()) {
             proxy.prepend(pCore->currentDoc()->documentRoot());
-            m_properties->set("kdenlive:proxy", proxy.toUtf8().constData());
+            m_properties->set("kdenlive:proxy", QDir::cleanPath(proxy).toUtf8().constData());
         }
-        if (proxy == path) {
+        if (QDir::cleanPath(proxy) == QDir::cleanPath(path)) {
             // This is a proxy producer, read original url from kdenlive property
             path = m_properties->get("kdenlive:originalurl");
             if (QFileInfo(path).isRelative()) {
@@ -263,9 +267,9 @@ void ClipController::getInfoForProducer()
     } else if (m_service != QLatin1String("color") && m_service != QLatin1String("colour") && !path.isEmpty() && QFileInfo(path).isRelative() &&
                path != QLatin1String("<producer>") && path != QLatin1String("<tractor>")) {
         path.prepend(pCore->currentDoc()->documentRoot());
-        m_properties->set("resource", path.toUtf8().constData());
+        m_properties->set("resource", QDir::cleanPath(path).toUtf8().constData());
     }
-    m_path = path.isEmpty() ? QString() : QFileInfo(path).absoluteFilePath();
+    m_path = path.isEmpty() ? QString() : QDir::cleanPath(QFileInfo(path).absoluteFilePath());
     QString origurl = m_properties->get("kdenlive:originalurl");
     if (!origurl.isEmpty()) {
         m_properties->set("kdenlive:originalurl", m_path.toUtf8().constData());
@@ -274,14 +278,14 @@ void ClipController::getInfoForProducer()
     m_videoIndex = -1;
     int audioIndex = -1;
     // special case: playlist with a proxy clip have to be detected separately
-    if (m_usesProxy && m_path.endsWith(QStringLiteral(".mlt"))) {
+    if (m_usesProxy && (m_path.endsWith(QStringLiteral(".mlt")) || m_path.endsWith(QStringLiteral(".kdenlive")))) {
         if (m_clipType != ClipType::Timeline) {
             m_clipType = ClipType::Playlist;
         }
     } else if (m_service == QLatin1String("avformat") || m_service == QLatin1String("avformat-novalidate")) {
         audioIndex = getProducerIntProperty(QStringLiteral("audio_index"));
         m_videoIndex = getProducerIntProperty(QStringLiteral("video_index"));
-        if (m_videoIndex == -1) {
+        if (m_videoIndex == -1 && !hasVideoStreams()) {
             m_clipType = ClipType::Audio;
         } else {
             if (audioIndex == -1) {
@@ -474,8 +478,8 @@ void ClipController::updateProducer(const std::shared_ptr<Mlt::Producer> &produc
     m_producerLock.lockForWrite();
     Mlt::Properties passProperties;
     // Keep track of necessary properties
-    const QString proxy(producer->get("kdenlive:proxy"));
-    if (proxy.length() > 2 && producer->get("resource") == proxy) {
+    const QString proxy(m_properties->get("kdenlive:proxy"));
+    if (proxy.length() > 2 && QDir::cleanPath(producer->get("resource")) == QDir::cleanPath(proxy)) {
         // This is a proxy producer, read original url from kdenlive property
         m_usesProxy = true;
     } else {
@@ -580,6 +584,12 @@ int ClipController::getFramePlaytime() const
         return 0;
     }
     if (!hasLimitedDuration() || m_clipType == ClipType::Playlist || m_clipType == ClipType::Timeline) {
+        if (m_masterProducer->parent().property_exists("kdenlive:maxduration")) {
+            int playtime = m_masterProducer->parent().get_int("kdenlive:maxduration");
+            if (playtime > 0) {
+                return playtime;
+            }
+        }
         if (!m_masterProducer->parent().property_exists("kdenlive:duration")) {
             return m_masterProducer->get_length();
         }
@@ -852,6 +862,9 @@ void ClipController::checkAudioVideo()
             m_hasAudio = true;
             m_hasVideo = true;
             break;
+        }
+        if (m_masterProducer->property_exists("video_index") && m_masterProducer->get_int("video_index") == -1) {
+            m_hasVideo = false;
         }
         if (m_clipType == ClipType::Timeline || m_clipType == ClipType::Playlist) {
             if (m_audioInfo == nullptr) {
@@ -1169,6 +1182,11 @@ int ClipController::audioStreamsCount() const
     return 0;
 }
 
+int ClipController::subtitleStreamsCount() const
+{
+    return m_properties->get_int("kdenlive:subtitle_streams");
+}
+
 const QString ClipController::getOriginalUrl()
 {
     QString path = m_properties->get("kdenlive:originalurl");
@@ -1184,21 +1202,20 @@ const QString ClipController::getOriginalUrl()
 bool ClipController::supportsProxy() const
 {
     switch (clipType()) {
-        case ClipType::Video:
-        case ClipType::AV:
-        case ClipType::Image:
-        case ClipType::Playlist:
-        case ClipType::SlideShow:
-            return true;
-        default:
-            return false;
+    case ClipType::Video:
+    case ClipType::AV:
+    case ClipType::Image:
+    case ClipType::Playlist:
+    case ClipType::SlideShow:
+        return true;
+    default:
+        return false;
     }
 }
 
 bool ClipController::hasProxy() const
 {
-    const QString proxy = getProducerProperty(QStringLiteral("kdenlive:proxy"));
-    return proxy.size() > 2 && proxy == getProducerProperty(QStringLiteral("resource"));
+    return m_usesProxy;
 }
 
 std::shared_ptr<MarkerSortModel> ClipController::getFilteredMarkerModel() const
@@ -1209,7 +1226,8 @@ std::shared_ptr<MarkerSortModel> ClipController::getFilteredMarkerModel() const
 bool ClipController::isFullRange() const
 {
     bool full = !qstrcmp(m_masterProducer->get("meta.media.color_range"), "full");
-    for (int i = 0; !full && i < m_masterProducer->get_int("meta.media.nb_streams"); i++) {
+    int streams = qMin(99, m_masterProducer->get_int("meta.media.nb_streams"));
+    for (int i = 0; !full && i < streams; i++) {
         QString key = QStringLiteral("meta.media.%1.stream.type").arg(i);
         QString streamType(m_masterProducer->get(key.toLatin1().constData()));
         if (streamType == "video") {
@@ -1258,4 +1276,40 @@ std::shared_ptr<Mlt::Producer> ClipController::sequenceProducer(const QUuid &)
 {
     QReadLocker lock(&m_producerLock);
     return m_masterProducer;
+}
+
+bool ClipController::hasVideoStreams()
+{
+    QReadLocker lock(&m_producerLock);
+    if (!m_properties) {
+        return 0;
+    }
+    int aStreams = qMin(99, m_properties->get_int("meta.media.nb_streams"));
+    for (int ix = 0; ix < aStreams; ++ix) {
+        char property[200];
+        snprintf(property, sizeof(property), "meta.media.%d.stream.type", ix);
+        QString type = m_properties->get(property);
+        if (type == QLatin1String("video")) {
+            QString key = QStringLiteral("meta.media.%1.codec.name").arg(ix);
+            QString codec_name = m_properties->get(key.toLatin1().constData());
+            if (codec_name == QLatin1String("png")) {
+                // This is a cover image, skip
+                continue;
+            }
+            if (codec_name == QLatin1String("mjpeg")) {
+                key = QStringLiteral("meta.media.%1.stream.frame_rate").arg(ix);
+                QString fps = m_properties->get(key.toLatin1().constData());
+                if (fps.isEmpty()) {
+                    key = QStringLiteral("meta.media.%1.codec.frame_rate").arg(ix);
+                    fps = m_properties->get(key.toLatin1().constData());
+                }
+                if (fps == QLatin1String("90000")) {
+                    // This is a cover image, skip
+                    continue;
+                }
+            }
+            return true;
+        }
+    }
+    return false;
 }

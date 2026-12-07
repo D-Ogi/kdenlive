@@ -9,6 +9,7 @@
 #include "core.h"
 #include "effects/effectstack/model/effectitemmodel.hpp"
 #include "effects/effectstack/model/effectstackmodel.hpp"
+#include "utils/remaplink.h"
 #ifdef CRASH_AUTO_TEST
 #include "logger.hpp"
 #else
@@ -19,6 +20,7 @@
 #include "trackmodel.hpp"
 #include <QDebug>
 #include <effects/effectsrepository.hpp>
+#include <limits>
 #include <mlt++/MltProducer.h>
 #include <utility>
 
@@ -138,6 +140,10 @@ int ClipModel::construct(const std::shared_ptr<TimelineModel> &parent, const QSt
     }
     clip->m_effectStack->importEffects(producer, state, result.second, originalDecimalPoint);
     clip->m_clipMarkerModel->setReferenceModel(binClip->getMarkerModel(), speed);
+    // Free text note set through the scripting API: it lives on the playlist entry, restore it on load
+    if (producer->property_exists("kdenlive:agent_note")) {
+        clip->m_producer->set("kdenlive:agent_note", producer->get("kdenlive:agent_note"));
+    }
     return id;
 }
 
@@ -255,19 +261,20 @@ bool ClipModel::requestResize(int size, bool right, Fun &undo, Fun &redo, bool l
                 QModelIndex ix = ptr->makeClipIndexFromID(m_id);
                 ptr->notifyChange(ix, ix, roles);
                 // invalidate timeline preview
-                if (logUndo && !ptr->getTrackById_const(m_currentTrackId)->isAudioTrack()) {
+                if (logUndo) {
+                    bool isAudio = ptr->getTrackById_const(m_currentTrackId)->isAudioTrack();
                     if (right) {
                         int newOut = m_position + getOut() - getIn();
                         if (oldOut < newOut) {
-                            Q_EMIT ptr->invalidateZone(oldOut, newOut);
+                            isAudio ? Q_EMIT ptr->invalidateAudioZone(oldOut, newOut) : Q_EMIT ptr->invalidateZone(oldOut, newOut);
                         } else {
-                            Q_EMIT ptr->invalidateZone(newOut, oldOut);
+                            isAudio ? Q_EMIT ptr->invalidateAudioZone(newOut, oldOut) : Q_EMIT ptr->invalidateZone(newOut, oldOut);
                         }
                     } else {
                         if (oldIn < m_position) {
-                            Q_EMIT ptr->invalidateZone(oldIn, m_position);
+                            isAudio ? Q_EMIT ptr->invalidateAudioZone(oldIn, m_position) : Q_EMIT ptr->invalidateZone(oldIn, m_position);
                         } else {
-                            Q_EMIT ptr->invalidateZone(m_position, oldIn);
+                            isAudio ? Q_EMIT ptr->invalidateAudioZone(m_position, oldIn) : Q_EMIT ptr->invalidateZone(m_position, oldIn);
                         }
                     }
                 }
@@ -298,7 +305,7 @@ bool ClipModel::requestResize(int size, bool right, Fun &undo, Fun &redo, bool l
                 }
                 return true;
             }
-            qDebug() << "============\n+++++++++++++++++\nREVRSE TRACK OP FAILED FOR: " << m_id << "\n\n++++++++++++++++";
+            qDebug() << "============\n+++++++++++++++++\nREVERSE TRACK OP FAILED FOR: " << m_id << "\n\n++++++++++++++++";
             return false;
         };
         Fun preProcess = [this, roles, oldIn, oldOut, newIn = m_position, newOut = m_position + getOut() - getIn(), right, logUndo]() {
@@ -307,18 +314,19 @@ bool ClipModel::requestResize(int size, bool right, Fun &undo, Fun &redo, bool l
                     QModelIndex ix = ptr->makeClipIndexFromID(m_id);
                     ptr->notifyChange(ix, ix, roles);
                     // invalidate timeline preview
-                    if (logUndo && !ptr->getTrackById_const(m_currentTrackId)->isAudioTrack()) {
+                    if (logUndo) {
+                        bool isAudio = ptr->getTrackById_const(m_currentTrackId)->isAudioTrack();
                         if (right) {
                             if (oldOut < newOut) {
-                                Q_EMIT ptr->invalidateZone(oldOut, newOut);
+                                isAudio ? Q_EMIT ptr->invalidateAudioZone(oldOut, newOut) : Q_EMIT ptr->invalidateZone(oldOut, newOut);
                             } else {
-                                Q_EMIT ptr->invalidateZone(newOut, oldOut);
+                                isAudio ? Q_EMIT ptr->invalidateAudioZone(newOut, oldOut) : Q_EMIT ptr->invalidateZone(newOut, oldOut);
                             }
                         } else {
                             if (oldIn < newIn) {
-                                Q_EMIT ptr->invalidateZone(oldIn, newIn);
+                                isAudio ? Q_EMIT ptr->invalidateAudioZone(oldIn, newIn) : Q_EMIT ptr->invalidateZone(oldIn, newIn);
                             } else {
-                                Q_EMIT ptr->invalidateZone(newIn, oldIn);
+                                isAudio ? Q_EMIT ptr->invalidateAudioZone(newIn, oldIn) : Q_EMIT ptr->invalidateZone(newIn, oldIn);
                             }
                         }
                     }
@@ -382,12 +390,16 @@ bool ClipModel::requestSlip(int offset, Fun &undo, Fun &redo, bool logUndo)
         setInOut(inPoint, outPoint);
         if (m_currentTrackId > -1) {
             if (auto ptr = m_parent.lock()) {
+                // Keep the playlist entry in step, else the next move/mix/speed change restores the old in/out
+                ptr->getTrackById(m_currentTrackId)->syncClipInOut(m_id, m_position, inPoint, outPoint);
                 QModelIndex ix = ptr->makeClipIndexFromID(m_id);
                 ptr->notifyChange(ix, ix, roles);
                 pCore->refreshProjectMonitorOnce();
                 // invalidate timeline preview
-                if (logUndo && !ptr->getTrackById_const(m_currentTrackId)->isAudioTrack()) {
-                    Q_EMIT ptr->invalidateZone(m_position, m_position + getPlaytime());
+                if (logUndo) {
+                    bool isAudio = ptr->getTrackById_const(m_currentTrackId)->isAudioTrack();
+                    isAudio ? Q_EMIT ptr->invalidateAudioZone(m_position, m_position + getPlaytime())
+                            : Q_EMIT ptr->invalidateZone(m_position, m_position + getPlaytime());
                 }
             }
         }
@@ -406,11 +418,14 @@ bool ClipModel::requestSlip(int offset, Fun &undo, Fun &redo, bool logUndo)
             setInOut(old_in, old_out);
             if (m_currentTrackId > -1) {
                 if (auto ptr = m_parent.lock()) {
+                    ptr->getTrackById(m_currentTrackId)->syncClipInOut(m_id, m_position, old_in, old_out);
                     QModelIndex ix = ptr->makeClipIndexFromID(m_id);
                     ptr->notifyChange(ix, ix, roles);
                     pCore->refreshProjectMonitorOnce();
-                    if (logUndo && !ptr->getTrackById_const(m_currentTrackId)->isAudioTrack()) {
-                        Q_EMIT ptr->invalidateZone(m_position, m_position + getPlaytime());
+                    if (logUndo) {
+                        bool isAudio = ptr->getTrackById_const(m_currentTrackId)->isAudioTrack();
+                        isAudio ? Q_EMIT ptr->invalidateAudioZone(m_position, m_position + getPlaytime())
+                                : Q_EMIT ptr->invalidateZone(m_position, m_position + getPlaytime());
                     }
                 }
             }
@@ -493,6 +508,7 @@ void ClipModel::requestRemapResize(int inPoint, int outPoint, int oldIn, int old
             if (fromLink->get("mlt_service") == QLatin1String("timeremap")) {
                 // Found a timeremap effect, read params
                 std::shared_ptr<Mlt::Link> link = std::make_shared<Mlt::Link>(fromChain.link(ix)->get_link());
+                ensureRemapLinkProfile(*link);
                 if (!link->property_exists("time_map")) {
                     link->set("time_map", fromLink->get("map"));
                 }
@@ -653,6 +669,7 @@ int ClipModel::getRemapInputDuration() const
             if (fromLink->get("mlt_service") == QLatin1String("timeremap")) {
                 // Found a timeremap effect, read params
                 std::shared_ptr<Mlt::Link> link = std::make_shared<Mlt::Link>(fromChain.link(i)->get_link());
+                ensureRemapLinkProfile(*link);
                 if (!link->property_exists("time_map")) {
                     link->set("time_map", fromLink->get("map"));
                 }
@@ -686,6 +703,7 @@ void ClipModel::setRemapValue(const QString &name, const QString &value)
             if (fromLink->get("mlt_service") == QLatin1String("timeremap")) {
                 // Found a timeremap effect, read params
                 std::shared_ptr<Mlt::Link> link = std::make_shared<Mlt::Link>(fromChain.link(i)->get_link());
+                ensureRemapLinkProfile(*link);
                 link->set(name.toUtf8().constData(), value.toUtf8().constData());
                 return;
             }
@@ -707,6 +725,7 @@ QMap<QString, QString> ClipModel::getRemapValues() const
             if (fromLink->get("mlt_service") == QLatin1String("timeremap")) {
                 // Found a timeremap effect, read params
                 std::shared_ptr<Mlt::Link> link = std::make_shared<Mlt::Link>(fromChain.link(i)->get_link());
+                ensureRemapLinkProfile(*link);
                 // Ensure animation uses time not frames
                 if (!link->property_exists("time_map")) {
                     link->set("time_map", link->get("map"));
@@ -899,12 +918,19 @@ void ClipModel::refreshProducerFromBin(int trackId, PlaylistState::ClipState sta
     int in = getIn();
     int out = getOut();
     if (!qFuzzyCompare(speed, m_speed) && !qFuzzyIsNull(speed)) {
-        in = int(in * std::abs(m_speed / speed));
-        out = in + getPlaytime() - 1;
-        // prevent going out of the clip's range
-        out = std::min(out, int(double(m_producer->get_length()) * std::abs(m_speed / speed)) - 1);
+        const double currentAbsSpeed = qFuzzyIsNull(m_speed) ? 1. : std::abs(m_speed);
+        const double targetAbsSpeed = std::abs(speed);
+        const double speedRatio = currentAbsSpeed / targetAbsSpeed;
+        const qint64 mappedIn = qRound64(double(in) * speedRatio);
+        const qint64 mappedOut = qRound64(double(out + 1) * speedRatio) - 1;
+        const qint64 clampedIn = qBound<qint64>(qint64(0), mappedIn, qint64(std::numeric_limits<int>::max()));
+        const qint64 clampedOut = qBound<qint64>(clampedIn, mappedOut, qint64(std::numeric_limits<int>::max()));
+        in = int(clampedIn);
+        out = int(clampedOut);
+        // Prevent going out of the clip's range.
+        const qint64 maxOut64 = qBound<qint64>(qint64(0), qRound64(double(m_producer->get_length()) * speedRatio) - 1, qint64(std::numeric_limits<int>::max()));
+        out = qMin(out, int(maxOut64));
         m_speed = speed;
-        qDebug() << "changing speed" << in << out << m_speed;
     }
     QString remapMap;
     int remapPitch = 0;
@@ -943,7 +969,24 @@ void ClipModel::refreshProducerFromBin(int trackId, PlaylistState::ClipState sta
     std::shared_ptr<ProjectClip> binClip = pCore->projectItemModel()->getClipByBinID(m_binClipId);
     // Q_ASSERT(binClip->statusReady());
     std::shared_ptr<Mlt::Producer> binProducer = binClip->getTimelineProducer(trackId, m_id, state, stream, m_speed, secondPlaylist, remapInfo);
+    int length = m_producer->get_int("length");
+    // The note set through the scripting API lives on the timeline producer: carry it over
+    const bool hasAgentNote = m_producer->property_exists("kdenlive:agent_note");
+    const QByteArray agentNote = hasAgentNote ? QByteArray(m_producer->get("kdenlive:agent_note")) : QByteArray();
     m_producer = std::move(binProducer);
+    if (hasAgentNote) {
+        m_producer->set("kdenlive:agent_note", agentNote.constData());
+    }
+    if (m_endlessResize && m_producer->parent().get_length() < length) {
+        // if endless resize is enabled, we have to carry the length over from
+        // the other instance, as we might have extended it in a previous
+        // resize.
+        // Update track producer first
+        m_producer->parent().set("length", length);
+        m_producer->parent().set("out", length - 1);
+        // Now update clip producer
+        m_producer->set("length", length);
+    }
     m_producer->set_in_and_out(in, out);
     if (m_hasTimeRemap != hasTimeRemap()) {
         m_hasTimeRemap = !m_hasTimeRemap;
@@ -995,15 +1038,15 @@ void ClipModel::refreshProducerFromBin(int trackId)
         hasPitch = m_producer->parent().get_int("warp_pitch") == 1;
     }
     int stream = m_producer->parent().get_int("audio_index");
+    if (m_producer->property_exists("kdenlive:audio_index")) {
+        // The clip was disabled, restore original audio stream
+        stream = m_producer->get_int("kdenlive:audio_index");
+    }
     refreshProducerFromBin(trackId, m_currentState, stream, 0, hasPitch, m_subPlaylistIndex == 1, hasTimeRemap());
 }
 
 bool ClipModel::useTimeRemapProducer(bool enable, Fun &undo, Fun &redo)
 {
-    if (m_endlessResize) {
-        // no timewarp for endless producers
-        return false;
-    }
     std::function<bool(void)> local_undo = []() { return true; };
     std::function<bool(void)> local_redo = []() { return true; };
     int audioStream = getIntProperty(QStringLiteral("audio_index"));
@@ -1078,9 +1121,10 @@ bool ClipModel::useTimewarpProducer(double speed, bool pitchCompensate, bool cha
     std::function<bool(void)> local_redo = []() { return true; };
     double previousSpeed = getSpeed();
     int oldDuration = getPlaytime();
-    int newDuration = qRound(oldDuration * std::fabs(m_speed / speed));
+    const double speedRatio = std::fabs(previousSpeed / speed);
     int oldOut = getOut();
     int oldIn = getIn();
+    int newDuration = qMax(1, int(qRound64(double(oldDuration) * speedRatio)));
     bool revertSpeed = false;
     if (speed < 0) {
         if (previousSpeed > 0) {
@@ -1104,9 +1148,8 @@ bool ClipModel::useTimewarpProducer(double speed, bool pitchCompensate, bool cha
         };
     }
     if (revertSpeed) {
-        int out = getOut();
-        int in = qMax(0, qRound((m_producer->get_length() - 1 - out) * std::fabs(m_speed / speed)));
-        out = in + newDuration;
+        int in = qMax(0, int(qRound64(double(m_producer->get_length() - oldOut - 1) * speedRatio)));
+        int out = in + newDuration;
         operation = [operation, in, out, this]() {
             bool res = operation();
             if (res) {
@@ -1173,6 +1216,9 @@ bool ClipModel::audioMultiStream() const
 
 int ClipModel::audioStream() const
 {
+    if (m_currentState == PlaylistState::Disabled) {
+        return m_producer->get_int("kdenlive:audio_index");
+    }
     return m_producer->parent().get_int("audio_index");
 }
 
@@ -1207,6 +1253,11 @@ KeyframeModel *ClipModel::getKeyframeModel()
     return m_effectStack->getEffectKeyframeModel();
 }
 
+KeyframeModelList *ClipModel::getKeyframeModelList()
+{
+    return m_effectStack->getEffectKeyframeModelList();
+}
+
 bool ClipModel::showKeyframes() const
 {
     READ_LOCK();
@@ -1235,9 +1286,7 @@ void ClipModel::setMixDuration(int mix, int cutOffset)
         m_mixCutPos = cutOffset;
     }
     m_mixDuration = mix;
-    if (m_mixCutPos > 0) {
-        m_clipMarkerModel->updateSnapMixPosition(m_mixDuration - m_mixCutPos);
-    }
+    m_clipMarkerModel->updateSnapMixPosition(m_mixDuration - m_mixCutPos);
 }
 
 void ClipModel::setMixDuration(int mix)
@@ -1295,6 +1344,9 @@ Fun ClipModel::setClipState_lambda(PlaylistState::ClipState state)
 {
     QWriteLocker locker(&m_lock);
     return [this, state]() {
+        if (state == m_currentState) {
+            return true;
+        }
         if (auto ptr = m_parent.lock()) {
             m_currentState = state;
             // Enforce producer reload
@@ -1302,7 +1354,7 @@ Fun ClipModel::setClipState_lambda(PlaylistState::ClipState state)
             if (m_currentTrackId != -1 && ptr->isClip(m_id)) { // if this is false, the clip is being created. Don't update model in that case
                 refreshProducerFromBin(m_currentTrackId);
                 QModelIndex ix = ptr->makeClipIndexFromID(m_id);
-                Q_EMIT ptr->dataChanged(ix, ix, {TimelineModel::StatusRole});
+                Q_EMIT ptr->dataChanged(ix, ix, {TimelineModel::PlaylistStateRole, TimelineModel::AudioStreamRole});
             }
             return true;
         }
@@ -1348,7 +1400,7 @@ void ClipModel::passTimelineProperties(const std::shared_ptr<ClipModel> &other)
     READ_LOCK();
     Mlt::Properties source(m_producer->get_properties());
     Mlt::Properties dest(other->service()->get_properties());
-    dest.pass_list(source, "kdenlive:hide_keyframes,kdenlive:activeeffect");
+    dest.pass_list(source, "kdenlive:hide_keyframes,kdenlive:activeeffect,kdenlive:agent_note");
 }
 
 bool ClipModel::canBeVideo() const
@@ -1627,6 +1679,8 @@ void ClipModel::switchBinReference(const QString newId, const QUuid &uuid)
         // invalidate timeline preview
         if (!ptr->getTrackById_const(m_currentTrackId)->isAudioTrack()) {
             Q_EMIT ptr->invalidateZone(m_position, m_position + getPlaytime());
+        } else {
+            Q_EMIT ptr->invalidateAudioZone(m_position, m_position + getPlaytime());
         }
     }
 }

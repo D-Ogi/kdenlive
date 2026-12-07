@@ -1,0 +1,52 @@
+{
+  "matchName": "ADBE Emboss",
+  "effectId": "ae.emboss",
+  "displayName": "AE Emboss",
+  "description": "GPU emboss/relief effect. Creates a raised surface appearance using directional edge detection.",
+  "author": "D-Ogi",
+  "category": "Stylize",
+  "status": "implemented",
+  "shader": "//!PARAM direction\n//!DESC Direction\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 360.0\n135.0\n\n//!PARAM relief\n//!DESC Relief\n//!TYPE DYNAMIC float\n//!MINIMUM 1.0\n//!MAXIMUM 20.0\n2.0\n\n//!PARAM contrast\n//!DESC Contrast\n//!TYPE DYNAMIC float\n//!MINIMUM 50.0\n//!MAXIMUM 500.0\n100.0\n\n//!PARAM blend\n//!DESC Blend With Original\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 100.0\n0.0\n\n//!HOOK MAIN\n//!BIND HOOKED\n//!DESC AE Emboss\n\nvec4 hook() {\n    vec4 color = HOOKED_texOff(vec2(0.0));\n\n    float angle = radians(direction);\n    float ox = cos(angle);\n    float oy = sin(angle);\n    float dx = ox * relief;\n    float dy = oy * relief;\n\n    vec4 ahead  = HOOKED_texOff(vec2(dx, dy));\n    vec4 behind = HOOKED_texOff(vec2(-dx, -dy));\n\n    float c = contrast / 100.0;\n    vec3 emboss = (ahead.rgb - behind.rgb) * c + 0.5;\n    emboss = clamp(emboss, 0.0, 1.0);\n\n    float b = blend / 100.0;\n    vec3 result = mix(emboss, color.rgb, b);\n\n    return vec4(result, color.a);\n}\n",
+  "params": [
+    {
+      "name": "direction",
+      "displayName": "Direction",
+      "type": "animated",
+      "min": 0,
+      "max": 360,
+      "default": 135,
+      "decimals": 0,
+      "suffix": "\u00b0"
+    },
+    {
+      "name": "relief",
+      "displayName": "Relief",
+      "type": "animated",
+      "min": 1,
+      "max": 20,
+      "default": 2,
+      "decimals": 1,
+      "suffix": ""
+    },
+    {
+      "name": "contrast",
+      "displayName": "Contrast",
+      "type": "animated",
+      "min": 50,
+      "max": 500,
+      "default": 100,
+      "decimals": 0,
+      "suffix": "%"
+    },
+    {
+      "name": "blend",
+      "displayName": "Blend With Original",
+      "type": "animated",
+      "min": 0,
+      "max": 100,
+      "default": 0,
+      "decimals": 1,
+      "suffix": "%"
+    }
+  ]
+}

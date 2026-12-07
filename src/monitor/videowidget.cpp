@@ -12,8 +12,16 @@
     SPDX-License-Identifier: BSD-3-Clause
 */
 
+#include "videowidget.h"
+#include "bin/model/markersortmodel.h"
+#include "core.h"
+#include "kdenlivesettings.h"
 #include "monitor/monitor.h"
 #include "monitor/view/qmliconprovider.hpp"
+#include "monitorproxy.h"
+#include "profiles/profilemodel.hpp"
+#include "timeline2/view/qmltypes/thumbnailprovider.h"
+
 #include <QApplication>
 #include <QFontDatabase>
 #include <QOpenGLContext>
@@ -29,23 +37,10 @@
 #include <QtGlobal>
 #include <memory>
 
-#include <ki18n_version.h>
-
-#if KI18N_VERSION >= QT_VERSION_CHECK(6, 8, 0)
 #include <KLocalizedQmlContext>
-#else
-#include <KLocalizedContext>
-#endif
 #include <KLocalizedString>
 #include <KMessageBox>
 
-#include "bin/model/markersortmodel.h"
-#include "core.h"
-#include "monitorproxy.h"
-#include "profiles/profilemodel.hpp"
-#include "timeline2/view/qmltypes/thumbnailprovider.h"
-#include "videowidget.h"
-#include <lib/localeHandling.h>
 #include <mlt++/Mlt.h>
 
 #ifndef GL_UNPACK_ROW_LENGTH
@@ -77,7 +72,7 @@
 using namespace Mlt;
 
 VideoWidget::VideoWidget(int id, QObject *parent)
-    : QQuickWidget((QWidget *)parent)
+    : QQuickWidget(Core::sharedQmlEngine(), (QWidget *)parent)
     , sendFrameForAnalysis(false)
     , m_consumer(nullptr)
     , m_producer(nullptr)
@@ -97,11 +92,7 @@ VideoWidget::VideoWidget(int id, QObject *parent)
     , m_loopIn(0)
     , m_offset(QPoint(0, 0))
 {
-#if KI18N_VERSION >= QT_VERSION_CHECK(6, 8, 0)
     KLocalization::setupLocalizedContext(engine());
-#else
-    engine()->rootContext()->setContextObject(new KLocalizedContext(this));
-#endif
     qRegisterMetaType<Mlt::Frame>("Mlt::Frame");
     qRegisterMetaType<SharedFrame>("SharedFrame");
     setAcceptDrops(true);
@@ -128,25 +119,43 @@ VideoWidget::VideoWidget(int id, QObject *parent)
     m_blackClip->set("out", 3);
     connect(&m_refreshTimer, &QTimer::timeout, this, &VideoWidget::refresh);
     m_producer = m_blackClip;
-    rootContext()->setContextProperty("markersModel", nullptr);
     connect(pCore.get(), &Core::switchTimelineRecord, this, &VideoWidget::switchRecordState);
 
     m_proxy = new MonitorProxy(this);
-    rootContext()->setContextProperty("controller", m_proxy);
     engine()->addImageProvider(QStringLiteral("thumbnail"), new ThumbnailProvider);
     int iconSize = style()->pixelMetric(QStyle::PM_SmallIconSize);
     engine()->addImageProvider(QStringLiteral("icon"), new QmlIconProvider(QSize(iconSize, iconSize), this));
+    m_mouseTimer.setSingleShot(true);
+    m_mouseTimer.setInterval(2000);
 }
 
 VideoWidget::~VideoWidget()
 {
     stop();
+    m_mouseTimer.stop();
     if (m_frameRenderer && m_frameRenderer->isRunning()) {
         m_frameRenderer->quit();
         m_frameRenderer->wait();
         m_frameRenderer->deleteLater();
     }
     m_blackClip.reset();
+}
+
+void VideoWidget::enableMouseTimer(bool enable)
+{
+    m_fullScreen = enable;
+    if (enable) {
+        connect(&m_mouseTimer, &QTimer::timeout, this, &VideoWidget::blankCursor, Qt::UniqueConnection);
+    } else {
+        m_mouseTimer.stop();
+        setCursor(Qt::ArrowCursor);
+        disconnect(&m_mouseTimer, &QTimer::timeout, this, &VideoWidget::blankCursor);
+    }
+}
+
+void VideoWidget::blankCursor()
+{
+    setCursor(Qt::BlankCursor);
 }
 
 void VideoWidget::updateAudioForAnalysis()
@@ -208,11 +217,19 @@ void VideoWidget::resizeVideo(int width, int height)
     height -= m_displayRulerHeight;
     double this_aspect = double(width) / height;
 
+    QQuickItem *rootQml = rootObject();
+    const bool fillMonitorForMultitrack = rootQml && rootQml->property("viewType").toInt() == int(SceneType::MonitorSplitTrack);
     // Special case optimization to negate odd effect of sample aspect ratio
     // not corresponding exactly with image resolution.
     if (m_fixedSize.isValid()) {
         w = m_fixedSize.width();
         h = m_fixedSize.height();
+    } else if (fillMonitorForMultitrack) {
+        // Multitrack is a preview-only composition: fill the whole monitor viewport
+        // instead of letterboxing the project-aspect frame inside it. The MLT frame
+        // remains at the project's resolution; only its on-screen display is stretched.
+        w = width;
+        h = height;
     } else {
         if (int(this_aspect * 1000) == int(m_dar * 1000)) {
             w = width;
@@ -230,18 +247,17 @@ void VideoWidget::resizeVideo(int width, int height)
     x = (width - w) / 2.0;
     y = (height - h) / 2.0;
     m_rect = QRectF(x, y, w, h);
-    const QSize parentSize = parentWidget()->size();
+    const QSize parentSize = !m_fixedSize.isValid() && parentWidget() ? parentWidget()->size() : size();
     m_monitorOffset = QPointF((parentSize.width() - width) / 2., (parentSize.height() - m_displayRulerHeight - height) / 2.);
 
-    QQuickItem *rootQml = rootObject();
     if (rootQml) {
         QSize s = pCore->getCurrentFrameSize();
         double scalex = m_rect.width() * m_zoom / s.width();
         double scaley = m_rect.height() * m_zoom / s.height();
-        rootQml->setProperty("center", m_rect.center());
+        rootQml->setProperty("center", m_rect.center() + m_monitorOffset);
         rootQml->setProperty("scalex", scalex);
         rootQml->setProperty("scaley", scaley);
-        if (rootQml->objectName() == QLatin1String("rootsplit")) {
+        if (rootQml->property("viewType") == SceneType::MonitorSceneSplit) {
             // Adjust splitter pos
             rootQml->setProperty("splitterPos", x + (rootQml->property("percentage").toDouble() * w));
         }
@@ -345,6 +361,7 @@ void VideoWidget::requestSeek(int position, bool noAudioScrub)
     restartConsumer();
     m_consumer->set("refresh", 1);
     if (KdenliveSettings::audio_scrub() && !noAudioScrub) {
+        m_consumer->set("volume", KdenliveSettings::volume() / 100.0);
         m_consumer->set("scrub_audio", 1);
     } else {
         m_consumer->set("scrub_audio", 0);
@@ -391,8 +408,7 @@ bool VideoWidget::checkFrameNumber(int pos, bool isPlaying)
             if (!m_isLoopMode) {
                 // end play zone mode
                 m_isZoneMode = false;
-                m_producer->set_speed(0);
-                m_proxy->setSpeed(0);
+                setProducerSpeed(0);
                 m_consumer->set("refresh", 0);
                 m_proxy->setPosition(m_loopOut);
                 m_producer->seek(m_loopOut);
@@ -400,26 +416,23 @@ bool VideoWidget::checkFrameNumber(int pos, bool isPlaying)
                 return false;
             }
             m_producer->seek(m_isZoneMode ? m_proxy->zoneIn() : m_loopIn);
-            m_producer->set_speed(1.0);
-            m_proxy->setSpeed(1.);
+            setProducerSpeed(1);
             m_consumer->set("refresh", 1);
             return true;
         }
         return true;
     } else if (isPlaying) {
-        if (pos > m_maxProducerPosition - 2 && !(speed < 0.)) {
+        if (pos >= m_maxProducerPosition - 2 && !(speed < 0.)) {
             // Playing past last clip, pause
-            m_producer->set_speed(0);
-            m_proxy->setSpeed(0);
+            setProducerSpeed(0);
             m_consumer->set("refresh", 0);
             m_consumer->purge();
-            m_proxy->setPosition(qMax(0, m_maxProducerPosition));
+            m_proxy->setCursorPosition(qMax(0, m_maxProducerPosition));
             m_producer->seek(qMax(0, m_maxProducerPosition));
             return false;
         } else if (pos <= 0 && speed < 0.) {
             // rewinding reached 0, pause
-            m_producer->set_speed(0);
-            m_proxy->setSpeed(0);
+            setProducerSpeed(0);
             m_consumer->set("refresh", 0);
             m_consumer->purge();
             m_proxy->setPosition(0);
@@ -432,11 +445,18 @@ bool VideoWidget::checkFrameNumber(int pos, bool isPlaying)
 
 void VideoWidget::mousePressEvent(QMouseEvent *event)
 {
+    if (m_fullScreen) {
+        if (!m_mouseTimer.isActive()) {
+            setCursor(Qt::ArrowCursor);
+        } else {
+            m_mouseTimer.stop();
+        }
+    }
     QQuickWidget::mousePressEvent(event);
     // For some reason, on Qt6 in mouseReleaseEvent, the event is always accepted, so use this m_qmlEvent bool to track if the event is accepted in qml
     m_qmlEvent = event->isAccepted();
     m_dragStart = QPoint();
-    if (rootObject() != nullptr && m_qmlEvent && rootObject()->property("captureRightClick").toBool()) {
+    if (rootObject() != nullptr && m_qmlEvent) {
         // The event has been handled in qml
         m_swallowDrop = true;
     } else {
@@ -450,7 +470,7 @@ void VideoWidget::mousePressEvent(QMouseEvent *event)
         } else if (getControllerProxy()->dragType() != QLatin1String("-")) {
             m_dragStart = event->pos();
         }
-    } else if ((event->button() & Qt::RightButton) != 0u) {
+    } else if ((event->button() & Qt::RightButton) != 0u && !m_swallowDrop) {
         Q_EMIT showContextMenu(event->globalPosition().toPoint());
     } else if ((event->button() & Qt::MiddleButton) != 0u) {
         m_panStart = event->pos();
@@ -458,12 +478,38 @@ void VideoWidget::mousePressEvent(QMouseEvent *event)
     }
 }
 
+void VideoWidget::focusInEvent(QFocusEvent *event)
+{
+    if (m_fullScreen) {
+        if (!m_mouseTimer.isActive()) {
+            setCursor(Qt::ArrowCursor);
+        }
+        if (parentWidget()->isFullScreen()) {
+            m_mouseTimer.start();
+        }
+    }
+    QQuickWidget::focusInEvent(event);
+}
+
+void VideoWidget::focusOutEvent(QFocusEvent *event)
+{
+    if (m_fullScreen) {
+        if (!m_mouseTimer.isActive()) {
+            setCursor(Qt::ArrowCursor);
+        }
+        m_mouseTimer.stop();
+    }
+    QQuickWidget::focusOutEvent(event);
+}
+
 void VideoWidget::mouseReleaseEvent(QMouseEvent *event)
 {
-    bool qmlClick = rootObject()->property("captureRightClick").toBool();
+    if (m_fullScreen) {
+        m_mouseTimer.start();
+    }
     QQuickWidget::mouseReleaseEvent(event);
-    rootObject()->setProperty("captureRightClick", false);
-    bool playMonitor = KdenliveSettings::play_monitor_on_click() &&
+    bool allowPlay = rootObject() ? rootObject()->property("viewType") == SceneType::MonitorSceneDefault : true;
+    bool playMonitor = allowPlay && KdenliveSettings::play_monitor_on_click() &&
                        (m_dragStart.isNull() || (event->pos() - m_dragStart).manhattanLength() < QApplication::startDragDistance()) && m_panStart.isNull();
 
     m_dragStart = QPoint();
@@ -474,7 +520,7 @@ void VideoWidget::mouseReleaseEvent(QMouseEvent *event)
         m_swallowDrop = false;
         return;
     }
-    if (playMonitor && ((event->button() & Qt::LeftButton) != 0u) && !m_swallowDrop && !qmlClick) {
+    if (playMonitor && ((event->button() & Qt::LeftButton) != 0u) && !m_swallowDrop) {
         event->accept();
         Q_EMIT monitorPlay();
     }
@@ -483,7 +529,13 @@ void VideoWidget::mouseReleaseEvent(QMouseEvent *event)
 
 void VideoWidget::mouseMoveEvent(QMouseEvent *event)
 {
-    if ((rootObject() != nullptr) && rootObject()->objectName() != QLatin1String("root") && !(event->modifiers() & Qt::ControlModifier) &&
+    if (m_fullScreen) {
+        if (!m_mouseTimer.isActive()) {
+            setCursor(Qt::ArrowCursor);
+        }
+        m_mouseTimer.start();
+    }
+    if ((rootObject() != nullptr) && rootObject()->property("viewType") != SceneType::MonitorSceneDefault && !(event->modifiers() & Qt::ControlModifier) &&
         !(event->buttons() & Qt::MiddleButton)) {
         event->ignore();
         QQuickWidget::mouseMoveEvent(event);
@@ -629,6 +681,9 @@ int VideoWidget::setProducer(const std::shared_ptr<Mlt::Producer> &producer, boo
     int consumerPosition = 0;
     if (m_producer) {
         currentId = m_producer->parent().get("kdenlive:id");
+        if (producer == nullptr && currentId == QLatin1String("black")) {
+            return 0;
+        }
     }
     if (m_consumer) {
         consumerPosition = m_consumer->position();
@@ -638,15 +693,16 @@ int VideoWidget::setProducer(const std::shared_ptr<Mlt::Producer> &producer, boo
     if (producer) {
         m_producer = std::move(producer);
     } else {
-        if (currentId == QLatin1String("black")) {
-            return 0;
+        if (m_id == Kdenlive::ProjectMonitor) {
+            // null producer happens on project close
+            m_displayEvent.reset();
+            m_consumer->stop();
+            m_consumer->purge();
+            return false;
         }
         m_producer = m_blackClip;
-        // Reset markersModel
-        rootContext()->setContextProperty("markersModel", nullptr);
     }
-    m_producer->set_speed(0);
-    m_proxy->setSpeed(0);
+    setProducerSpeed(0);
     error = reconfigure();
     if (error == 0) {
         // The profile display aspect ratio may have changed.
@@ -683,7 +739,7 @@ void VideoWidget::pause()
     int position = m_consumer ? m_consumer->position() + 1 : -1;
     if (m_producer && (!isPaused() || (m_maxProducerPosition - position < 25))) {
         Q_EMIT paused();
-        m_producer->set_speed(0);
+        setProducerSpeed(0);
         if (m_consumer && m_consumer->is_valid()) {
             m_consumer->set("volume", 0);
             m_producer->seek(position);
@@ -782,7 +838,6 @@ int VideoWidget::reconfigure()
         // Connect the producer to the consumer - tell it to "run" later
         if (m_producer) {
             m_consumer->connect(*m_producer.get());
-            // m_producer->set_speed(0.0);
         }
 
         int dropFrames = 1;
@@ -790,7 +845,12 @@ int VideoWidget::reconfigure()
             dropFrames = -dropFrames;
         }
         m_consumer->set("real_time", dropFrames);
-        m_consumer->set("channels", pCore->audioChannels());
+        if (m_audioChannels > -1) {
+            m_consumer->set("channels", m_audioChannels);
+        } else {
+            m_consumer->set("channels", pCore->audioChannels());
+        }
+        m_consumer->set("channel_layout", "auto");
         if (KdenliveSettings::previewScaling() > 1) {
             m_consumer->set("scale", 1.0 / KdenliveSettings::previewScaling());
         }
@@ -874,6 +934,13 @@ float VideoWidget::zoom() const
     return m_zoom;
 }
 
+void VideoWidget::resetAspect()
+{
+    m_colorSpace = pCore->getCurrentProfile()->colorspace();
+    m_dar = pCore->getCurrentDar();
+    refreshRect();
+}
+
 void VideoWidget::reloadProfile()
 {
     // The profile display aspect ratio may have changed.
@@ -907,7 +974,12 @@ QRect VideoWidget::displayRect() const
 
 QPoint VideoWidget::offset() const
 {
-    return {m_offset.x() - static_cast<int>(width() * m_zoom / 2), m_offset.y() - static_cast<int>(height() * m_zoom / 2)};
+    if (m_zoom <= 1.) {
+        return {0, 0};
+    }
+    int centerX = static_cast<int>(width() * m_zoom / 2);
+    int centerY = static_cast<int>(height() * m_zoom / 2);
+    return {m_offset.x() - centerX, m_offset.y() - centerY};
 }
 
 void VideoWidget::setZoom(float zoom, bool force)
@@ -954,7 +1026,7 @@ void VideoWidget::mouseDoubleClickEvent(QMouseEvent *event)
     if (event->isAccepted()) {
         return;
     }
-    if ((rootObject() == nullptr) || rootObject()->objectName() != QLatin1String("rooteffectscene")) {
+    if (event->button() == Qt::LeftButton && ((rootObject() == nullptr) || rootObject()->property("viewType") != SceneType::MonitorSceneGeometry)) {
         Q_EMIT switchFullScreen();
     }
     event->accept();
@@ -963,7 +1035,6 @@ void VideoWidget::mouseDoubleClickEvent(QMouseEvent *event)
 void VideoWidget::setOffsetX(int horizontalScrollValue, int horizontalScrollMaximum, int verticalScrollBarWidth)
 {
     m_offset.setX(horizontalScrollValue);
-
     if (rootObject()) {
         double adjustedOffset = 0.0;
         if (m_zoom > 1.0) {
@@ -1125,7 +1196,7 @@ bool VideoWidget::switchPlay(bool play, double speed)
         resetZoneMode();
     }
     if (play) {
-        if (m_consumer->position() >= m_maxProducerPosition && speed > 0) {
+        if (m_consumer->position() >= m_maxProducerPosition && m_producer->position() >= m_maxProducerPosition && speed > 0) {
             // We are at the end of the clip / timeline
             if (m_id == Kdenlive::ClipMonitor || (m_id == Kdenlive::ProjectMonitor && KdenliveSettings::jumptostart())) {
                 m_producer->seek(0);
@@ -1134,8 +1205,7 @@ bool VideoWidget::switchPlay(bool play, double speed)
             }
         }
         double current_speed = m_producer->get_speed();
-        m_producer->set_speed(speed);
-        m_proxy->setSpeed(speed);
+        setProducerSpeed(speed);
         if (qFuzzyCompare(speed, 1.0) || speed < -6. || speed > 6.) {
             m_consumer->set("scrub_audio", 0);
         } else if (KdenliveSettings::audio_scrub()) {
@@ -1155,7 +1225,7 @@ bool VideoWidget::switchPlay(bool play, double speed)
             m_consumer->purge();
             m_producer->seek(m_consumer->position() + (speed > 1. ? 1 : 0));
         }
-    } else {
+    } else if (m_producer->get_speed() != 0.) {
         pause();
     }
     return true;
@@ -1179,11 +1249,16 @@ bool VideoWidget::loopClip(std::pair<int, int> inOut)
     return playZone(inOut.first, inOut.second, false, true, false);
 }
 
+void VideoWidget::setProducerSpeed(double speed)
+{
+    m_producer->set_speed(speed);
+    m_proxy->setSpeed(speed);
+}
+
 bool VideoWidget::playZone(int in, int out, bool startFromIn, bool loop, bool zoneMode)
 {
     double current_speed = m_producer->get_speed();
-    m_producer->set_speed(0);
-    m_proxy->setSpeed(0);
+    setProducerSpeed(0);
     m_loopOut = out;
     m_loopIn = in;
     if (qFuzzyIsNull(current_speed)) {
@@ -1191,7 +1266,7 @@ bool VideoWidget::playZone(int in, int out, bool startFromIn, bool loop, bool zo
             m_producer->seek(m_loopIn);
         }
         m_consumer->start();
-        m_producer->set_speed(1.0);
+        setProducerSpeed(1.0);
         m_consumer->set("scrub_audio", 0);
         m_consumer->set("refresh", 1);
         m_consumer->set("volume", KdenliveSettings::volume() / 100.);
@@ -1200,7 +1275,7 @@ bool VideoWidget::playZone(int in, int out, bool startFromIn, bool loop, bool zo
         m_consumer->set("refresh", 0);
         m_producer->seek(m_loopIn);
         m_consumer->purge();
-        m_producer->set_speed(1.0);
+        setProducerSpeed(1.0);
         m_consumer->set("refresh", 1);
     }
     m_isZoneMode = zoneMode;
@@ -1245,14 +1320,10 @@ int VideoWidget::getCurrentPos() const
     return m_proxy->getPosition();
 }
 
-void VideoWidget::setRulerInfo(int duration, const std::shared_ptr<MarkerSortModel> &model)
+void VideoWidget::setRulerInfo(int duration)
 {
     m_maxProducerPosition = duration;
     rootObject()->setProperty("duration", duration);
-    if (model != nullptr) {
-        // we are resetting marker/snap model, reset zone
-        rootContext()->setContextProperty("markersModel", model.get());
-    }
 }
 
 void VideoWidget::switchRecordState(bool on)
@@ -1295,8 +1366,7 @@ void VideoWidget::stop()
         if (m_isZoneMode || m_isLoopMode) {
             resetZoneMode();
         }
-        m_producer->set_speed(0.0);
-        m_proxy->setSpeed(0);
+        setProducerSpeed(0);
     }
     if (m_consumer) {
         m_consumer->purge();
@@ -1348,10 +1418,7 @@ void VideoWidget::setVolume(double volume)
 
 int VideoWidget::duration() const
 {
-    if (!m_producer) {
-        return 0;
-    }
-    return m_producer->get_playtime();
+    return m_maxProducerPosition;
 }
 
 void VideoWidget::setConsumerProperty(const QString &name, const QString &value)
@@ -1412,4 +1479,14 @@ void VideoWidget::switchRuler(bool show)
     m_displayRulerHeight = m_rulerHeight;
     resizeVideo(width(), height());
     Q_EMIT m_proxy->rulerHeightChanged();
+}
+
+void VideoWidget::updateAudioChannels(int channels)
+{
+    m_audioChannels = channels;
+    if (!m_consumer) {
+        return;
+    }
+    m_consumer->set("channels", channels);
+    m_consumer->set("channel_layout", "auto");
 }

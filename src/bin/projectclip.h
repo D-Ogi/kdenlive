@@ -213,6 +213,7 @@ public:
     QStringList subClipIds() const;
     /** @brief Delete cached audio thumb - needs to be recreated */
     void discardAudioThumb(bool recreate = false);
+    void discardVideoThumbs();
     /** @brief Get path for this clip's audio thumbnail */
     const QString getAudioThumbPath(int stream);
     /** @brief Returns true if this producer has audio and can be splitted on timeline*/
@@ -284,7 +285,9 @@ public:
     /** @brief Get the timecode of the first frame (record time)
      * @return timecode in frames.
      */
-    virtual int getStartTimecode();
+    virtual int getStartTimecode(int streamIndex = -1);
+    /** @brief Check if a clip has metadata Timecode */
+    virtual bool hasTimecode();
     /** @brief Return maximum audio level for a stream. */
     int16_t getAudioMax(int streamIdx) const;
     /** @brief Return normalized audio levels (0.0-1.0) resampled to one value per video frame.
@@ -313,12 +316,11 @@ public:
     const QList<QUuid> registeredUuids() const;
     /** @brief Get the sequence's unique identifier, empty if not a sequence clip. */
     virtual const QUuid getSequenceUuid() const;
-    /** @brief Set properties on this clip. TODO: should we store all in MLT or use extra m_properties ?. */
-    virtual void setProperties(const QMap<QString, QString> &properties, bool refreshPanel = false);
     void resetSequenceThumbnails();
     /** @brief Returns the clip name (usually file name) */
     QString clipName();
     virtual bool audioSynced() const;
+    virtual void markAudioDirty();
     /** @brief Save an xml playlist of current clip with in/out points as zone.x()/y() */
     void saveZone(QPoint zone, const QDir &dir);
     /** @brief When a sequence clip has a track change, update info and properties panel */
@@ -329,7 +331,7 @@ public:
     const QString getControlUuid() const;
     virtual size_t sequenceFrameDuration(const QUuid &);
     /** @brief returns true if an avformat producer has an alpha channel */
-    virtual bool hasAlpha();
+    virtual bool hasAlpha() const;
     /** @brief Get a list of masks */
     QVector<MaskInfo> masks() const;
     /** @brief Get a list of masks with only {name, url} */
@@ -374,6 +376,8 @@ protected:
     void connectEffectStack() override;
 
 public Q_SLOTS:
+    /** @brief Set properties on this clip. TODO: should we store all in MLT or use extra m_properties ?. */
+    virtual void setProperties(const QMap<QString, QString> &properties, bool refreshPanel = false);
     /** @brief Store the audio thumbnails once computed. Note that the parameter is a value and not a reference, fill free to use it as a sink (use std::move to
      * avoid copy). */
     void updateAudioThumbnail(bool cachedThumb);
@@ -424,7 +428,7 @@ public Q_SLOTS:
     /** @brief Get the timecode of the first frame from the ffmpeg/mlt properties
      * @return timecode in frames or -1 if not found
      */
-    int getStartTCFromProperties();
+    int getStartTCFromProperties(int streamIndex = -1);
     /**
      * @brief Returns an image created from a frame of the producer.
      * @param position frame position
@@ -442,6 +446,7 @@ private:
     /** @brief If true, all timeline occurrences of this clip will be replaced from a fresh producer on reload. */
     bool m_resetTimelineOccurences;
     QTimer m_boundaryTimer;
+    QMap<int, int> m_recStartCodePerStream;
 
     // A temporary uuid used to reset thumbnails on producer change
     QUuid m_uuid;

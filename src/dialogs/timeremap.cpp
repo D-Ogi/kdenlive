@@ -6,6 +6,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 
 #include "timeremap.h"
 
+#include "assets/keyframes/model/keyframemodel.hpp"
 #include "bin/projectclip.h"
 #include "core.h"
 #include "doc/kdenlivedoc.h"
@@ -14,15 +15,13 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "macros.hpp"
 #include "mainwindow.h"
 #include "monitor/monitor.h"
-#include "profiles/profilemodel.hpp"
 #include "project/projectmanager.h"
 #include "timeline2/model/clipmodel.hpp"
 #include "timeline2/model/groupsmodel.hpp"
 #include "timeline2/view/timelinecontroller.h"
-#include "timeline2/view/timelinewidget.h"
+#include "utils/remaplink.h"
 #include "widgets/timecodedisplay.h"
 
-#include "kdenlive_debug.h"
 #include <QFontDatabase>
 #include <QStylePainter>
 #include <QWheelEvent>
@@ -80,6 +79,7 @@ void RemapView::updateInPos(int pos)
 {
     if (m_currentKeyframe.second > -1) {
         m_keyframesOrigin = m_keyframes;
+        m_keyframeTypesOrigin = m_keyframeTypes;
         if (m_moveNext) {
             int offset = pos - m_currentKeyframe.second;
             QMap<int, int>::iterator it = m_keyframes.find(m_currentKeyframe.first);
@@ -109,6 +109,7 @@ void RemapView::updateOutPos(int pos)
             return;
         }
         m_keyframesOrigin = m_keyframes;
+        m_keyframeTypesOrigin = m_keyframeTypes;
         QMap<int, int> updated;
         int offset = pos - m_currentKeyframe.first;
         if (m_moveNext) {
@@ -117,8 +118,10 @@ void RemapView::updateOutPos(int pos)
                 updated.insert(it.key(), it.value());
                 it++;
             }
+            shiftKeyframeTypes(m_currentKeyframe.first, offset);
             m_currentKeyframe.first = pos;
         } else {
+            moveKeyframeType(m_currentKeyframe.first, pos);
             m_keyframes.remove(m_currentKeyframe.first);
             m_currentKeyframe.first = pos;
             m_keyframes.insert(m_currentKeyframe.first, m_currentKeyframe.second);
@@ -203,6 +206,7 @@ void RemapView::setDuration(std::shared_ptr<Mlt::Producer> service, int duration
         m_duration = -1;
         m_selectedKeyframes.clear();
         m_keyframes.clear();
+        m_keyframeTypes.clear();
         return;
     }
     if (service) {
@@ -213,6 +217,7 @@ void RemapView::setDuration(std::shared_ptr<Mlt::Producer> service, int duration
     bool keyframeAdded = false;
     if (m_duration > 0 && m_service && !m_keyframes.isEmpty()) {
         m_keyframesOrigin = m_keyframes;
+        m_keyframeTypesOrigin = m_keyframeTypes;
         if (duration > m_duration) {
             // The clip was resized, ensure we have a keyframe at the end of the clip will freeze at last keyframe
             QMap<int, int>::iterator it = m_keyframes.end();
@@ -226,6 +231,7 @@ void RemapView::setDuration(std::shared_ptr<Mlt::Producer> service, int duration
                 // Move last keyframe
                 it--;
                 int updatedVal = it.value() + ((lastPos - it.key()) * speeds.first);
+                moveKeyframeType(lastKeyframePos, lastPos);
                 m_keyframes.remove(lastKeyframePos);
                 m_keyframes.insert(lastPos, updatedVal);
             }
@@ -247,9 +253,12 @@ void RemapView::setDuration(std::shared_ptr<Mlt::Producer> service, int duration
                 if (!m_keyframes.contains(lastPos)) {
                     int lastKeyframeValue = m_keyframes.value(posToMove);
                     std::pair<double, double> speeds = getSpeed({posToMove, lastKeyframeValue});
+                    moveKeyframeType(posToMove, lastPos);
                     m_keyframes.remove(posToMove);
                     while (!toDelete.isEmpty()) {
-                        m_keyframes.remove(toDelete.takeFirst());
+                        int deletedPos = toDelete.takeFirst();
+                        m_keyframes.remove(deletedPos);
+                        m_keyframeTypes.remove(deletedPos);
                     }
                     int updatedVal = m_keyframes.value(m_keyframes.lastKey()) + ((lastPos - m_keyframes.lastKey()) / speeds.first);
                     m_keyframes.insert(lastPos, updatedVal);
@@ -284,6 +293,7 @@ void RemapView::setDuration(std::shared_ptr<Mlt::Producer> service, int duration
 void RemapView::loadKeyframes(const QString &mapData)
 {
     m_keyframes.clear();
+    m_keyframeTypes.clear();
     if (mapData.isEmpty()) {
         if (m_inFrame > 0) {
             // Necessary otherwise clip will freeze before first keyframe
@@ -298,15 +308,26 @@ void RemapView::loadKeyframes(const QString &mapData)
         Q_EMIT atKeyframe(true, true);
         Q_EMIT updateKeyframes(false);
     } else {
-        QStringList str = mapData.split(QLatin1Char(';'));
-        for (auto &s : str) {
-            int pos = m_service->time_to_frames(s.section(QLatin1Char('='), 0, 0).toUtf8().constData());
-            int val = GenTime(s.section(QLatin1Char('='), 1).toDouble()).frames(pCore->getCurrentFps());
+        Mlt::Properties props;
+        props.set("_profile", pCore->getProjectProfile().get_profile(), 0);
+        props.set("key", mapData.toUtf8().constData());
+        // This is a fake query to force the animation to be parsed
+        (void)props.anim_get_double("key", 0);
+        std::shared_ptr<Mlt::Animation> anim(props.get_anim("key"));
+        int kfrCount = anim->key_count();
+        for (int ix = 0; ix < kfrCount; ix++) {
+            int pos = 0;
+            mlt_keyframe_type type = mlt_keyframe_linear;
+            anim->key_get(ix, pos, type);
+            int val = GenTime(props.anim_get_double("key", pos)).frames(pCore->getCurrentFps());
             // HACK: we always set last keyframe 1 frame after in MLT to ensure we have a correct last frame
-            if (s == str.constLast()) {
+            if (ix == kfrCount - 1) {
                 pos--;
             }
             m_keyframes.insert(pos, val);
+            if (type != mlt_keyframe_linear) {
+                m_keyframeTypes.insert(pos, type);
+            }
             m_duration = qMax(m_duration, pos - m_inFrame);
             m_duration = qMax(m_duration, val - m_inFrame);
         }
@@ -447,6 +468,7 @@ void RemapView::mouseMoveEvent(QMouseEvent *event)
                     }
                     i.toFront();
                     QMap<int, int> updated;
+                    QMap<int, int> updatedTypes;
                     while (i.hasNext()) {
                         i.next();
                         if (i.key() < m_currentKeyframe.first) {
@@ -454,6 +476,9 @@ void RemapView::mouseMoveEvent(QMouseEvent *event)
                         }
                         // m_keyframes.insert(i.key() + delta, i.value());
                         updated.insert(i.key() + delta, i.value());
+                        if (m_keyframeTypes.contains(i.key())) {
+                            updatedTypes.insert(i.key() + delta, m_keyframeTypes.take(i.key()));
+                        }
                         m_keyframes.remove(i.key());
                     }
                     QMapIterator<int, int> j(updated);
@@ -461,6 +486,7 @@ void RemapView::mouseMoveEvent(QMouseEvent *event)
                         j.next();
                         m_keyframes.insert(j.key(), j.value());
                     }
+                    m_keyframeTypes.insert(updatedTypes);
                     QMap<int, int> updatedSelection;
                     QMapIterator<int, int> k(m_previousSelection);
                     while (k.hasNext()) {
@@ -664,6 +690,11 @@ void RemapView::centerCurrentKeyframe()
         // no move
         return;
     }
+    if (nextKeyframes.isEmpty()) {
+        moveKeyframeType(m_currentKeyframe.first - offset, m_currentKeyframe.first);
+    } else {
+        shiftKeyframeTypes(m_currentKeyframe.first - offset, offset);
+    }
     m_keyframes.insert(m_currentKeyframe.first, m_currentKeyframe.second);
     QMapIterator<int, int> i(nextKeyframes);
     while (i.hasNext()) {
@@ -728,6 +759,32 @@ void RemapView::centerCurrentTopKeyframe()
     update();
 }
 
+int RemapView::keyframeTypeAt(int pos) const
+{
+    return m_keyframeTypes.value(pos, KeyframeType::Linear);
+}
+
+void RemapView::moveKeyframeType(int oldPos, int newPos)
+{
+    if (m_keyframeTypes.contains(oldPos)) {
+        m_keyframeTypes.insert(newPos, m_keyframeTypes.take(oldPos));
+    }
+}
+
+void RemapView::shiftKeyframeTypes(int fromPos, int offset)
+{
+    QMap<int, int> shifted;
+    QMutableMapIterator<int, int> i(m_keyframeTypes);
+    while (i.hasNext()) {
+        i.next();
+        if (i.key() >= fromPos) {
+            shifted.insert(i.key() + offset, i.value());
+            i.remove();
+        }
+    }
+    m_keyframeTypes.insert(shifted);
+}
+
 std::pair<int, int> RemapView::getClosestKeyframe(int pos, bool bottomKeyframe) const
 {
     int deltaMin = -1;
@@ -775,6 +832,7 @@ void RemapView::mousePressEvent(QMouseEvent *event)
     pos = qBound(0, pos, m_maxLength);
     m_moveKeyframeMode = NoMove;
     m_keyframesOrigin = m_keyframes;
+    m_keyframeTypesOrigin = m_keyframeTypes;
     m_oldInFrame = m_inFrame;
     if (event->button() == Qt::LeftButton) {
         if (event->position().y() < m_centerPos) {
@@ -1122,18 +1180,19 @@ void RemapView::updateBeforeSpeed(double speed)
     QList<int> toDelete;
     if (*it != m_keyframes.first() && it != m_keyframes.end()) {
         m_keyframesOrigin = m_keyframes;
+        m_keyframeTypesOrigin = m_keyframeTypes;
         it--;
         double updatedLength = qFuzzyIsNull(speed) ? 0 : (m_currentKeyframe.second - it.value()) * 100. / speed;
-        double offset = it.key() + updatedLength - m_currentKeyframe.first;
-        int offsetInt = int(offset);
-        int lengthInt = int(updatedLength);
+        int lengthInt = qRound(updatedLength);
+        int offsetInt = (it.key() + lengthInt) - m_currentKeyframe.first;
         if (offsetInt == 0) {
-            if (offset < 0) {
-                offsetInt = -1;
-            } else {
-                offsetInt = 1;
-            }
-            lengthInt += offsetInt;
+            // Rounded target position is identical to the current position; nothing to do.
+            return;
+        }
+        if (m_moveNext) {
+            shiftKeyframeTypes(m_currentKeyframe.first, offsetInt);
+        } else {
+            moveKeyframeType(m_currentKeyframe.first, it.key() + lengthInt);
         }
         m_keyframes.remove(m_currentKeyframe.first);
         m_currentKeyframe.first = it.key() + lengthInt;
@@ -1172,30 +1231,28 @@ void RemapView::updateAfterSpeed(double speed)
 {
     QMutexLocker lock(&m_kfrMutex);
     m_keyframesOrigin = m_keyframes;
+    m_keyframeTypesOrigin = m_keyframeTypes;
     QMap<int, int>::iterator it = m_keyframes.find(m_currentKeyframe.first);
     if (*it != m_keyframes.last()) {
         it++;
         QMap<int, int> updatedKfrs;
         QList<int> toDelete;
-        double updatedLength = (it.value() - m_currentKeyframe.second) * 100. / speed;
-        double offset = m_currentKeyframe.first + updatedLength - it.key();
-        int offsetInt = int(offset);
-        int lengthInt = int(updatedLength);
+        double updatedLength = qFuzzyIsNull(speed) ? 0 : (it.value() - m_currentKeyframe.second) * 100. / speed;
+        int lengthInt = qRound(updatedLength);
+        int offsetInt = (m_currentKeyframe.first + lengthInt) - it.key();
         if (offsetInt == 0) {
-            if (offset < 0) {
-                offsetInt = -1;
-            } else {
-                offsetInt = 1;
-            }
-            lengthInt += offsetInt;
+            // Rounded target position is identical to the current position; nothing to do.
+            return;
         }
         if (m_moveNext) {
+            shiftKeyframeTypes(it.key(), offsetInt);
             while (it != m_keyframes.end()) {
                 toDelete << it.key();
                 updatedKfrs.insert(it.key() + offsetInt, it.value());
                 it++;
             }
         } else {
+            moveKeyframeType(it.key(), m_currentKeyframe.first + lengthInt);
             m_keyframes.insert(m_currentKeyframe.first + lengthInt, it.value());
             m_keyframes.remove(it.key());
         }
@@ -1217,25 +1274,33 @@ void RemapView::updateAfterSpeed(double speed)
     }
 }
 
-const QString RemapView::getKeyframesData(QMap<int, int> keyframes) const
+const QString RemapView::getKeyframesData(QMap<int, int> keyframes, QMap<int, int> keyframeTypes) const
 {
-    QStringList result;
     if (keyframes.isEmpty()) {
         keyframes = m_keyframes;
+        keyframeTypes = m_keyframeTypes;
     }
-    QMapIterator<int, int> i(keyframes);
-    int offset = 0;
+    if (keyframes.isEmpty()) {
+        return QString();
+    }
     Mlt::Properties props;
     props.set("_profile", pCore->getProjectProfile().get_profile(), 0);
+    QMapIterator<int, int> i(keyframes);
+    int offset = 0;
     while (i.hasNext()) {
         i.next();
         if (i.key() == keyframes.lastKey()) {
             // HACK: we always set last keyframe 1 frame after in MLT to ensure we have a correct last frame
             offset = 1;
         }
-        result << QStringLiteral("%1=%2").arg(props.frames_to_time(i.key() + offset, mlt_time_clock)).arg(GenTime(i.value(), pCore->getCurrentFps()).seconds());
+        mlt_keyframe_type type = mlt_keyframe_type(keyframeTypes.value(i.key(), KeyframeType::Linear));
+        props.anim_set("key", GenTime(i.value(), pCore->getCurrentFps()).seconds(), i.key() + offset, 0, type);
     }
-    return result.join(QLatin1Char(';'));
+    std::shared_ptr<Mlt::Animation> anim(props.get_anim("key"));
+    char *data = anim->serialize_cut(mlt_time_clock);
+    const QString result(data);
+    free(data);
+    return result;
 }
 
 void RemapView::reloadProducer()
@@ -1293,12 +1358,33 @@ std::pair<double, double> RemapView::getSpeed(std::pair<int, int> kf)
     return speeds;
 }
 
+void RemapView::slotSetKeyframeType(int type)
+{
+    if (m_currentKeyframe.first == -1 || !m_keyframes.contains(m_currentKeyframe.first)) {
+        return;
+    }
+    if (keyframeTypeAt(m_currentKeyframe.first) == type) {
+        return;
+    }
+    m_keyframesOrigin = m_keyframes;
+    m_keyframeTypesOrigin = m_keyframeTypes;
+    if (type == KeyframeType::Linear) {
+        m_keyframeTypes.remove(m_currentKeyframe.first);
+    } else {
+        m_keyframeTypes.insert(m_currentKeyframe.first, type);
+    }
+    Q_EMIT updateKeyframesWithUndo(m_keyframes, m_keyframesOrigin);
+    update();
+}
+
 void RemapView::addKeyframe()
 {
     // insert or remove keyframe at interpolated position
     m_keyframesOrigin = m_keyframes;
+    m_keyframeTypesOrigin = m_keyframeTypes;
     if (m_keyframes.contains(m_bottomPosition + m_inFrame)) {
         m_keyframes.remove(m_bottomPosition + m_inFrame);
+        m_keyframeTypes.remove(m_bottomPosition + m_inFrame);
         if (m_currentKeyframe.first == m_bottomPosition + m_inFrame) {
             m_currentKeyframe = m_currentKeyframeOriginal = {-1, -1};
             Q_EMIT selectedKf(m_currentKeyframe, {-1, -1});
@@ -1324,7 +1410,8 @@ void RemapView::addKeyframe()
                 std::pair<int, int> current = {i.key(), i.value()};
                 double ratio = (double)(m_bottomPosition + m_inFrame - previous.first) / (current.first - previous.first);
                 qDebug() << "=== RATIO: " << ratio;
-                newKeyframe.second = previous.second + (qAbs(current.second - previous.second) * ratio);
+                // The source position can decrease between keyframes when playing backwards
+                newKeyframe.second = previous.second + (current.second - previous.second) * ratio;
                 break;
             }
         }
@@ -1480,6 +1567,33 @@ void RemapView::paintEvent(QPaintEvent *event)
     }
 
     /*
+     * Time remap curve, drawn between the two rulers. The x axis is the output
+     * position, the y axis is the source position sampled from the time_map
+     * animation, so the curve shape matches what MLT will play back
+     */
+    if (!m_keyframes.isEmpty() && m_remapProps.is_valid() && m_remapProps.property_exists("time_map")) {
+        int maxSource = remapMax();
+        if (maxSource > 0) {
+            double curveTop = m_lineHeight * 1.75;
+            double curveBottom = m_bottomView - m_lineHeight * 1.75;
+            QColor curveColor = m_colSelected;
+            curveColor.setAlpha(160);
+            p.setPen(curveColor);
+            p.setRenderHint(QPainter::Antialiasing);
+            QPolygonF curvePoints;
+            for (int px = 0; px <= maxWidth; px++) {
+                int framePos = int((px / m_zoomFactor + m_zoomStart) / m_scale);
+                double sourcePos = m_remapProps.anim_get_double("time_map", framePos + m_inFrame) * fps - m_inFrame;
+                double ratio = qBound(0., sourcePos / maxSource, 1.);
+                curvePoints << QPointF(px + m_offset, curveBottom - ratio * (curveBottom - curveTop));
+            }
+            p.drawPolyline(curvePoints);
+            p.setRenderHint(QPainter::Antialiasing, false);
+            p.setPen(m_colKeyframe);
+        }
+    }
+
+    /*
      * Keyframes
      */
     QMapIterator<int, int> i(m_keyframes);
@@ -1580,8 +1694,9 @@ TimeRemap::TimeRemap(QWidget *parent)
     QAction *ac = new QAction(i18n("Transcode"), this);
     warningMessage->addAction(ac);
     connect(ac, &QAction::triggered, this, [&]() {
-        QMetaObject::invokeMethod(pCore->bin(), "requestTranscoding", Qt::QueuedConnection, Q_ARG(QString, QString()), Q_ARG(QString, m_binId), Q_ARG(int, 0),
-                                  Q_ARG(bool, false));
+        QMetaObject::invokeMethod(pCore->bin(), "requestTranscoding", Qt::QueuedConnection, Q_ARG(QString, m_binId),
+                                  Q_ARG(TranscodeSeek::TranscodeInfo, TranscodeSeek::TranscodeInfo()), Q_ARG(bool, false), Q_ARG(QString, QString()),
+                                  Q_ARG(QString, QString()));
     });
     m_view = new RemapView(this);
     speedBefore->setKeyboardTracking(false);
@@ -1599,7 +1714,18 @@ TimeRemap::TimeRemap(QWidget *parent)
         speedBefore->setValue(100. * speeds.first);
         speedAfter->setEnabled(!atEnd.second);
         speedAfter->setValue(100. * speeds.second);
+        QSignalBlocker bk5(kfr_type);
+        kfr_type->setCurrentIndex(qMax(0, kfr_type->findData(m_view->keyframeTypeAt(selection.first))));
     });
+    // Bounce and elastic overshoot the keyframe value, which on a time map means the
+    // source time briefly runs backwards and the clip plays in reverse for a few frames
+    const QMap<KeyframeType::KeyframeEnum, QString> kfrTypes = KeyframeModel::getKeyframeTypes();
+    for (auto type : {KeyframeType::Linear, KeyframeType::Discrete, KeyframeType::CurveSmooth, KeyframeType::CubicIn, KeyframeType::CubicOut,
+                      KeyframeType::ExponentialIn, KeyframeType::ExponentialOut, KeyframeType::CircularIn, KeyframeType::CircularOut, KeyframeType::BounceIn,
+                      KeyframeType::BounceOut, KeyframeType::ElasticIn, KeyframeType::ElasticOut}) {
+        kfr_type->addItem(kfrTypes.value(type), int(type));
+    }
+    connect(kfr_type, &QComboBox::activated, this, [this](int ix) { m_view->slotSetKeyframeType(kfr_type->itemData(ix).toInt()); });
     connect(m_view, &RemapView::updateSpeeds, this, [this](std::pair<double, double> speeds) {
         QSignalBlocker bk3(speedBefore);
         QSignalBlocker bk4(speedAfter);
@@ -1672,6 +1798,9 @@ const QString &TimeRemap::currentClip() const
 
 void TimeRemap::checkClipUpdate(const QModelIndex &topLeft, const QModelIndex &, const QVector<int> &roles)
 {
+    if (m_isUpdatingKeyframes) {
+        return;
+    }
     int id = int(topLeft.internalId());
     if (m_cid != id || !roles.contains(TimelineModel::FinalMoveRole)) {
         return;
@@ -1748,69 +1877,77 @@ void TimeRemap::selectedClip(int cid, const QUuid uuid)
     m_lastLength = pCore->getItemDuration(oid);
     m_view->m_startPos = pCore->getItemPosition(oid);
     model->requestClipTimeRemap(cid);
+    prod = model->getClipProducer(cid);
+    if (prod->parent().type() != mlt_service_chain_type) {
+        m_binId.clear();
+        m_view->setDuration(nullptr, -1);
+        remap_box->setEnabled(false);
+        return;
+    }
     connect(model.get(), &TimelineItemModel::dataChanged, this, &TimeRemap::checkClipUpdate);
     m_view->m_maxLength = prod->get_length();
+
     m_in->setRange(0, m_view->m_maxLength - prod->get_in());
     // m_in->setRange(0, m_lastLength - 1);
     m_out->setRange(0, INT_MAX);
     m_view->setDuration(prod, m_lastLength, prod->parent().get_length());
     bool remapFound = false;
-    if (prod->parent().type() == mlt_service_chain_type) {
-        Mlt::Chain fromChain(prod->parent());
-        int count = fromChain.link_count();
-        QScopedPointer<Mlt::Link> fromLink;
-        for (int i = 0; i < count; i++) {
-            fromLink.reset(fromChain.link(i));
-            if (fromLink && fromLink->is_valid() && fromLink->get("mlt_service")) {
-                if (fromLink->get("mlt_service") == QLatin1String("timeremap")) {
-                    // Found a timeremap effect, read params
-                    if (!fromLink->property_exists("time_map")) {
-                        fromLink->set("time_map", fromLink->get("map"));
-                    }
-                    QString mapData(fromLink->get("time_map"));
-                    m_remapLink.reset(fromChain.link(i));
-                    m_view->m_remapProps.inherit(*m_remapLink.get());
-                    // This is a fake query to force the animation to be parsed
-                    (void)m_view->m_remapProps.anim_get_double("time_map", 0, m_lastLength + prod->get_in());
-                    m_view->loadKeyframes(mapData);
-                    if (mapData.isEmpty()) {
-                        // We are just adding the remap effect, set default params
-                        if (model->clipIsAudio(cid)) {
-                            fromLink->set("pitch", 1);
-                        }
-                        fromLink->set("image_mode", "nearest");
-                    }
-                    remapFound = true;
-                    break;
+    Mlt::Chain fromChain(prod->parent());
+    int count = fromChain.link_count();
+    QScopedPointer<Mlt::Link> fromLink;
+    for (int i = 0; i < count; i++) {
+        fromLink.reset(fromChain.link(i));
+        if (fromLink && fromLink->is_valid() && fromLink->get("mlt_service")) {
+            if (fromLink->get("mlt_service") == QLatin1String("timeremap")) {
+                // Found a timeremap effect, read params
+                if (!fromLink->property_exists("time_map")) {
+                    fromLink->set("time_map", fromLink->get("map"));
                 }
+                QString mapData(fromLink->get("time_map"));
+                m_remapLink.reset(fromChain.link(i));
+                ensureRemapLinkProfile(*m_remapLink);
+                m_view->m_remapProps.inherit(*m_remapLink.get());
+                // This is a fake query to force the animation to be parsed
+                (void)m_view->m_remapProps.anim_get_double("time_map", 0, m_lastLength + prod->get_in());
+                qDebug() << ":::: LOADING KF CASE B...";
+                m_view->loadKeyframes(mapData);
+                if (mapData.isEmpty()) {
+                    // We are just adding the remap effect, set default params
+                    if (model->clipIsAudio(cid)) {
+                        fromLink->set("pitch", 1);
+                    }
+                    fromLink->set("image_mode", "nearest");
+                }
+                remapFound = true;
+                break;
             }
         }
-        if (remapFound && m_splitId > -1) {
-            std::shared_ptr<Mlt::Producer> prod2 = model->getClipProducer(m_splitId);
-            if (prod2->parent().type() == mlt_service_chain_type) {
-                Mlt::Chain fromChain2(prod2->parent());
-                count = fromChain2.link_count();
-                for (int j = 0; j < count; j++) {
-                    QScopedPointer<Mlt::Link> fromLink2(fromChain2.link(j));
-                    if (fromLink2 && fromLink2->is_valid() && fromLink2->get("mlt_service")) {
-                        if (fromLink2->get("mlt_service") == QLatin1String("timeremap")) {
-                            m_splitRemap.reset(fromChain2.link(j));
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-        if (remapFound) {
-            QSignalBlocker bk(pitch_compensate);
-            QSignalBlocker bk2(frame_blending);
-            pitch_compensate->setChecked(m_remapLink->get_int("pitch") == 1 || (m_splitRemap && m_splitRemap->get_int("pitch")));
-            frame_blending->setChecked(m_remapLink->get("image_mode") != QLatin1String("nearest"));
-            remap_box->setEnabled(true);
-        }
-    } else {
-        qDebug() << "/// PRODUCER IS NOT A CHAIN!!!!";
     }
+    if (remapFound && m_splitId > -1) {
+        std::shared_ptr<Mlt::Producer> prod2 = model->getClipProducer(m_splitId);
+        if (prod2->parent().type() == mlt_service_chain_type) {
+            Mlt::Chain fromChain2(prod2->parent());
+            count = fromChain2.link_count();
+            for (int j = 0; j < count; j++) {
+                QScopedPointer<Mlt::Link> fromLink2(fromChain2.link(j));
+                if (fromLink2 && fromLink2->is_valid() && fromLink2->get("mlt_service")) {
+                    if (fromLink2->get("mlt_service") == QLatin1String("timeremap")) {
+                        m_splitRemap.reset(fromChain2.link(j));
+                        ensureRemapLinkProfile(*m_splitRemap);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    if (remapFound) {
+        QSignalBlocker bk(pitch_compensate);
+        QSignalBlocker bk2(frame_blending);
+        pitch_compensate->setChecked(m_remapLink->get_int("pitch") == 1 || (m_splitRemap && m_splitRemap->get_int("pitch")));
+        frame_blending->setChecked(m_remapLink->get("image_mode") != QLatin1String("nearest"));
+        remap_box->setEnabled(true);
+    }
+
     if (!m_binId.isEmpty() && pCore->getMonitor(Kdenlive::ClipMonitor)->activeClipId() == m_binId) {
         connect(pCore->getMonitor(Kdenlive::ClipMonitor), &Monitor::seekPosition, pCore->getMonitor(Kdenlive::ClipMonitor), &Monitor::seekRemap,
                 Qt::UniqueConnection);
@@ -1821,15 +1958,48 @@ void TimeRemap::selectedClip(int cid, const QUuid uuid)
                 int min = pCore->getItemIn(ObjectId(KdenliveObjectType::TimelineClip, m_cid, m_uuid));
                 int lastLength = pCore->getItemDuration(ObjectId(KdenliveObjectType::TimelineClip, m_cid, m_uuid));
                 int max = min + lastLength;
-                pCore->selectBinClip(m_binId, true, min, {min, max});
+                pCore->selectBinClip(m_binId, true, topPos, {min, max});
+            } else {
+                pCore->getMonitor(Kdenlive::ClipMonitor)->requestSeekIfVisible(topPos);
             }
-            pCore->getMonitor(Kdenlive::ClipMonitor)->requestSeekIfVisible(topPos);
         }
         if (bottomPos > -1) {
             pCore->getMonitor(Kdenlive::ProjectMonitor)->requestSeek(bottomPos + m_view->m_startPos);
         }
     });
     connect(pCore->getMonitor(Kdenlive::ProjectMonitor), &Monitor::seekPosition, this, &TimeRemap::monitorSeek, Qt::UniqueConnection);
+}
+
+void TimeRemap::reloadFromClip(int cid)
+{
+    if (cid < 0 || cid != m_cid || !m_remapLink || m_uuid.isNull() || !pCore->currentDoc()) {
+        return;
+    }
+    std::shared_ptr<TimelineItemModel> model = pCore->currentDoc()->getTimeline(m_uuid);
+    if (!model || !model->isClip(cid)) {
+        return;
+    }
+    if (!model->getClipPtr(cid)->hasTimeRemap()) {
+        // remap was switched off: empty the panel, as the timeline's remap toggle does
+        selectedClip(-1, QUuid());
+        return;
+    }
+    const QMap<QString, QString> values = model->getClipPtr(cid)->getRemapValues();
+    {
+        QSignalBlocker bk(pitch_compensate);
+        QSignalBlocker bk2(frame_blending);
+        pitch_compensate->setChecked(values.value(QStringLiteral("pitch")).toInt() == 1 || (m_splitRemap && m_splitRemap->get_int("pitch")));
+        frame_blending->setChecked(values.value(QStringLiteral("image_mode")) != QLatin1String("nearest"));
+    }
+    const QString mapData = values.value(QStringLiteral("time_map"));
+    if (mapData == m_view->getKeyframesData()) {
+        return;
+    }
+    m_view->m_remapProps.inherit(*m_remapLink.get());
+    // This is a fake query to force the animation to be parsed
+    (void)m_view->m_remapProps.anim_get_double("time_map", 0);
+    m_view->loadKeyframes(mapData);
+    m_view->update();
 }
 
 void TimeRemap::monitorSeek(int pos)
@@ -1884,6 +2054,7 @@ void TimeRemap::setClip(std::shared_ptr<ProjectClip> clip, int in, int out)
                                     fromLink->set("time_map", fromLink->get("map"));
                                 }
                                 m_remapLink.reset(fromChain.link(j));
+                                ensureRemapLinkProfile(*m_remapLink);
                                 m_view->m_remapProps.inherit(*m_remapLink.get());
                                 // This is a fake query to force the animation to be parsed
                                 (void)m_view->m_remapProps.anim_get_double("time_map", 0);
@@ -1917,6 +2088,7 @@ void TimeRemap::setClip(std::shared_ptr<ProjectClip> clip, int in, int out)
                                             fromLink->set("time_map", fromLink->get("map"));
                                         }
                                         m_remapLink.reset(fromChain.link(j));
+                                        ensureRemapLinkProfile(*m_remapLink);
                                         m_view->m_remapProps.inherit(*m_remapLink.get());
                                         (void)m_view->m_remapProps.anim_get_double("time_map", 0);
                                         QString mapData(fromLink->get("time_map"));
@@ -1983,18 +2155,23 @@ void TimeRemap::updateKeyframesWithUndo(const QMap<int, int> &updatedKeyframes, 
         // Resize first so that serialization doesn't cut keyframes
         int length = updatedKeyframes.lastKey() - m_view->m_inFrame + 1;
         std::shared_ptr<TimelineItemModel> model = pCore->currentDoc()->getTimeline(m_uuid);
-        model->requestItemResize(m_cid, length, true, true, undo, redo);
+        m_isUpdatingKeyframes = true;
+        // Resize sizes are logical: they don't include the clip's start mix
+        const int clipLength = length + model->getItemPosition(m_cid) - model->getItemLogicalPosition(m_cid);
+        model->requestItemResize(m_cid, clipLength, true, true, undo, redo);
         if (m_splitId > 0) {
-            model->requestItemResize(m_splitId, length, true, true, undo, redo);
+            const int splitLength = length + model->getItemPosition(m_splitId) - model->getItemLogicalPosition(m_splitId);
+            model->requestItemResize(m_splitId, splitLength, true, true, undo, redo);
         }
+        m_isUpdatingKeyframes = false;
     }
 
-    Fun local_undo = [this, link = m_remapLink, splitLink = m_splitRemap, previousKeyframes, cid = m_cid, oldIn = m_view->m_oldInFrame, hadPitch, splitHadPitch,
-                      masterIsAudio, splitIsAudio, hadBlend]() {
+    Fun local_undo = [this, link = m_remapLink, splitLink = m_splitRemap, previousKeyframes, previousTypes = m_view->m_keyframeTypesOrigin, cid = m_cid,
+                      oldIn = m_view->m_oldInFrame, hadPitch, splitHadPitch, masterIsAudio, splitIsAudio, hadBlend]() {
         QString oldKfData;
         bool keyframesChanged = false;
         if (!previousKeyframes.isEmpty()) {
-            oldKfData = m_view->getKeyframesData(previousKeyframes);
+            oldKfData = m_view->getKeyframesData(previousKeyframes, previousTypes);
             keyframesChanged = true;
         }
         if (keyframesChanged) {
@@ -2031,12 +2208,12 @@ void TimeRemap::updateKeyframesWithUndo(const QMap<int, int> &updatedKeyframes, 
         return true;
     };
 
-    Fun local_redo = [this, link = m_remapLink, splitLink = m_splitRemap, updatedKeyframes, cid = m_cid, usePitch, masterIsAudio, splitIsAudio,
-                      in = m_view->m_inFrame, useBlend]() {
+    Fun local_redo = [this, link = m_remapLink, splitLink = m_splitRemap, updatedKeyframes, updatedTypes = m_view->m_keyframeTypes, cid = m_cid, usePitch,
+                      masterIsAudio, splitIsAudio, in = m_view->m_inFrame, useBlend]() {
         QString newKfData;
         bool keyframesChanged = false;
         if (!updatedKeyframes.isEmpty()) {
-            newKfData = m_view->getKeyframesData(updatedKeyframes);
+            newKfData = m_view->getKeyframesData(updatedKeyframes, updatedTypes);
             keyframesChanged = true;
         }
         if (keyframesChanged) {

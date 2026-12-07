@@ -104,11 +104,13 @@ public:
     friend class GroupsModel;
     friend class TimelineController;
     friend class SubtitleModel;
+    friend class ScriptApi;
     friend class MarkerListModel;
     friend class TimeRemap;
     friend struct TimelineFunctions;
     friend class KdenliveTests;
     friend class MainWindow;
+    friend class ScriptApi;
     friend class OtioExport;
     friend class OtioImport;
 
@@ -134,6 +136,7 @@ public:
         StatusRole,        /// clip only
         TypeRole,          /// clip only
         KeyframesRole,
+        KeyframesListRole,
         DurationRole,
         FinalMoveRole,
         MaxDurationRole,
@@ -169,6 +172,7 @@ public:
         PositionOffsetRole,   /// clip only
         TimeRemapRole,        /// clip only
         ItemATrack,           /// composition only
+        IsHiddenRole,         /// composition only
         ItemIdRole,
         ThumbsFormatRole,   /// track only
         EffectNamesRole,    /// track and clip only
@@ -185,6 +189,7 @@ public:
 
     ~TimelineModel() override;
     Mlt::Tractor *tractor() const { return m_tractor.get(); }
+    void setReOpenTimeline();
     /** @brief Load tracks from the current tractor, used on project opening
      */
     void loadTractor();
@@ -230,6 +235,8 @@ public:
        @param clipId Id of the composition to test */
     Q_INVOKABLE int getCompositionTrackId(int compoId) const;
 
+    /** @brief Temporarily hide a composition */
+    Q_INVOKABLE void hideComposition(int itemId, bool hide);
     /** @brief Convenience function that calls either of the previous ones based on item type*/
     Q_INVOKABLE int getItemTrackId(int itemId) const;
 
@@ -248,6 +255,10 @@ public:
     int getItemPlaytime(int itemId) const;
     /** @brief Returns an item's out point on its track, item can be clip, subtitle or composition */
     int getItemEnd(int itemId) const;
+    /** @brief Returns the logical position of an item: for a clip with a mix at its start, this is the mix cut (edit point), otherwise its position */
+    int getItemLogicalPosition(int itemId) const;
+    /** @brief Returns the logical duration of an item: the clip extent between the edit points of its mixes, otherwise its playtime */
+    Q_INVOKABLE int getItemLogicalPlaytime(int itemId) const;
     /** @brief Returns a clip in / out frames */
     std::pair<int, int> getClipInOut(int cid) const;
     bool clipIsValid(int cid) const;
@@ -310,6 +321,12 @@ public:
     /** @brief Returns the closest snap point within snapDistance
      */
     Q_INVOKABLE int suggestSnapPoint(int pos, int snapDistance);
+
+    /** @brief Returns the closest snap point within snapDistance for the playhead
+     *  Unlike suggestSnapPoint, this does not add the current cursor position as a
+     *  snap point, so the playhead does not snap to itself when being dragged.
+     */
+    Q_INVOKABLE int suggestPlayheadSnapPoint(int pos, int snapDistance);
 
     /** @brief Return the previous track of same type as source trackId, or trackId if no track found */
     Q_INVOKABLE int getPreviousTrackId(int trackId);
@@ -405,6 +422,12 @@ public:
     int getMirrorAudioTrackId(int trackId) const;
     int getMirrorVideoTrackId(int trackId) const;
     int getMirrorTrackId(int trackId) const;
+    /** @brief Returns [streamCount, availableAudioTrackSlots, isEnoughTracks] for a bin clip dragged onto trackId.
+     *  Called from QML (controller.clipAudioStreamInfo) to populate the drag-drop info bubble. */
+    Q_INVOKABLE QVariantList clipAudioStreamInfo(const QString &binClipId, int trackId, bool createTrack=false);
+    /** @brief Returns [streamCount, availableAudioTrackSlots, isEnoughTracks] for a bin clip dragged onto trackId.
+     *  This overload accepts undo/redo stacks so that any track creation can be undone. */
+    QVariantList clipAudioStreamInfo(const QString &binClipId, int trackId, bool createTrack, Fun &undo, Fun &redo);
     /** @brief Returns true if a clip cid is on an audio track */
     bool clipIsAudio(int cid) const;
 
@@ -445,7 +468,8 @@ public:
        the clip is in a group, the call is deferred to requestGroupMove @param
        transid is the ID of the composition @param trackId is the ID of the
        track */
-    Q_INVOKABLE bool requestCompositionMove(int compoId, int trackId, int position, bool updateView = true, bool logUndo = true, bool fakeMove = false);
+    Q_INVOKABLE bool requestCompositionMove(int compoId, int trackId, int position, bool updateView = true, bool logUndo = true, bool fakeMove = false,
+                                            bool allowResize = false);
 
     /* Same function, but accumulates undo and redo, and doesn't check
        for group*/
@@ -476,7 +500,8 @@ public:
     Q_INVOKABLE QVariantList suggestClipMove(int clipId, int trackId, int position, int cursorPosition, int snapDistance = -1, bool moveMirrorTracks = true,
                                              bool fakeMove = false);
     Q_INVOKABLE int suggestSubtitleMove(int subId, int newLayer, int position, int cursorPosition, int snapDistance, bool fakeMove = false);
-    Q_INVOKABLE QVariantList suggestCompositionMove(int compoId, int trackId, int position, int cursorPosition, int snapDistance = -1, bool fakeMove = false);
+    Q_INVOKABLE QVariantList suggestCompositionMove(int compoId, int trackId, int position, int cursorPosition, int snapDistance = -1, bool fakeMove = false,
+                                                    bool allowAdjustDuration = false);
     /** @brief returns the frame pos adjusted to edit mode
      */
     Q_INVOKABLE int adjustFrame(int frame, int trackId);
@@ -491,11 +516,11 @@ public:
        @param refreshView whether the view should be refreshed
        @param useTargets: if true, the Audio/video split will occur on the set targets. Otherwise, they will be computed as an offset from the middle line
     */
-    bool requestClipInsertion(const QString &binClipId, int trackId, int position, int &id, bool logUndo = true, bool refreshView = false,
-                              bool useTargets = true);
+   bool requestClipInsertion(const QString &binClipId, int trackId, int position, int &id, bool logUndo = true, bool refreshView = false,
+                       bool useTargets = true, int finalMove = -1);
     /* Same function, but accumulates undo and redo*/
-    bool requestClipInsertion(const QString &binClipId, int trackId, int position, int &id, bool logUndo, bool refreshView, bool useTargets, Fun &undo,
-                              Fun &redo, const QVector<int> &allowedTracks = QVector<int>());
+   bool requestClipInsertion(const QString &binClipId, int trackId, int position, int &id, bool logUndo, bool refreshView, bool useTargets, Fun &undo,
+                       Fun &redo, QVector<int> allowedTracks = QVector<int>(), int finalMove = -1);
 
     /** @brief Switch current composition type
      *  @param cid the id of the composition we want to change
@@ -535,6 +560,7 @@ public:
     void setOverlayTrack(Mlt::Playlist *overlay);
     void removeOverlayTrack();
     void deletePreviewTrack();
+    void setPreviewEnabled(bool enabled);
     std::shared_ptr<PreviewManager> previewManager();
     /**  @brief We want to delete the timelineModel without removing clips from tractor
      */
@@ -562,6 +588,8 @@ protected:
     void setSelected(int itemId, bool sel);
     /** @brief Check if selection is 2 clips from the same bin clip and check offset */
     void checkAndUpdateOffset(std::unordered_set<int> pairIds);
+    /** @brief Get the optimal length for a transition when moving it, according to the related clips */
+    int getOptimalTransitionDuration(int trackId, int position);
 
 public:
     /** @brief Deletes the given clip or composition from the timeline.
@@ -571,7 +599,10 @@ public:
        @param clipId is the ID of the clip/composition
        @param logUndo if set to false, no undo object is stored */
     Q_INVOKABLE bool requestItemDeletion(int itemId, bool logUndo = true);
-    /* Same function, but accumulates undo and redo*/
+    /** @brief Undoably delete one subtitle, leaving other selected or grouped items intact. */
+    bool requestSingleSubtitleDeletion(int subtitleId);
+    /* Same function, but accumulates undo and redo.
+       If it fails, its own changes are reverted and undo/redo are left untouched: rolling back previous operations is the caller's responsibility */
     bool requestItemDeletion(int itemId, Fun &undo, Fun &redo, bool logUndo = false);
 
     /** @brief Move a group to a specific position
@@ -599,14 +630,17 @@ public:
        @param clipId is the id of the clip that triggers the group deletion
     */
     Q_INVOKABLE bool requestGroupDeletion(int clipId, bool logUndo = true);
-    bool requestGroupDeletion(int clipId, Fun &undo, Fun &redo);
+    /* Same function, but accumulates undo and redo. On failure, undo/redo are left untouched */
+    bool requestGroupDeletion(int clipId, Fun &undo, Fun &redo, bool logUndo = true);
 
     /** @brief Change the duration of an item (clip or composition)
      *  This action is undoable
      *  Returns the real size reached (can be different, if snapping occurs).
      *  If it fails, nothing is modified, and -1 is returned
+     *  Sizes are logical (see getItemLogicalPlaytime): the edge of a clip facing a mix partner can only move away from the partner, which deletes the
+     *  mix. Shrinking the other edge caps the partner's side of the mix to the new logical size.
      *  @param itemId is the ID of the item
-     *  @param size is the new size of the item
+     *  @param size is the new logical size of the item
      *  @param right is true if we change the right side of the item, false otherwise
      *  @param logUndo if set to true, an undo object is created
      *  @param snap if set to true, the resize order will be coerced to use the snapping grid
@@ -614,9 +648,11 @@ public:
      *  time)
      */
     Q_INVOKABLE int requestItemResize(int itemId, int size, bool right, bool logUndo = true, int snapDistance = -1, bool allowSingleResize = false);
+    /** @brief Same function, accumulating undo and redo */
+    int requestItemResize(int itemId, int size, bool right, bool logUndo, int snapDistance, bool allowSingleResize, Fun &undo, Fun &redo);
 
-    /** @brief Same function, but accumulates undo and redo and doesn't deal with snapping*/
-    bool requestItemResize(int itemId, int &size, bool right, bool logUndo, Fun &undo, Fun &redo, bool blockUndo = false);
+    /** @brief Same function for a single item (no group), but accumulates undo and redo and doesn't deal with snapping*/
+    bool requestItemResize(int itemId, int size, bool right, bool logUndo, Fun &undo, Fun &redo);
 
     /** @brief @todo TODO */
     int requestItemRippleResize(const std::shared_ptr<TimelineItemModel> &timeline, int itemId, int size, bool right, bool logUndo = true,
@@ -652,6 +688,7 @@ public:
     Q_INVOKABLE int requestItemSpeedChange(int itemId, int size, bool right, int snapDistance);
     /** @brief Returns a list of {id, position duration} for all elements in the group*/
     Q_INVOKABLE const QVariantList getGroupData(int itemId);
+    /** @brief Resize the items of a group from their start data to their end data (as returned by getGroupData), the items being in their start state */
     Q_INVOKABLE void processGroupResize(QVariantList startPosList, QVariantList endPosList, bool right);
 
     Q_INVOKABLE int requestClipResizeAndTimeWarp(int itemId, int size, bool right, int snapDistance, bool allowSingleResize, double speed);
@@ -698,6 +735,17 @@ public:
     bool requestTrackDeletion(int trackId);
     /** @brief Same function, but accumulates undo and redo*/
     bool requestTrackDeletion(int trackId, Fun &undo, Fun &redo);
+
+      /** @brief Move a track one step up/down among tracks of the same type (audio/video).
+         This action is undoable
+         Returns true on success. If it fails, nothing is modified.
+         @param trackId id of the track to move
+         @param up if true, the track will be moved up, otherwise down
+         @param logUndo if true, the action will be logged for undo
+       */
+      bool requestTrackMove(const std::shared_ptr<TimelineItemModel> &timeline, int trackId, bool up, bool logUndo = true);
+      /** @brief Same function, but accumulates undo and redo*/
+      bool requestTrackMove(const std::shared_ptr<TimelineItemModel> &timeline, int trackId, bool up, Fun &undo, Fun &redo);
 
     /** @brief Get project duration
        Returns the duration in frames
@@ -752,11 +800,13 @@ protected:
      */
     const std::vector<int> getBoundaries(int itemId);
 
-    /** @brief Extract selection from its group. To be used when operating on single items in a group
-     *  @returns a pair with { original group id of the element, the id of the other element
-     *  in the group if it was a 2 items group and group was deleted in the operation }
+    /** @brief Extract an item from its direct parent group. To be used when operating on single items in a group.
+     *  The rest of the group hierarchy is left untouched.
+     *  @param mergeSingleGroups if true, groups left with a single child are dissolved, and the selection is cleared if it contained the item's group.
+     *  Otherwise the parent group may be left with a single child, so the item should be put back in it afterwards.
+     *  On failure, nothing is modified and undo/redo are left untouched
      */
-    std::pair<int, int> extractSelectionFromGroup(int selection, Fun &undo, Fun &redo, bool onDeletion = false);
+    bool extractItemFromGroup(int itemId, Fun &undo, Fun &redo, bool mergeSingleGroups = false);
 
 public:
     /** @brief Requests the next snapped point
@@ -843,14 +893,20 @@ public:
     /** @brief Inform asset view of duration change
      */
     virtual void adjustAssetRange(int clipId, int in, int out);
-    /** @brief Reload a timeline clip occurrence from its bin clip.
-     *  @returns true if the timeline clip was shortened by the reload operation
+    /** @brief Reload a timeline clip occurrence from its bin clip. If its footage is now shorter, the clip is first fitted to it (see limitClipMaxDuration)
+     *  @returns true if the timeline clip was shortened or deleted by the reload operation
      */
     bool requestClipReload(int clipId, int forceDuration, Fun &local_undo, Fun &local_redo);
-    /** @brief Ensure a clip occurrence is not longer than maxDuration
-     *  @returns true if the timeline clip was shortened by the operation
+    /** @brief Extract a clip from its group hierarchy if needed, then delete it. Other items stay grouped.
+       On failure, nothing is changed and undo/redo are left untouched */
+    bool requestClipExtractAndDeletion(int clipId, Fun &undo, Fun &redo);
+    /** @brief Ensure a clip occurrence doesn't use bin footage beyond maxDuration frames (before any speed change), by shortening its end. Its mixes follow:
+     * the part of its end mix after the edit point shrinks, or the mix is removed when the footage ends before it, and the start mix is capped. A clip whose
+     * footage ends before its logical start is deleted. This is done even on a locked track, as the clip has to match its footage. On failure, nothing is
+     * changed.
+     *  @returns true if the timeline clip was shortened or deleted by the operation
      */
-    bool limitClipMaxDuration(int clipId, int maxDuration, Fun &local_undo, Fun &local_redo);
+    bool limitClipMaxDuration(int clipId, int maxDuration, Fun &undo, Fun &redo);
     void requestClipUpdate(int clipId, const QVector<int> &roles);
     /** @brief define current edit mode (normal, insert, overwrite */
     void setEditMode(TimelineMode::EditMode mode);
@@ -923,12 +979,21 @@ public:
     void importMasterEffects(std::weak_ptr<Mlt::Service> service);
     /** @brief Create a mix selection with currently selected clip. If delta = -1, mix with previous clip, +1 with next clip and 0 will check cursor position*/
     bool mixClip(int idToMove = -1, const QString &mixId = QStringLiteral("luma"), int delta = 0);
-    Q_INVOKABLE bool resizeStartMix(int cid, int duration, bool singleResize);
+    /** @brief Change one side of the mix at the start of clip cid: the part before the edit point (beforeCut) or after it, keeping the other one.
+     *  The side is clamped to the partner's outer edge and to the available footage, and the mix keeps at least one frame.
+     *  Unless singleResize, the matching mix of the split partner is changed too. This action is undoable
+     *  Returns the side reached, or -1 if it fails */
+    Q_INVOKABLE int requestResizeMixSide(int cid, int frames, bool beforeCut, bool singleResize);
+    /** @brief Same function, accumulating undo and redo */
+    int requestResizeMixSide(int cid, int frames, bool beforeCut, bool singleResize, Fun &undo, Fun &redo);
     void requestResizeMix(int cid, int duration, MixAlignment align, int leftFrames = -1);
     /** @brief Get Mix cut pos (the duration of the mix on the right clip) */
-    int getMixCutPos(int cid) const;
+    Q_INVOKABLE int getMixCutPos(int cid) const;
+    /** @brief Returns the second clip of the mix at the end of clipId, or -1 */
+    Q_INVOKABLE int getClipEndMixPartner(int clipId) const;
     MixAlignment getMixAlign(int cid) const;
     bool hasSubtitleModel();
+    bool hasSubtitles() const;
     /** @brief Get the frame size of the clip above a composition */
     const QSize getCompositionSizeOnTrack(const ObjectId &id);
     /** @brief Get a track tag (A1, V1, V2,...) through its id */
@@ -955,6 +1020,12 @@ public:
     void loadPreview(const QString &chunks, const QString &dirty, bool enable, Mlt::Playlist &playlist);
 
 protected:
+    /** @brief Durations of the parts before and after the edit point of the mix at the start of clip cid */
+    std::pair<int, int> getMixSides(int cid) const;
+    /** @brief Maximum durations of the parts before and after the edit point of the mix at the start of clip cid */
+    std::pair<int, int> getMixSideLimits(int cid) const;
+    /** @brief Number of frames of the timeline clip clipId's producer for sourceDuration frames of bin footage, rounded like its timewarp producer */
+    int getClipFootageDuration(int clipId, int sourceDuration) const;
     /** @brief Register a new track. This is a call-back meant to be called from TrackModel
        @param pos indicates the number of the track we are adding. If this is -1, then we add at the end.
      */
@@ -1005,15 +1076,11 @@ protected:
      */
     static int getNextId();
 
-    /** @brief unplant and the replant all the compositions in the correct order
-       @param currentCompo is the id of a compo that have not yet been planted, if any. Otherwise send -1
-     */
-    bool replantCompositions(int currentCompo, bool updateView);
-
     /** @brief Unplant the composition with given Id */
     bool unplantComposition(int compoId);
 
-    /** @brief Internal functions to delete a clip or a composition. In general, you should call requestItemDeletion */
+    /** @brief Internal functions to delete a clip or a composition. In general, you should call requestItemDeletion
+       On failure, their own changes are reverted and undo/redo are left untouched */
     bool requestClipDeletion(int clipId, Fun &undo, Fun &redo, bool logUndo = true);
     bool requestCompositionDeletion(int compositionId, Fun &undo, Fun &redo);
     bool requestSubtitleDeletion(int clipId, Fun &undo, Fun &redo, bool first, bool last);
@@ -1040,6 +1107,10 @@ public:
 
     /** @brief Debugging function that checks consistency with Mlt objects */
     bool checkConsistency(const std::vector<int> &guideSnaps = {});
+    /** @brief unplant and the replant all the compositions in the correct order
+       @param currentCompo is the id of a compo that have not yet been planted, if any. Otherwise send -1
+     */
+    bool replantCompositions(int currentCompo, bool updateView);
 
 protected:
     /** @brief Refresh project monitor if cursor was inside range */
@@ -1052,10 +1123,13 @@ Q_SIGNALS:
     void requestClearAssetView(int);
     void requestMonitorRefresh();
     /** @brief signal triggered by track operations */
-    void invalidateZone(int in, int out);
+    void invalidateZone(int in, int out, bool isAudio = false);
+    void invalidateAudioZone(int in, int out);
     /** @brief signal triggered when a track duration changed (insertion/deletion) */
     void durationUpdated(const QUuid &uuid);
 
+    /** @brief Signal sent whenever the audio target changes */
+    void audioTargetChanged();
     /** @brief Signal sent whenever the selection changes */
     void selectionChanged();
     /** @brief Signal sent whenever the selected mix changes */
@@ -1072,8 +1146,8 @@ Q_SIGNALS:
     void visibleSequenceNameChanged();
     /** @brief Connect the preview manager with timelinecontroller */
     void connectPreviewManager();
-    /** @brief An editable clip action changed, refresh menus */
-    void refreshClipActions();
+    /** @brief A clip's speed or time-remap state changed, including undo and redo. */
+    void clipTimeWarpChanged(int clipId);
     /** @brief We switched from single to normal selection mode */
     void selectionModeChanged();
 
@@ -1151,4 +1225,39 @@ protected:
     virtual QModelIndex makeCompositionIndexFromID(int) const = 0;
     virtual QModelIndex makeTrackIndexFromID(int) const = 0;
     virtual void _resetView() = 0;
+
+private:
+
+    /** @brief Auto-create missing audio tracks for clip insertion
+     *  Creates the required number of audio tracks at the appropriate position
+     *  and integrates with undo/redo
+     *  @param missingCount Number of audio tracks to create
+     *  @param trackId The target video track for insertion
+     *  @param useTargets Whether to use audio targets for the new tracks
+     *  @param allowedTracks List of tracks allowed for insertion
+     *  @param undo Undo lambda to update
+     *  @param redo Redo lambda to update
+     *  @param streamsToCreate Optional list of specific stream indices to create tracks for only for target insertion.
+     *  @return true if tracks were created successfully (or none needed), false on failure
+     */
+   bool ensureAudioTracksForClip(int missingCount, int trackId, bool useTargets, QVector<int> &allowedTracks, Fun &undo, Fun &redo,
+                                 const QList<int> &streamsToCreate = QList<int>());
+
+   /**
+    * @brief Prompt the user to create missing audio tracks and create them.
+    * @param missingTracks Number of audio tracks that need to be created
+    * @param streamCount Total number of audio streams in the clip
+    * @param trackId The target track id for insertion (may be modified)
+    * @param useTargets Whether to use audio targets for the new tracks
+    * @param effectiveFinalMove Whether this is a final (committed) move
+    * @param allowedTracks List of tracks allowed for insertion
+    * @param undo Undo lambda to update
+    * @param redo Redo lambda to update
+    * @param streamsToCreate Optional list of specific stream indices to create tracks for
+    * @return Number of tracks created for the mirror/below positions (>=0), or -1 on failure/cancel
+    */
+   int promptAudioTrackCreation(int missingTracks, int streamCount, int &trackId, bool useTargets, bool effectiveFinalMove,
+                                QVector<int> &allowedTracks, Fun &undo, Fun &redo,
+                                const QList<int> &streamsToCreate = QList<int>());
+
 };

@@ -6,6 +6,7 @@
 
 #include "pluginssettings.h"
 #include "core.h"
+#include "kdenlivesettings.h"
 #include "mainwindow.h"
 #include "pythoninterfaces/dialogs/modeldownloadwidget.h"
 #include "pythoninterfaces/saminterface.h"
@@ -100,12 +101,12 @@ PluginsSettings::PluginsSettings(QWidget *parent)
         modelV_folder_label->setVisible(true);
         QFuture<KIO::filesize_t> future = QtConcurrent::run(&MainWindow::fetchFolderSize, pCore->window(), voskModelFolder);
         QFutureWatcher<KIO::filesize_t> *watcher = new QFutureWatcher<KIO::filesize_t>(this);
-        watcher->setFuture(future);
         connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher] {
             KIO::filesize_t size = watcher->result();
             modelV_size->setText(KIO::convertSize(size));
             watcher->deleteLater();
         });
+        watcher->setFuture(future);
     } else {
         modelV_folder_label->setVisible(false);
     }
@@ -146,8 +147,8 @@ PluginsSettings::PluginsSettings(QWidget *parent)
     combo_sam_device->setPlaceholderText(i18n("Probing..."));
     combo_sam_device->setSizeAdjustPolicy(QComboBox::AdjustToContents);
 
-    PythonDependencyMessage *msgWhisper = new PythonDependencyMessage(this, m_sttWhisper);
-    message_layout_wr->addWidget(msgWhisper);
+    m_msgWhisper = new PythonDependencyMessage(this, m_sttWhisper);
+    message_layout_wr->addWidget(m_msgWhisper);
     QMap<QString, QString> whisperLanguages = m_sttWhisper->speechLanguages();
     QMapIterator<QString, QString> j(whisperLanguages);
     while (j.hasNext()) {
@@ -162,13 +163,13 @@ PluginsSettings::PluginsSettings(QWidget *parent)
     script_log->setCenterOnScroll(true);
     connect(m_sttWhisper, &SpeechToText::scriptStarted, this, [this]() { QMetaObject::invokeMethod(script_log, "clear"); });
     connect(m_sttWhisper, &SpeechToText::installFeedback, this, &PluginsSettings::showSpeechLog, Qt::QueuedConnection);
-    connect(m_sttWhisper, &SpeechToText::scriptFinished, this, [this, modelDownload, msgWhisper](const QStringList &args) {
+    connect(m_sttWhisper, &SpeechToText::scriptFinished, this, [this, modelDownload](const QStringList &args) {
         if (args.join(QLatin1Char(' ')).contains("requirements-seamless.txt")) {
             install_seamless->setText(i18n("Downloading multilingual model…"));
             modelDownload->setVisible(true);
             modelDownload->startDownload();
         }
-        QMetaObject::invokeMethod(msgWhisper, "checkAfterInstall", Qt::QueuedConnection);
+        QMetaObject::invokeMethod(m_msgWhisper, "checkAfterInstall", Qt::QueuedConnection);
     });
     connect(downloadButton, &QPushButton::clicked, this, [this]() {
         disconnect(m_sttWhisper, &SpeechToText::installFeedback, this, &PluginsSettings::showSpeechLog);
@@ -186,8 +187,8 @@ PluginsSettings::PluginsSettings(QWidget *parent)
 
     // VOSK
     vosk_folder->setPlaceholderText(QStandardPaths::locate(QStandardPaths::AppDataLocation, QStringLiteral("speechmodels"), QStandardPaths::LocateDirectory));
-    PythonDependencyMessage *msgVosk = new PythonDependencyMessage(this, m_sttVosk);
-    message_layout->addWidget(msgVosk);
+    m_msgVosk = new PythonDependencyMessage(this, m_sttVosk);
+    message_layout->addWidget(m_msgVosk);
 
     connect(m_sttVosk, &SpeechToText::dependenciesAvailable, this, [&]() {
         if (m_speechListWidget->count() == 0) {
@@ -197,7 +198,7 @@ PluginsSettings::PluginsSettings(QWidget *parent)
     connect(m_sttVosk, &SpeechToText::dependenciesMissing, this, [&](const QStringList &) { speech_info->animatedHide(); });
     connect(m_sttVosk, &SpeechToText::scriptStarted, this, [this]() { QMetaObject::invokeMethod(script_log, "clear"); });
     connect(m_sttVosk, &SpeechToText::installFeedback, this, &PluginsSettings::showSpeechLog, Qt::QueuedConnection);
-    connect(m_sttVosk, &SpeechToText::scriptFinished, msgVosk, [msgVosk]() { QMetaObject::invokeMethod(msgVosk, "checkAfterInstall", Qt::QueuedConnection); });
+    connect(m_sttVosk, &SpeechToText::scriptFinished, this, [this]() { QMetaObject::invokeMethod(m_msgVosk, "checkAfterInstall", Qt::QueuedConnection); });
 
     m_speechListWidget = new SpeechList(this);
     connect(m_speechListWidget, &SpeechList::getDictionary, this, &PluginsSettings::getDictionary);
@@ -207,11 +208,7 @@ PluginsSettings::PluginsSettings(QWidget *parent)
     speech_info->setWordWrap(true);
     connect(check_config, &QPushButton::clicked, this, &PluginsSettings::slotCheckSttConfig);
 
-#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
     connect(custom_vosk_folder, &QCheckBox::checkStateChanged, this, [this](Qt::CheckState state) {
-#else
-    connect(custom_vosk_folder, &QCheckBox::stateChanged, this, [this](int state) {
-#endif
         vosk_folder->setEnabled(state != Qt::Unchecked);
         if (state == Qt::Unchecked) {
             // Clear custom folder
@@ -257,14 +254,14 @@ PluginsSettings::PluginsSettings(QWidget *parent)
         whisper_venv_params->setEnabled(false);
         reloadWhisperModels();
         script_log->setVisible(false);
-        msgWhisper->setVisible(false);
+        m_msgWhisper->setVisible(false);
     } else {
         speech_system_params->setVisible(false);
         checkSpeechDependencies();
-        msgWhisper->setVisible(true);
+        m_msgWhisper->setVisible(true);
     }
-    connect(kcfg_speech_system_python, &QCheckBox::toggled, this, [this, msgWhisper](bool systemPackages) {
-        msgWhisper->setVisible(systemPackages == false);
+    connect(kcfg_speech_system_python, &QCheckBox::toggled, this, [this](bool systemPackages) {
+        m_msgWhisper->setVisible(systemPackages == false);
         KdenliveSettings::setSpeech_system_python(systemPackages);
         speech_system_params->setVisible(systemPackages);
         whisper_venv_params->setEnabled(systemPackages == false);
@@ -282,8 +279,8 @@ PluginsSettings::PluginsSettings(QWidget *parent)
     });
 
     // Sam
-    PythonDependencyMessage *pythonSamLabel = new PythonDependencyMessage(this, m_samInterface, false);
-    message_layout_sam->addWidget(pythonSamLabel);
+    m_pythonSamLabel = new PythonDependencyMessage(this, m_samInterface, false);
+    message_layout_sam->addWidget(m_pythonSamLabel);
     connect(m_samInterface, &AbstractPythonInterface::gotPythonSize, this, [this](const QString &label) {
         sam_venv_size->setText(label);
         deleteSamVenv->setEnabled(!label.isEmpty());
@@ -291,8 +288,8 @@ PluginsSettings::PluginsSettings(QWidget *parent)
     });
     m_samInterface->checkVenv(true);
     connect(m_samInterface, &AbstractPythonInterface::installFeedback, this, &PluginsSettings::showSamLog, Qt::QueuedConnection);
-    connect(m_samInterface, &AbstractPythonInterface::scriptFinished, pythonSamLabel,
-            [pythonSamLabel]() { QMetaObject::invokeMethod(pythonSamLabel, "checkAfterInstall", Qt::QueuedConnection); });
+    connect(m_samInterface, &AbstractPythonInterface::scriptFinished, this,
+            [this]() { QMetaObject::invokeMethod(m_pythonSamLabel, "checkAfterInstall", Qt::QueuedConnection); });
     combo_sam_model->setSizeAdjustPolicy(QComboBox::AdjustToContents);
     connect(downloadSamButton, &QPushButton::clicked, this, &PluginsSettings::downloadSamModels);
     connect(deleteSamVenv, &QPushButton::clicked, this, &PluginsSettings::doDeleteSamVenv);
@@ -327,17 +324,17 @@ PluginsSettings::PluginsSettings(QWidget *parent)
         // Using system packages only, disable all dependency checks
         sam_venv_params->setEnabled(false);
         script_sam_log->setVisible(false);
-        pythonSamLabel->setVisible(false);
+        m_pythonSamLabel->setVisible(false);
         reloadSamModels();
     } else {
         sam_system_params->setVisible(false);
-        pythonSamLabel->setVisible(true);
+        m_pythonSamLabel->setVisible(true);
         checkSamEnvironement(false);
     }
     connect(install_nvidia_wr, &QPushButton::clicked, this, [this]() { checkCuda(false); });
     connect(install_nvidia_sam, &QPushButton::clicked, this, [this]() { checkCuda(true); });
-    connect(kcfg_sam_system_python, &QCheckBox::toggled, this, [this, pythonSamLabel](bool systemPackages) {
-        pythonSamLabel->setVisible(systemPackages == false);
+    connect(kcfg_sam_system_python, &QCheckBox::toggled, this, [this](bool systemPackages) {
+        m_pythonSamLabel->setVisible(systemPackages == false);
         KdenliveSettings::setSam_system_python(systemPackages);
         sam_system_params->setVisible(systemPackages);
         sam_venv_params->setEnabled(systemPackages == false);
@@ -352,6 +349,13 @@ PluginsSettings::PluginsSettings(QWidget *parent)
             checkSamEnvironement(false);
         }
     });
+}
+
+PluginsSettings::~PluginsSettings()
+{
+    delete m_msgWhisper;
+    delete m_msgVosk;
+    delete m_pythonSamLabel;
 }
 
 void PluginsSettings::whisperAvailable()
@@ -686,12 +690,12 @@ void PluginsSettings::checkSamFolderSize()
 
         QFuture<KIO::filesize_t> future = QtConcurrent::run(&MainWindow::fetchFolderSize, pCore->window(), path);
         QFutureWatcher<KIO::filesize_t> *watcher = new QFutureWatcher<KIO::filesize_t>(this);
-        watcher->setFuture(future);
         connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher] {
             KIO::filesize_t size = watcher->result();
             sam_model_size->setText(KIO::convertSize(size));
             watcher->deleteLater();
         });
+        watcher->setFuture(future);
     }
 }
 
@@ -709,7 +713,6 @@ void PluginsSettings::checkWhisperFolderSize()
 
         QFuture<KIO::filesize_t> future = QtConcurrent::run(&MainWindow::fetchFolderSize, pCore->window(), path);
         QFutureWatcher<KIO::filesize_t> *watcher = new QFutureWatcher<KIO::filesize_t>(this);
-        watcher->setFuture(future);
         connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher] {
             KIO::filesize_t size = watcher->result();
             whisper_model_size->setText(KIO::convertSize(size));
@@ -720,6 +723,7 @@ void PluginsSettings::checkWhisperFolderSize()
             }
             watcher->deleteLater();
         });
+        watcher->setFuture(future);
     }
     const QString folder2 = m_sttWhisper->modelFolder(false);
     QDir seamlessFolder(folder2);
@@ -730,12 +734,12 @@ void PluginsSettings::checkWhisperFolderSize()
         seamless_folder_label->setVisible(true);
         QFuture<KIO::filesize_t> future = QtConcurrent::run(&MainWindow::fetchFolderSize, pCore->window(), seamlessFolder.absolutePath());
         QFutureWatcher<KIO::filesize_t> *watcher = new QFutureWatcher<KIO::filesize_t>(this);
-        watcher->setFuture(future);
         connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher] {
             KIO::filesize_t size = watcher->result();
             seamless_folder_label->setText(KIO::convertSize(size));
             watcher->deleteLater();
         });
+        watcher->setFuture(future);
     }
 }
 
@@ -899,12 +903,12 @@ void PluginsSettings::slotParseVoskDictionaries()
         modelV_folder_label->setVisible(true);
         QFuture<KIO::filesize_t> future = QtConcurrent::run(&MainWindow::fetchFolderSize, pCore->window(), voskModelFolder);
         QFutureWatcher<KIO::filesize_t> *watcher = new QFutureWatcher<KIO::filesize_t>(this);
-        watcher->setFuture(future);
         connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher] {
             KIO::filesize_t size = watcher->result();
             modelV_size->setText(KIO::convertSize(size));
             watcher->deleteLater();
         });
+        watcher->setFuture(future);
     } else {
         modelV_folder_label->setVisible(false);
     }
@@ -968,23 +972,49 @@ void PluginsSettings::checkCuda(bool isSam)
 {
     // Determine CUDA version
     QString detectedCuda;
-    const QString nvcc = QStandardPaths::findExecutable(QStringLiteral("nvcc"));
-    if (!nvcc.isEmpty()) {
+    const QStringList acceptedCudaVersions = {QStringLiteral("11.8"), QStringLiteral("12.4"), QStringLiteral("12.6"), QStringLiteral("12.8"),
+                                              QStringLiteral("13.0"), QStringLiteral("13.2"), QStringLiteral("13.4")};
+    const QString nvidiasmi = QStandardPaths::findExecutable(QStringLiteral("nvidia-smi"));
+    if (!nvidiasmi.isEmpty()) {
         QProcess extractInfo;
-        extractInfo.start(nvcc, {QStringLiteral("--version")});
+        extractInfo.start(nvidiasmi, {QStringLiteral("--version")});
         extractInfo.waitForFinished();
         if (extractInfo.exitStatus() == QProcess::NormalExit) {
             const QString output = extractInfo.readAllStandardOutput();
-            if (output.contains(QLatin1String("11.8"))) {
-                detectedCuda = QStringLiteral("cuda118");
-            } else if (output.contains(QLatin1String("12.4"))) {
-                detectedCuda = QStringLiteral("cuda124");
-            } else if (output.contains(QLatin1String("12.6"))) {
-                detectedCuda = QStringLiteral("cuda126");
-            } else if (output.contains(QLatin1String("12.8"))) {
-                detectedCuda = QStringLiteral("cuda128");
+            const QStringList lines = output.split("\n");
+            // Newer nvidia-smi reports version in "CUDA UMD" instead of "CUDA"
+            const QStringList cudaLines = lines.filter("CUDA");
+            QString cudaLine;
+            for (auto &c : cudaLines) {
+                if (c.section(QLatin1Char(':'), 0, 0).simplified().startsWith(QLatin1String("CUDA UMD"))) {
+                    cudaLine = c;
+                    break;
+                }
+            }
+            if (cudaLine.isEmpty()) {
+                // Old format version
+                for (auto &c : cudaLines) {
+                    if (c.section(QLatin1Char(':'), 0, 0).simplified().startsWith(QLatin1String("CUDA"))) {
+                        cudaLine = c;
+                        break;
+                    }
+                }
+            }
+            if (cudaLine.contains(QLatin1Char(':'))) {
+                const QStringList cudaParts = cudaLine.split(":");
+                QString cudaVersionRaw = cudaParts.back();
+                QString cudaVersion = cudaVersionRaw.trimmed();
+                qDebug() << "The CUDA version read in nvidia-smi: " << cudaVersion;
+                if (acceptedCudaVersions.contains(cudaVersion)) {
+                    cudaVersion.remove(".");
+                    detectedCuda = QStringLiteral("cuda");
+                    detectedCuda.append(cudaVersion);
+                    qDebug() << "The detected CUDA version: " << detectedCuda;
+                }
             }
         }
+    } else {
+        qDebug() << "!! No nvidia-smi executable was found !!";
     }
     QDialog d(this);
     QDialogButtonBox *buttonBox = new QDialogButtonBox(QDialogButtonBox::Apply | QDialogButtonBox::Cancel);
@@ -994,9 +1024,8 @@ void PluginsSettings::checkCuda(bool isSam)
     d.setLayout(l);
     const QString featureName = isSam ? m_samInterface->featureName() : m_sttWhisper->featureName();
     l->addWidget(new QLabel(i18n("Nvidia GPU support for %1\nSelect the CUDA version to install.", featureName), &d));
-    const QStringList versions = {QStringLiteral("11.8"), QStringLiteral("12.4"), QStringLiteral("12.6"), QStringLiteral("12.8")};
     QButtonGroup bg;
-    for (auto &v : versions) {
+    for (auto &v : acceptedCudaVersions) {
         QRadioButton *button = new QRadioButton(i18n("CUDA %1", v), &d);
         QString versionName = QStringLiteral("cuda%1").arg(v);
         versionName.remove(QLatin1Char('.'));

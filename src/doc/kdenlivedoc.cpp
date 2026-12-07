@@ -21,7 +21,6 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "documentvalidator.h"
 #include "docundostack.hpp"
 #include "effects/effectsrepository.hpp"
-#include "expressions/expressiontemplaterepository.h"
 #include "kdenlivesettings.h"
 #include "mainwindow.h"
 #include "mltcontroller/clipcontroller.h"
@@ -31,6 +30,9 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "timeline2/model/timelineitemmodel.hpp"
 #include "titler/titlewidget.h"
 #include "transitions/transitionsrepository.hpp"
+#include "ui_proxywarn_ui.h"
+
+#include "utils/uiutils.h"
 #include <config-kdenlive.h>
 
 #include <KBookmark>
@@ -50,6 +52,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QSaveFile>
+#include <QScopeGuard>
 #include <QStandardPaths>
 #include <QUndoGroup>
 #include <QUndoStack>
@@ -58,15 +61,14 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <mlt++/Mlt.h>
 
 #include <audio/audioInfo.h>
-#include <locale>
-#ifdef Q_OS_MAC
-#include <xlocale.h>
-#endif
 
 // The document version is the Kdenlive project file version. Only increment this on major releases if
 // the file format changes and requires manual processing in the document validator.
 // Increasing the document version means that older Kdenlive versions won't be able to open the project files
 const double DOCUMENTVERSION = 1.1;
+// Patch version allows to make minor corrections to the project file that do not break opening it with previous versions. Reset to zero when updating the
+// DOCUMENTVERSION.
+const int DOCUMENTPATCHVERSION = 1;
 
 // The index for all timeline objects
 int KdenliveDoc::next_id = 0;
@@ -149,7 +151,6 @@ KdenliveDoc::KdenliveDoc(std::shared_ptr<DocUndoStack> undoStack, std::pair<int,
     m_document = createEmptyDocument(tracks.second, tracks.first);
     initializeProperties(true, tracks, 2);
     loadDocumentProperties();
-    ExpressionTemplateRepository::instance().loadProjectTemplates(this);
     pCore->taskManager.unBlock();
 }
 
@@ -171,22 +172,30 @@ DocOpenResult KdenliveDoc::Open(const QUrl &url, const QString &projectFolder, Q
         return result;
     }
 
+    // Set default directory to project to ensure working relative paths
+    QDir::setCurrent(url.adjusted(QUrl::RemoveFilename).toLocalFile());
+
     QDomDocument domDoc{};
     QString domErrorMessage;
+    // The policy is global, restore it so that it does not affect other documents
+    const QDomImplementation::InvalidDataPolicy invalidDataPolicy = QDomImplementation::invalidDataPolicy();
+    const auto restoreInvalidDataPolicy = qScopeGuard([invalidDataPolicy]() { QDomImplementation::setInvalidDataPolicy(invalidDataPolicy); });
     if (recoverCorruption) {
         // this seems to also drop valid non-BMP Unicode characters, so only do
         // it if the file is unreadable otherwise
         QDomImplementation::setInvalidDataPolicy(QDomImplementation::DropInvalidChars);
         result.setModified(true);
     }
-    QDomDocument::ParseResult parseResult = domDoc.setContent(&file);
+    // Keep the data, the file cannot be read again for the recovery once it was parsed
+    const QByteArray fileData = file.readAll();
+    QDomDocument::ParseResult parseResult = domDoc.setContent(fileData);
     //, false, &domErrorMessage, &line, &col);
 
     if (!parseResult) {
         if (recoverCorruption) {
             // Try to recover broken file produced by Kdenlive 0.9.4
             int correction = 0;
-            QString playlist = QString::fromUtf8(file.readAll());
+            QString playlist = QString::fromUtf8(fileData);
             while (!parseResult && correction < 2) {
                 int errorPos = 0;
                 int line = parseResult.errorLine;
@@ -228,7 +237,7 @@ DocOpenResult KdenliveDoc::Open(const QUrl &url, const QString &projectFolder, Q
         return result;
     }
 
-    auto validationResult = validator.validate(DOCUMENTVERSION);
+    auto validationResult = validator.validate(DOCUMENTVERSION, DOCUMENTPATCHVERSION);
     success = validationResult.first;
     if (!success) {
         result.setError(i18n("File %1 is not a valid Kdenlive project file.", url.toLocalFile()));
@@ -276,25 +285,23 @@ DocOpenResult KdenliveDoc::Open(const QUrl &url, const QString &projectFolder, Q
         doc->m_modifiedDecimalPoint = validationResult.second;
         // doc->setModifiedDecimalPoint(validationResult.second);
     }
-    doc->loadDocumentProperties();
-    ExpressionTemplateRepository::instance().loadProjectTemplates(doc.get());
-    if (!doc->m_projectFolder.isEmpty()) {
-        // Ask to create the project directory if it does not exist
-        QDir folder(doc->m_projectFolder);
-        if (!folder.mkpath(QStringLiteral("."))) {
-            // Project folder is not writable
-            doc->m_projectFolder = doc->m_url.toString(QUrl::RemoveFilename | QUrl::RemoveScheme);
-            folder.setPath(doc->m_projectFolder);
-            if (folder.exists()) {
-                KMessageBox::error(
-                    parent,
-                    i18n("The project directory %1, could not be created.\nPlease make sure you have the required permissions.\nDefaulting to system folders",
-                         doc->m_projectFolder));
-            } else {
-                KMessageBox::information(parent, i18n("Document project folder is invalid, using system default folders"));
-            }
-            doc->m_projectFolder.clear();
+    if (!doc->loadDocumentProperties()) {
+        result.setAborted();
+        return result;
+    }
+    auto storageInfo = doc->projectTempFolder();
+    // Ask to create the project directory if it does not exist
+    QDir folder(storageInfo.first);
+    if (!folder.mkpath(QStringLiteral("."))) {
+        // Project folder is not writable
+        if (folder.exists()) {
+            KMessageBox::error(
+                parent, i18n("The project directory %1, is not writable.\nPlease check the permissions.\nDefaulting to system folders", storageInfo.first));
+        } else {
+            KMessageBox::information(parent, i18n("Document project folder:\n%1\nis invalid, using system default folders", storageInfo.first));
         }
+        // Revert to default cache
+        doc->setDocumentProperty(QStringLiteral("storagetype"), QString::number(int(StoreInDefaultLocation)));
     }
     doc->initCacheDirs();
 
@@ -342,7 +349,6 @@ KdenliveDoc::~KdenliveDoc()
     if (pCore->window()) {
         disconnect(this, &KdenliveDoc::docModified, pCore->window(), &MainWindow::slotUpdateDocumentState);
     }
-    ExpressionTemplateRepository::instance().clearProjectTemplates();
     m_commandStack->clear();
     m_timelines.clear();
     if (m_autosave) {
@@ -388,6 +394,24 @@ void KdenliveDoc::initializeProperties(bool newDocument, std::pair<int, int> tra
         m_sequenceProperties.insert(m_uuid, sequenceProperties);
         // For existing documents, don't define guidesCategories, so that we can use the getDefaultGuideCategories() for backwards compatibility
         m_documentProperties[QStringLiteral("guidesCategories")] = MarkerListModel::categoriesListToJSon(KdenliveSettings::guidesCategories());
+
+        // Initialize tag definitions only for new documents, leaving existing projects' saved tags untouched.
+        QStringList projectBinTags = KdenliveSettings::projectBinTags();
+        if (projectBinTags.isEmpty()) {
+            // Keep the historical built-in tags when no custom defaults are configured.
+            projectBinTags = {QStringLiteral("%1:1:#ff0000").arg(i18n("Red")), QStringLiteral("%1:2:#00ff00").arg(i18n("Green")),
+                              QStringLiteral("%1:3:#0000ff").arg(i18n("Blue")), QStringLiteral("%1:4:#ffff00").arg(i18n("Yellow")),
+                              QStringLiteral("%1:5:#00ffff").arg(i18n("Cyan"))};
+        }
+
+        // Settings store categories as "name:index:color"; project tags use "color:name"
+        // under sequential tagN properties, so convert the format when initializing the project.
+        int tagIndex = 1;
+        for (const QString &tag : projectBinTags) {
+            const QString name = tag.section(QLatin1Char(':'), 0, -3);
+            const QString color = tag.section(QLatin1Char(':'), -1);
+            m_documentProperties[QStringLiteral("tag%1").arg(tagIndex++)] = QStringLiteral("%1:%2").arg(color, name);
+        }
     }
     connect(pCore.get(), &Core::saveGuideCategories, this, &KdenliveDoc::saveGuideCategories);
 }
@@ -447,6 +471,9 @@ const QByteArray KdenliveDoc::getAndClearProjectXml()
 {
     // Profile has already been set, dont overwrite it
     m_document.documentElement().removeChild(m_document.documentElement().firstChildElement(QLatin1String("profile")));
+    // The xml will be passed as a string, we need to set the root so it finds the relative paths
+    m_document.documentElement().setAttribute(QStringLiteral("root"), m_url.adjusted(QUrl::RemoveFilename | QUrl::StripTrailingSlash).toLocalFile());
+
     const QByteArray result = m_document.toString().toUtf8();
     // We don't need the xml data anymore, throw away
     m_document.clear();
@@ -730,6 +757,8 @@ bool KdenliveDoc::saveSceneList(const QString &path, const QString &scene, bool 
         KMessageBox::error(QApplication::activeWindow(), i18n("Cannot write to file %1, scene list is corrupted.", path));
         return false;
     }
+    const QByteArray sceneData = sceneList.toString().toUtf8();
+    sceneList.clear();
 
     // Backup current version
     backupLastSavedVersion(path);
@@ -770,8 +799,6 @@ bool KdenliveDoc::saveSceneList(const QString &path, const QString &scene, bool 
         return false;
     }
 
-    const QByteArray sceneData = sceneList.toString().toUtf8();
-
     file.write(sceneData);
     if (!file.commit()) {
         KMessageBox::error(QApplication::activeWindow(), i18n("Cannot write to file %1", path));
@@ -788,18 +815,60 @@ bool KdenliveDoc::saveSceneList(const QString &path, const QString &scene, bool 
     return true;
 }
 
-QString KdenliveDoc::projectTempFolder() const
+std::pair<QString, ProjectStorageType> KdenliveDoc::projectTempFolder()
 {
-    if (m_projectFolder.isEmpty()) {
-        return QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+    std::pair<QString, ProjectStorageType> resultStorage;
+    ProjectStorageType storageType = ProjectStorageType(m_documentProperties.value(QStringLiteral("storagetype")).toInt());
+    qDebug() << "::: READING STORAGE INFO = " << int(storageType) << ", WITH URL: " << m_url;
+    if (storageType == StoreUndefined) {
+        // Old project format, guess from project folder path
+        if (m_url.isEmpty() || m_projectFolder.isEmpty() || m_projectFolder == QStandardPaths::writableLocation(QStandardPaths::CacheLocation)) {
+            // No storage folder specified, leave as default cache
+            storageType = StoreInDefaultLocation;
+        } else {
+            QDir fileFolder(m_url.adjusted(QUrl::RemoveFilename).toLocalFile());
+            const QString tmpFolderPath = fileFolder.absoluteFilePath(m_projectFolder);
+            QString parentPath = QDir::cleanPath(fileFolder.absolutePath());
+            QString childPath = QDir::cleanPath(tmpFolderPath);
+            if (!parentPath.endsWith(QLatin1Char('/'))) {
+                parentPath += QLatin1Char('/');
+            }
+            if (!childPath.endsWith(QLatin1Char('/'))) {
+                childPath += QLatin1Char('/');
+            }
+            if (childPath == parentPath) {
+                storageType = StoreWithProjectFile;
+            } else {
+                storageType = StoreInCustomFolder;
+            }
+        }
+        m_documentProperties.insert(QStringLiteral("storagetype"), QString::number(int(storageType)));
     }
-    return m_projectFolder;
+    resultStorage.second = storageType;
+    switch (storageType) {
+    case StoreWithProjectFile:
+        if (m_url.isEmpty()) {
+            // Unsaved project
+            resultStorage.first = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+        } else {
+            resultStorage.first = QDir::cleanPath(QDir(m_url.adjusted(QUrl::RemoveFilename).toLocalFile()).absoluteFilePath(QStringLiteral("cachefiles/")));
+        }
+        break;
+    case StoreInCustomFolder:
+        resultStorage.first = m_projectFolder.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::CacheLocation) : m_projectFolder;
+        break;
+    default:
+        resultStorage.first = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+        break;
+    }
+    return resultStorage;
 }
 
 QString KdenliveDoc::projectRenderFolder(const QString &newPath) const
 {
     // If the project is being saved to a new location, return the new path
-    if (!newPath.isEmpty() && (KdenliveSettings::videotodefaultfolder() == KdenliveDoc::SaveToProjectFolder || m_sameProjectFolder)) {
+    ProjectStorageType storageType = ProjectStorageType(m_documentProperties.value(QStringLiteral("storagetype")).toInt());
+    if (!newPath.isEmpty() && (KdenliveSettings::videotodefaultfolder() == KdenliveDoc::SaveToProjectFolder || storageType == StoreWithProjectFile)) {
         // If the project is being moved, and we use the location of the project file, return the new path
         return newPath;
     }
@@ -808,7 +877,7 @@ QString KdenliveDoc::projectRenderFolder(const QString &newPath) const
         return KdenliveSettings::videofolder();
     }
     // If we save to project folder, return it
-    if (m_url.isValid() && (KdenliveSettings::videotodefaultfolder() == KdenliveDoc::SaveToProjectFolder || m_sameProjectFolder)) {
+    if (m_url.isValid() && (KdenliveSettings::videotodefaultfolder() == KdenliveDoc::SaveToProjectFolder || storageType == StoreWithProjectFile)) {
         // Always render to project folder
         return QFileInfo(m_url.toLocalFile()).absolutePath();
     }
@@ -820,39 +889,37 @@ QString KdenliveDoc::projectDataFolder(const QString &newPath) const
     if (KdenliveSettings::videotodefaultfolder() == KdenliveDoc::SaveToCustomFolder && !KdenliveSettings::videofolder().isEmpty()) {
         return KdenliveSettings::videofolder();
     }
-    if (!newPath.isEmpty() && (KdenliveSettings::videotodefaultfolder() == KdenliveDoc::SaveToProjectFolder || m_sameProjectFolder)) {
+    ProjectStorageType storageType = ProjectStorageType(m_documentProperties.value(QStringLiteral("storagetype")).toInt());
+    if (!newPath.isEmpty() && (KdenliveSettings::videotodefaultfolder() == KdenliveDoc::SaveToProjectFolder || storageType == StoreWithProjectFile)) {
         // If the project is being moved, and we use the location of the project file, return the new path
         return newPath;
     }
-    if (m_projectFolder.isEmpty()) {
+    if (!m_url.isValid()) {
         // Project has not been saved yet
-        if (KdenliveSettings::customprojectfolder()) {
+        if (storageType == StoreInCustomFolder) {
             return KdenliveSettings::defaultprojectfolder();
         }
         return QStandardPaths::writableLocation(QStandardPaths::MoviesLocation);
     }
-    if (KdenliveSettings::videotodefaultfolder() == KdenliveDoc::SaveToProjectFolder || m_sameProjectFolder) {
+    if (KdenliveSettings::videotodefaultfolder() == KdenliveDoc::SaveToProjectFolder || storageType == StoreWithProjectFile) {
         // Always render to project folder
-        if (KdenliveSettings::customprojectfolder() && !m_sameProjectFolder) {
+        if (storageType == StoreInCustomFolder) {
             return KdenliveSettings::defaultprojectfolder();
+        } else if (storageType == StoreWithProjectFile) {
+            return QFileInfo(m_url.toLocalFile()).absolutePath();
         }
-        return QFileInfo(m_url.toLocalFile()).absolutePath();
     }
     return QStandardPaths::writableLocation(QStandardPaths::MoviesLocation);
 }
 
 const QString KdenliveDoc::extractFrameFolder(const QString &proposedPath) const
 {
-    if (m_projectFolder.isEmpty() || m_url.isEmpty()) {
-        return proposedPath;
-    }
-    // Check if the proposed path is inside our project folder
-    const QString projectPath = QFileInfo(m_url.toLocalFile()).absolutePath();
-    if (m_projectFolder == (projectPath + QStringLiteral("/cachefiles"))) {
-        // Save all files in project folder
-        if (!proposedPath.startsWith(projectPath)) {
-            return projectPath;
+    ProjectStorageType storageType = ProjectStorageType(m_documentProperties.value(QStringLiteral("storagetype")).toInt());
+    if (storageType == StoreWithProjectFile) {
+        if (m_url.isEmpty()) {
+            return proposedPath;
         }
+        return QFileInfo(m_url.toLocalFile()).absolutePath();
     }
     return proposedPath;
 }
@@ -862,19 +929,19 @@ QString KdenliveDoc::projectCaptureFolder() const
     if (KdenliveSettings::capturetoprojectfolder() == KdenliveDoc::SaveToCustomFolder && !KdenliveSettings::capturefolder().isEmpty()) {
         return KdenliveSettings::capturefolder();
     }
-    if (KdenliveSettings::capturetoprojectfolder() == KdenliveDoc::SaveToProjectFolder || m_sameProjectFolder ||
+    ProjectStorageType storageType = ProjectStorageType(m_documentProperties.value(QStringLiteral("storagetype")).toInt());
+    if (KdenliveSettings::capturetoprojectfolder() == KdenliveDoc::SaveToProjectFolder || storageType == StoreWithProjectFile ||
         KdenliveSettings::capturetoprojectfolder() == KdenliveDoc::SaveToProjectSubFolder) {
         QString projectFolder = QStandardPaths::writableLocation(QStandardPaths::MoviesLocation);
 
-        if (m_projectFolder.isEmpty()) {
-            // Project has not been saved yet
-            if (KdenliveSettings::customprojectfolder()) {
-                projectFolder = KdenliveSettings::defaultprojectfolder();
+        if (storageType == StoreWithProjectFile) {
+            if (m_url.isEmpty()) {
+                // Project has not been saved yet, leave in default movies location
+            } else {
+                projectFolder = QFileInfo(m_url.toLocalFile()).absolutePath();
             }
-        } else if (KdenliveSettings::customprojectfolder() && !m_sameProjectFolder) {
-            projectFolder = KdenliveSettings::defaultprojectfolder();
-        } else {
-            projectFolder = QFileInfo(m_url.toLocalFile()).absolutePath();
+        } else if (storageType == StoreInCustomFolder) {
+            projectFolder = m_projectFolder;
         }
 
         if (KdenliveSettings::capturetoprojectfolder() == KdenliveDoc::SaveToProjectSubFolder && !KdenliveSettings::captureprojectsubfolder().isEmpty()) {
@@ -936,6 +1003,7 @@ const QList<QUrl> KdenliveDoc::getProjectData(bool *ok)
 void KdenliveDoc::slotMoveFinished(KJob *job)
 {
     if (job->error() != 0) {
+        qDebug() << "ERROR CASE B:::::" << job->errorString();
         KMessageBox::error(pCore->window(), i18n("Error moving project folder: %1", job->errorText()));
     }
 }
@@ -985,6 +1053,9 @@ void KdenliveDoc::setUrl(const QUrl &url)
     m_url = url;
     if (url.isEmpty()) {
         setModified(true);
+    } else {
+        // Set default directory to project to ensure working relative paths
+        QDir::setCurrent(url.adjusted(QUrl::RemoveFilename).toLocalFile());
     }
 }
 
@@ -1183,28 +1254,20 @@ QStringList KdenliveDoc::getBinFolderClipIds(const QString &folderId) const
     return pCore->bin()->getBinFolderClipIds(folderId);
 }
 
-void KdenliveDoc::slotCreateTextTemplateClip(const QString &group, const QString &groupId, QUrl path)
+const QString KdenliveDoc::folderForProjectFiles() const
 {
-    Q_UNUSED(group)
-    // TODO refac: this seem to be a duplicate of ClipCreationDialog::createTitleTemplateClip. See if we can merge
-    QString titlesFolder = QDir::cleanPath(m_projectFolder + QStringLiteral("/titles/"));
-    if (path.isEmpty()) {
-        QPointer<QFileDialog> d = new QFileDialog(QApplication::activeWindow(), i18nc("@title:window", "Enter Template Path"), titlesFolder);
-        d->setMimeTypeFilters(QStringList() << QStringLiteral("application/x-kdenlivetitle"));
-        d->setFileMode(QFileDialog::ExistingFile);
-        if (d->exec() == QDialog::Accepted && !d->selectedUrls().isEmpty()) {
-            path = d->selectedUrls().first();
+    ProjectStorageType storageType = ProjectStorageType(m_documentProperties.value(QStringLiteral("storagetype")).toInt());
+    switch (storageType) {
+    case StoreWithProjectFile:
+        if (m_url.isEmpty()) {
+            return QString();
         }
-        delete d;
+        return m_url.adjusted(QUrl::RemoveFilename).toLocalFile();
+    case StoreInCustomFolder:
+        return m_projectFolder;
+    default:
+        return QString();
     }
-
-    if (path.isEmpty()) {
-        return;
-    }
-
-    // TODO: rewrite with new title system (just set resource)
-    QString id = ClipCreator::createTitleTemplate(path.toString(), QString(), i18n("Template title clip"), groupId, pCore->projectItemModel());
-    Q_EMIT selectLastAddedClip(id);
 }
 
 void KdenliveDoc::setDocumentProperty(const QString &name, const QString &value)
@@ -1607,7 +1670,7 @@ void KdenliveDoc::slotProxyCurrentItem(bool doProxy, QList<std::shared_ptr<Proje
 {
     QList<std::shared_ptr<ProjectClip>> clipsWithAlpha;
     if (clipList.isEmpty()) {
-        clipList = pCore->bin()->selectedClips();
+        clipList = pCore->bin()->selectedSourceClips();
         // Check if there is a clip with alpha in the list
         for (auto &c : clipList) {
             ClipType::ProducerType t = c->clipType();
@@ -1734,7 +1797,7 @@ void KdenliveDoc::slotProxyCurrentItem(bool doProxy, QList<std::shared_ptr<Proje
                                                                 : clipsWithAlpha.contains(item) ? alphaExtension
                                                                                                 : extension));
                 }
-                newProps.insert(QStringLiteral("kdenlive:proxy"), path);
+                newProps.insert(QStringLiteral("kdenlive:proxy"), QDir::cleanPath(path));
                 // We need to insert empty proxy so that undo will work
                 // TODO: how to handle clip properties
                 // oldProps = clip->currentProperties(newProps);
@@ -1771,14 +1834,13 @@ double KdenliveDoc::getDocumentVersion() const
 
 QMap<QString, QString> KdenliveDoc::documentProperties(bool saveHash)
 {
-    // Save expression templates to document properties before returning
-    ExpressionTemplateRepository::instance().saveProjectTemplates(this);
     m_documentProperties.insert(QStringLiteral("version"), QString::number(DOCUMENTVERSION));
+    m_documentProperties.insert(QStringLiteral("patchversion"), QString::number(DOCUMENTPATCHVERSION));
     m_documentProperties.insert(QStringLiteral("kdenliveversion"), QStringLiteral(KDENLIVE_VERSION));
     m_documentProperties.insert(QStringLiteral("sessionid"), pCore->sessionId);
-    if (!m_projectFolder.isEmpty()) {
-        QDir folder(m_projectFolder);
-        m_documentProperties.insert(QStringLiteral("storagefolder"), folder.absoluteFilePath(m_documentProperties.value(QStringLiteral("documentid"))));
+    auto storageInfo = projectTempFolder();
+    if (storageInfo.second == StoreInCustomFolder) {
+        m_documentProperties.insert(QStringLiteral("storagefolder"), storageInfo.first);
     }
     m_documentProperties.insert(QStringLiteral("profile"), pCore->getCurrentProfile()->path());
     if (m_documentProperties.contains(QStringLiteral("decimalPoint"))) {
@@ -1809,11 +1871,14 @@ void KdenliveDoc::loadDocumentGuides(const QUuid &uuid, std::shared_ptr<Timeline
     }
 }
 
-void KdenliveDoc::loadDocumentProperties()
+bool KdenliveDoc::loadDocumentProperties()
 {
     QDomNodeList list = m_document.elementsByTagName(QStringLiteral("playlist"));
     QDomElement baseElement = m_document.documentElement();
     m_documentRoot = baseElement.attribute(QStringLiteral("root"));
+    if (m_documentRoot.isEmpty() && !m_url.isEmpty()) {
+        m_documentRoot = QFileInfo(m_url.toLocalFile()).absolutePath();
+    }
     if (!m_documentRoot.isEmpty()) {
         m_documentRoot = QDir::cleanPath(m_documentRoot) + QLatin1Char('/');
     }
@@ -1828,7 +1893,7 @@ void KdenliveDoc::loadDocumentProperties()
     }
     if (pl.isNull()) {
         qDebug() << "==== DOCUMENT PLAYLIST NOT FOUND!!!!!";
-        return;
+        return false;
     }
     QDomNodeList props = pl.elementsByTagName(QStringLiteral("property"));
     QString name;
@@ -1856,7 +1921,7 @@ void KdenliveDoc::loadDocumentProperties()
                 if (QFileInfo(value).isRelative()) {
                     value.prepend(m_documentRoot);
                 }
-                m_documentProperties.insert(name, value);
+                m_documentProperties.insert(name, QDir::cleanPath(value));
             } else {
                 m_documentProperties.insert(name, e.firstChild().nodeValue());
                 if (name == QLatin1String("uuid")) {
@@ -1870,38 +1935,171 @@ void KdenliveDoc::loadDocumentProperties()
             m_documentMetadata.insert(name, e.firstChild().nodeValue());
         }
     }
-    QString path = m_documentProperties.value(QStringLiteral("storagefolder"));
-    if (!path.isEmpty()) {
-        QDir dir(path);
-        dir.cdUp();
-        m_projectFolder = dir.absolutePath();
-        bool ok = false;
-        // Ensure document storage folder is writable
-        QString documentId = QDir::cleanPath(m_documentProperties.value(QStringLiteral("documentid")));
-        documentId.toLongLong(&ok, 10);
-        if (ok) {
-            if (!dir.exists(documentId)) {
-                if (!dir.mkpath(documentId)) {
-                    // Invalid storage folder, reset to default
-                    m_projectFolder.clear();
+
+    QString proxyparams = m_documentProperties.value(QStringLiteral("proxyparams")).remove(QLatin1Char('\\'));
+    if (!proxyparams.isEmpty()) {
+        bool discard = false;
+        bool localProfile = true;
+        QString returnMessage;
+        const QString proxyExtension = m_documentProperties.value(QStringLiteral("proxyextension"));
+        if (proxyExtension.length() > 8) {
+            discard = true;
+        } else {
+            localProfile = UiUtils::isTrustedProxyProfile(proxyparams, proxyExtension, &returnMessage);
+            if (localProfile) {
+                // Sanitize parameters. First check for forbidden params
+                const QStringList forbiddenArgs = UiUtils::getProxyForbiddenParams();
+                for (auto &f : forbiddenArgs) {
+                    if (proxyparams.contains(f)) {
+                        // Suspicious proxy parameters
+                        discard = true;
+                        break;
+                    }
                 }
             }
+        }
+        if (discard || !localProfile) {
+            // Discard proxy settings
+            m_documentProperties.remove(QStringLiteral("proxyparams"));
+            m_documentProperties.remove(QStringLiteral("proxyextension"));
+            QString warningMessage;
+            bool silenceWarning = false;
+            if (discard) {
+                warningMessage = i18n("Project file <b>%1</b> contains suspicious proxy parameters. This command might be "
+                                      "executed:<br><br><code style=\"background-color:darkred;color:white\"><b>%2 -i "
+                                      "input.mp4 %3 out.%4</b></code><br><br>These parameters will be discarded.",
+                                      m_url.fileName(), KdenliveSettings::ffmpegpath(), proxyparams, proxyExtension);
+            } else {
+                // Non local profile
+                if (!pCore->window()) {
+                    silenceWarning = true;
+                }
+                warningMessage = i18n("Project file <b>%1</b> contains an unknown proxy profile, it will be discarded. "
+                                      "This will only affect newly created proxy clips. If you really need to keep this profile and understand the ffmpeg "
+                                      "syntax and possible security risks, create a new proxy profile in the project settings with these "
+                                      "parameters:<br><code>%2<br>Extension: %3</code>",
+                                      m_url.fileName(), returnMessage.isEmpty() ? proxyparams : returnMessage, proxyExtension);
+            }
+            if (!silenceWarning && KMessageBox::warningContinueCancel(pCore->window(), warningMessage, QString(), KStandardGuiItem::cont(),
+                                                                      KGuiItem(i18n("Abort Loading"))) != KMessageBox::Continue) {
+                return false;
+            }
         } else {
-            // Something is wrong, documentid not readable
-            qDebug() << "=========\n\nCannot read document id: " << documentId << "\n\n==========";
+            const QStringList unknownParams = UiUtils::checkUnknownProxyParams(proxyparams);
+            if (!unknownParams.isEmpty()) {
+                if (!proxyparams.startsWith(QLatin1Char(' '))) {
+                    proxyparams.prepend(QLatin1Char(' '));
+                }
+                for (auto &u : unknownParams) {
+                    int start = proxyparams.indexOf(QLatin1String(" -%1").arg(u));
+                    if (start >= 0) {
+                        int end = proxyparams.indexOf(QLatin1String(" -"), start + 1);
+                        if (end < 0) {
+                            proxyparams.append("</span>");
+                        } else {
+                            proxyparams.insert(end, "</span>");
+                        }
+                        proxyparams.insert(start, "<span style=\"background-color:darkred;color:white\">");
+                    }
+                }
+                QScopedPointer<QDialog> dia(new QDialog(qApp->activeWindow()));
+                Ui::ProxyWarn_UI dia_ui;
+                dia_ui.setupUi(dia.data());
+                QIcon icon = QIcon::fromTheme(QStringLiteral("dialog-warning"));
+                int iconSize = QFontMetrics(dia->font()).lineSpacing() * 3.5;
+                dia_ui.iconLabel->setPixmap(icon.pixmap(iconSize, iconSize));
+                dia->setWindowTitle(i18nc("@title:window", "Warning"));
+                dia_ui.description->setText(
+                    i18n("Project file <b>%1</b> contains unexpected parameters for proxy creation. This command might be executed:<br><br><code><b>%2 "
+                         "-i input.mp4 %3 out.%4</b></code><br><br>These parameters will be discarded unless you allow them.",
+                         m_url.fileName(), KdenliveSettings::ffmpegpath(), proxyparams, proxyExtension));
+
+                dia->show();
+                // Showing the passive popup causes some unwanted dialog resize, so enforce fixed size
+                QSize size = dia_ui.description->document()->size().toSize();
+                dia_ui.description->setFixedHeight(size.height());
+                int currentHeight = dia->sizeHint().height() + dia->layout()->spacing();
+                dia_ui.allowWarning->hide();
+                dia->setFixedHeight(currentHeight);
+                connect(dia_ui.allowOnce, &QCheckBox::toggled, dia_ui.allowAlways, &QCheckBox::setEnabled);
+
+                connect(dia_ui.allowOnce, &QCheckBox::checkStateChanged, this,
+                        [d = dia.data(), dia_ui](Qt::CheckState state) { dia_ui.allowWarning->setVisible(state == Qt::Checked); });
+
+                if (dia->exec() != QDialog::Accepted) {
+                    // Abort project loading
+                    return false;
+                }
+                if (!dia_ui.allowOnce->isChecked()) {
+                    // Discard project file proxy parameters
+                    m_documentProperties.remove(QStringLiteral("proxyparams"));
+                    m_documentProperties.remove(QStringLiteral("proxyextension"));
+                }
+
+                if (dia_ui.allowAlways->isChecked()) {
+                    // update safe params list
+                    UiUtils::addSafeParameters(unknownParams);
+                }
+            }
+        }
+    }
+
+    QString path = m_documentProperties.value(QStringLiteral("storagefolder"));
+    ProjectStorageType storageType = ProjectStorageType(m_documentProperties.value(QStringLiteral("storagetype")).toInt());
+    if (storageType == StoreInCustomFolder) {
+        if (QFile::exists(path)) {
+            m_projectFolder = QDir::cleanPath(path);
+        } else {
+            m_projectFolder.clear();
+        }
+    } else if (storageType == StoreUndefined || storageType == StoreWithProjectFile) {
+        if (!path.isEmpty()) {
+            QDir dir(path);
+            dir.cdUp();
+            m_projectFolder = dir.absolutePath();
+            bool ok = false;
+            // Ensure document storage folder is writable
+            QString documentId = QDir::cleanPath(m_documentProperties.value(QStringLiteral("documentid")));
+            documentId.toLongLong(&ok, 10);
+            if (ok) {
+                if (!dir.exists(documentId)) {
+                    if (!dir.mkpath(documentId)) {
+                        // Invalid storage folder, reset to default
+                        m_projectFolder.clear();
+                    }
+                }
+            } else {
+                // Something is wrong, documentid not readable
+                qDebug() << "=========\n\nCannot read document id: " << documentId << "\n\n==========";
+            }
         }
     }
 
     QString profile = m_documentProperties.value(QStringLiteral("profile"));
-    bool profileFound = pCore->setCurrentProfile(profile);
+    // Ensure that the profile path matches the profile's xml description
+    list = m_document.elementsByTagName(QStringLiteral("profile"));
+    std::unique_ptr<ProfileInfo> xmlProfile = nullptr;
+    if (!list.isEmpty() && !profile.isEmpty()) {
+        std::unique_ptr<ProfileModel> propertiesProfile(new ProfileModel(profile));
+        xmlProfile.reset(new ProfileParam(list.at(0).toElement()));
+        if (propertiesProfile->is_valid() && xmlProfile->is_valid()) {
+            // Ensure that both profiles match
+            if (*propertiesProfile == *xmlProfile.get()) {
+                // Match, everything is ok.
+            } else {
+                // Profiles not matching, keep only xml info
+                profile.clear();
+            }
+        } else {
+            profile.clear();
+        }
+    }
+    bool profileFound = profile.isEmpty() ? false : pCore->setCurrentProfile(profile);
     if (!profileFound) {
         // try to find matching profile from MLT profile properties
-        list = m_document.elementsByTagName(QStringLiteral("profile"));
-        if (!list.isEmpty()) {
-            std::unique_ptr<ProfileInfo> xmlProfile(new ProfileParam(list.at(0).toElement()));
+        if (xmlProfile && xmlProfile->is_valid()) {
             // Check for valid fps
             if (!xmlProfile->hasValidFps()) {
-                qWarning() << "######################################\n#  ERROR, non standard fps detected  #\n######################################";
                 KMessageBox::error(
                     pCore->window(),
                     ki18nc("@label:textbox", "The project uses a non standard framerate (%1), this will result in misplaced clips and frame offset.")
@@ -1914,12 +2112,16 @@ void KdenliveDoc::loadDocumentProperties()
                 profilePath = ProfileRepository::get()->saveProfile(xmlProfile.get());
             }
             profileFound = pCore->setCurrentProfile(profilePath);
+        } else {
+            KMessageBox::error(pCore->window(), ki18nc("@label:textbox", "Project's video profile is corrupted, using default one").toString());
+            profileFound = pCore->setCurrentProfile(KdenliveSettings::default_profile());
         }
     }
     if (!profileFound) {
         qDebug() << "ERROR, no matching profile found";
     }
     updateProjectProfile(false);
+    return true;
 }
 
 void KdenliveDoc::updateProjectProfile(bool reloadProducers, bool reloadThumbs)
@@ -2010,7 +2212,7 @@ std::pair<int, int> KdenliveDoc::getFpsFraction(double fps, bool *adjusted)
     return {m_frame_rate_num, m_frame_rate_den};
 }
 
-void KdenliveDoc::switchProfile(ProfileParam *pf, const QString &clipName)
+void KdenliveDoc::switchProfile(ProfileParam *pf, const QString &clipName, bool force)
 {
     // Request profile update
     // Check profile fps so that we don't end up with an fps = 30.003 which would mess things up
@@ -2024,6 +2226,19 @@ void KdenliveDoc::switchProfile(ProfileParam *pf, const QString &clipName)
     if (adjusted) {
         adjustMessage = i18n("Warning: non standard fps, adjusting to closest integer. ");
     }
+
+    if (pCore->getCurrentProfile() && *profile == *pCore->getCurrentProfile()) {
+        return;
+    }
+
+    const QString profileKey = profile->profileKey();
+    if (!force) {
+        if (m_proposedProfiles.contains(profileKey)) {
+            return;
+        }
+        m_proposedProfiles.insert(profileKey);
+    }
+
     QString matchingProfile = ProfileRepository::get()->findMatchingProfile(profile.get());
     if (matchingProfile.isEmpty() && (profile->width() % 2 != 0)) {
         // Make sure profile width is a multiple of 8, required by some parts of mlt
@@ -2274,21 +2489,38 @@ void KdenliveDoc::initCacheDirs()
 
 const QDir KdenliveDoc::getCacheDir(CacheType type, bool *ok, const QUuid uuid) const
 {
-    QString basePath;
+    ProjectStorageType storageType = ProjectStorageType(m_documentProperties.value(QStringLiteral("storagetype")).toInt());
     QString kdenliveCacheDir;
     QString documentId = QDir::cleanPath(m_documentProperties.value(QStringLiteral("documentid")));
     documentId.toLongLong(ok, 10);
-    if (m_projectFolder.isEmpty()) {
-        kdenliveCacheDir = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
-        if (!*ok || documentId.isEmpty() || kdenliveCacheDir.isEmpty()) {
-            *ok = false;
-            return QDir(kdenliveCacheDir);
+
+    switch (storageType) {
+    case StoreWithProjectFile:
+        if (!m_url.isEmpty()) {
+            kdenliveCacheDir = m_url.adjusted(QUrl::RemoveFilename).toLocalFile() + QLatin1Char('/') + QStringLiteral("cachefiles/");
+        } else {
+            // Default cache location
+            kdenliveCacheDir = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
         }
-    } else {
-        // Use specified folder to store all files
-        kdenliveCacheDir = m_projectFolder;
+        break;
+    case StoreInCustomFolder:
+        if (!m_projectFolder.isEmpty()) {
+            kdenliveCacheDir = m_projectFolder;
+        } else {
+            // Default cache location
+            kdenliveCacheDir = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+        }
+        break;
+    default:
+        kdenliveCacheDir = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+        break;
     }
-    basePath = kdenliveCacheDir + QLatin1Char('/') + documentId; // CacheBase
+    if (!*ok || documentId.isEmpty() || kdenliveCacheDir.isEmpty()) {
+        *ok = false;
+        return QDir(QStandardPaths::writableLocation(QStandardPaths::CacheLocation));
+    }
+
+    QString basePath = kdenliveCacheDir + QLatin1Char('/') + documentId; // CacheBase
     switch (type) {
     case SystemCacheRoot:
         return QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
@@ -2778,7 +3010,7 @@ void KdenliveDoc::processProxyNodes(QDomNodeList producers, const QString &root,
     QString prefix;
     for (int n = 0; n < producers.length(); ++n) {
         QDomElement e = producers.item(n).toElement();
-        producerResource = Xml::getXmlProperty(e, QStringLiteral("resource"));
+        producerResource = QDir::cleanPath(Xml::getXmlProperty(e, QStringLiteral("resource")));
         producerService = Xml::getXmlProperty(e, QStringLiteral("mlt_service"));
         originalProducerService = Xml::getXmlProperty(e, QStringLiteral("kdenlive:original.mlt_service"));
         if (producerResource.isEmpty() || producerService == QLatin1String("color")) {
@@ -2802,6 +3034,7 @@ void KdenliveDoc::processProxyNodes(QDomNodeList producers, const QString &root,
             if (QFileInfo(producerResource).isRelative()) {
                 producerResource.prepend(root);
             }
+            producerResource = QDir::cleanPath(producerResource);
             if (proxies.contains(producerResource)) {
                 if (!originalProducerService.isEmpty() && originalProducerService != producerService) {
                     // Proxy clips can sometimes use a different mlt service, for example playlists (xml) will use avformat. Fix
@@ -2932,4 +3165,38 @@ const QStringList KdenliveDoc::extractExternalEffectFiles()
     }
     externalFiles.removeDuplicates();
     return externalFiles;
+}
+
+std::pair<const QString, bool> KdenliveDoc::ensureRelativePath(QString currentPath, const QString &updatedRoot)
+{
+    if ((m_url.isEmpty() || QFileInfo(currentPath).isRelative()) && updatedRoot.isEmpty()) {
+        // Nothing to do, return original
+        return {QDir::cleanPath(currentPath), false};
+    }
+    if (!updatedRoot.isEmpty()) {
+        // We are moving to a new path
+        if (!QFileInfo(currentPath).isRelative()) {
+            if (QDir::cleanPath(currentPath).startsWith(QDir::cleanPath(updatedRoot))) {
+                currentPath = QDir(QDir::cleanPath(updatedRoot)).relativeFilePath(currentPath);
+                return {currentPath, true};
+            }
+        } else if (!m_url.isEmpty()) {
+            // Return absolute path
+            QDir previousRoot(m_url.adjusted(QUrl::RemoveFilename).toLocalFile());
+            if (QDir::cleanPath(updatedRoot) == previousRoot.absolutePath()) {
+                return {previousRoot.absoluteFilePath(currentPath), false};
+            }
+            return {previousRoot.absoluteFilePath(currentPath), true};
+        }
+        return {QDir::cleanPath(currentPath), false};
+    }
+    // Check against our current path
+    if (!QFileInfo(currentPath).isRelative()) {
+        const QString currentDocPath = QDir::cleanPath(m_url.adjusted(QUrl::RemoveFilename | QUrl::StripTrailingSlash).toLocalFile()) + QLatin1Char('/');
+        if (QDir::cleanPath(currentPath).startsWith(currentDocPath)) {
+            currentPath = QDir(currentDocPath).relativeFilePath(currentPath);
+            return {currentPath, true};
+        }
+    }
+    return {QDir::cleanPath(currentPath), false};
 }

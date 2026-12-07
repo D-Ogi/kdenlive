@@ -348,27 +348,6 @@ QDomElement EffectStackModel::toXml(QDomDocument &document)
         QVector<QPair<QString, QVariant>> params = sourceEffect->getAllParameters();
         for (const auto &param : std::as_const(params)) {
             Xml::setXmlProperty(sub, param.first, param.second.toString());
-            // Save expression attribute on the property element if present
-            QString expr = sourceEffect->getExpression(param.first);
-            if (!expr.isEmpty()) {
-                // Find the property element we just created/updated and add expression attribute
-                QDomNodeList props = sub.elementsByTagName(QStringLiteral("property"));
-                for (int p = 0; p < props.count(); ++p) {
-                    QDomElement propElem = props.item(p).toElement();
-                    if (propElem.attribute(QStringLiteral("name")) == param.first) {
-                        propElem.setAttribute(QStringLiteral("expression"), expr);
-                        // Save expression base value (the user's slider value, not the baked result)
-                        double baseVal = sourceEffect->getExpressionBaseValue(param.first);
-                        propElem.setAttribute(QStringLiteral("expressionbasevalue"), QString::number(baseVal, 'g', 15));
-                        // Save expression template link if present
-                        QString tmplId = sourceEffect->getExpressionTemplateLink(param.first);
-                        if (!tmplId.isEmpty()) {
-                            propElem.setAttribute(QStringLiteral("expressiontemplate"), tmplId);
-                        }
-                        break;
-                    }
-                }
-            }
         }
         container.appendChild(sub);
     }
@@ -402,18 +381,6 @@ QDomElement EffectStackModel::rowToXml(int row, QDomDocument &document)
     QVector<QPair<QString, QVariant>> params = sourceEffect->getAllParameters();
     for (const auto &param : std::as_const(params)) {
         Xml::setXmlProperty(sub, param.first, param.second.toString());
-        // Save expression attribute on the property element if present
-        QString expr = sourceEffect->getExpression(param.first);
-        if (!expr.isEmpty()) {
-            QDomNodeList props = sub.elementsByTagName(QStringLiteral("property"));
-            for (int p = 0; p < props.count(); ++p) {
-                QDomElement propElem = props.item(p).toElement();
-                if (propElem.attribute(QStringLiteral("name")) == param.first) {
-                    propElem.setAttribute(QStringLiteral("expression"), expr);
-                    break;
-                }
-            }
-        }
     }
     container.appendChild(sub);
     return container;
@@ -550,48 +517,6 @@ bool EffectStackModel::fromXml(const QDomElement &effectsXml, Fun &undo, Fun &re
             }
         }
         effect->setParameters(parameters);
-        // Restore expressions, base values, and template links from XML
-        for (int j = 0; j < params.count(); j++) {
-            QDomElement pnode = params.item(j).toElement();
-            const QString pName = pnode.attribute(QStringLiteral("name"));
-            const QString expr = pnode.attribute(QStringLiteral("expression"));
-            if (!expr.isEmpty()) {
-                // Restore base value first (before setExpression, which would snapshot the current value)
-                const QString baseValStr = pnode.attribute(QStringLiteral("expressionbasevalue"));
-                if (!baseValStr.isEmpty()) {
-                    effect->setExpressionBaseValue(pName, baseValStr.toDouble());
-                }
-                effect->setExpression(pName, expr);
-                // For dynamic params (e.g. shader_param.*) that don't exist in m_params yet:
-                // setExpressionBaseValue/setExpression return early, but we still need to
-                // persist to MLT so restoreExpressionsFromFilter() can recover them later.
-                auto asset = effect->getAsset();
-                if (asset) {
-                    QString exprProp = QStringLiteral("kdenlive:expr.%1").arg(pName);
-                    if (!asset->property_exists(exprProp.toUtf8().constData())) {
-                        asset->set(exprProp.toUtf8().constData(), expr.toUtf8().constData());
-                    }
-                    if (!baseValStr.isEmpty()) {
-                        QString baseProp = QStringLiteral("kdenlive:exprbase.%1").arg(pName);
-                        if (!asset->property_exists(baseProp.toUtf8().constData())) {
-                            asset->set(baseProp.toUtf8().constData(), baseValStr.toUtf8().constData());
-                        }
-                    }
-                }
-            }
-            const QString tmplId = pnode.attribute(QStringLiteral("expressiontemplate"));
-            if (!tmplId.isEmpty()) {
-                effect->setExpressionTemplateLink(pName, tmplId);
-                // Same fallback for dynamic params
-                auto asset = effect->getAsset();
-                if (asset) {
-                    QString tmplProp = QStringLiteral("kdenlive:exprtmpl.%1").arg(pName);
-                    if (!asset->property_exists(tmplProp.toUtf8().constData())) {
-                        asset->set(tmplProp.toUtf8().constData(), tmplId.toUtf8().constData());
-                    }
-                }
-            }
-        }
         Fun local_undo = removeItem_lambda(effect->getId());
         // TODO the parent should probably not always be the root
         Fun local_redo = addItem_lambda(effect, rootItem->getId());
@@ -628,7 +553,7 @@ bool EffectStackModel::fromXml(const QDomElement &effectsXml, Fun &undo, Fun &re
             m_fadeOuts.insert(effect->getId());
             int duration = effect->filter().get_length() - 1;
             int filterOut = pCore->getItemIn(m_ownerId) + pCore->getItemDuration(m_ownerId) - 1;
-            effect->filter().set("in", filterOut - duration);
+            effect->filter().set("in", qMax(0, filterOut - duration));
             effect->filter().set("out", filterOut);
             if (effectId.startsWith(QLatin1String("fade_"))) {
                 const QString keyframeString = Xml::getXmlProperty(node, QLatin1String("level\nalpha"));
@@ -760,7 +685,7 @@ bool EffectStackModel::copyEffectWithUndo(const std::shared_ptr<AbstractEffectIt
         m_fadeOuts.insert(effect->getId());
         int duration = effect->filter().get_length() - 1;
         int out = pCore->getItemIn(m_ownerId) + pCore->getItemDuration(m_ownerId) - 1;
-        effect->filter().set("in", out - duration);
+        effect->filter().set("in", qMax(0, out - duration));
         effect->filter().set("out", out);
         roles << TimelineModel::FadeOutRole;
     }
@@ -1099,7 +1024,7 @@ bool EffectStackModel::adjustFadeLength(int duration, bool fromStart, bool audio
         auto ptr = m_masterService.lock();
         int in = 0;
         if (ptr) {
-            in = ptr->get_int("in");
+            in = qMax(0, ptr->get_int("in"));
         }
         int oldDuration = -1;
         for (int i = 0; i < rootItem->childCount(); ++i) {
@@ -1160,7 +1085,7 @@ bool EffectStackModel::adjustFadeLength(int duration, bool fromStart, bool audio
         int in = 0;
         auto ptr = m_masterService.lock();
         if (ptr) {
-            in = ptr->get_int("in");
+            in = qMax(0, ptr->get_int("in"));
         }
         int itemDuration = pCore->getItemDuration(m_ownerId);
         int out = in + itemDuration - 1;
@@ -1174,7 +1099,7 @@ bool EffectStackModel::adjustFadeLength(int duration, bool fromStart, bool audio
                 }
                 effect->filter().set("out", out);
                 duration = qMin(itemDuration, duration);
-                effect->filter().set("in", out - duration);
+                effect->filter().set("in", qMax(0, out - duration));
                 indexes << getIndexFromItem(effect);
                 if (effect->filter().get("alpha") == QLatin1String("1")) {
                     // Adjust level value to match filter end
@@ -1254,9 +1179,9 @@ int EffectStackModel::getFadeMethod(bool fromStart)
             if (*(m_fadeIns.begin()) == std::static_pointer_cast<TreeItem>(rootItem->child(i))->getId()) {
                 std::shared_ptr<EffectItemModel> effect = std::static_pointer_cast<EffectItemModel>(rootItem->child(i));
                 QString fadeData = effect->filter().get("alpha");
-                if (!fadeData.contains(QLatin1Char('='))) {
+                if (fadeData.indexOf(QLatin1Char('=')) < 1) {
                     fadeData = effect->filter().get("level");
-                    if (!fadeData.contains(QLatin1Char('='))) {
+                    if (fadeData.indexOf(QLatin1Char('=')) < 1) {
                         return 0;
                     }
                 }
@@ -1276,9 +1201,9 @@ int EffectStackModel::getFadeMethod(bool fromStart)
             if (*(m_fadeOuts.begin()) == std::static_pointer_cast<TreeItem>(rootItem->child(i))->getId()) {
                 std::shared_ptr<EffectItemModel> effect = std::static_pointer_cast<EffectItemModel>(rootItem->child(i));
                 QString fadeData = effect->filter().get("alpha");
-                if (!fadeData.contains(QLatin1Char('='))) {
+                if (fadeData.indexOf(QLatin1Char('=')) < 1) {
                     fadeData = effect->filter().get("level");
-                    if (!fadeData.contains(QLatin1Char('='))) {
+                    if (fadeData.indexOf(QLatin1Char('=')) < 1) {
                         return 0;
                     }
                 }
@@ -1421,20 +1346,29 @@ void EffectStackModel::registerItem(const std::shared_ptr<TreeItem> &item)
             effectItem->plant(m_masterService);
             // Check if we have an internal effect that needs to stay on top
             if (m_ownerId.type == KdenliveObjectType::Master || m_ownerId.type == KdenliveObjectType::TimelineTrack) {
-                // check for subtitle effect
+                // check for subtitle and other internal effects like volume, pan, audiolevel
                 auto ms = m_masterService.lock();
                 QVector<int> ixToMove;
+                int audioLevelIx = -1;
                 int ct = ms->filter_count();
                 for (int i = 0; i < ms->filter_count(); i++) {
                     std::shared_ptr<Mlt::Filter> ft(ms->filter(i));
                     if (ft->get_int("internal_added") > 0) {
+                        // Audio levels should always be last
+                        if (ft->get("mlt_service") && strcmp(ft->get("mlt_service"), "audiolevel") == 0) {
+                            audioLevelIx = i;
+                        }
                         ixToMove << i;
                     }
                 }
                 std::sort(ixToMove.rbegin(), ixToMove.rend());
+                int offset = 1;
                 for (auto &ix : ixToMove) {
                     if (ix < ct - 1) {
-                        ms->move_filter(ix, ct - 1);
+                        ms->move_filter(ix, ct - offset);
+                    }
+                    if (ix == audioLevelIx) {
+                        offset = 2;
                     }
                 }
             }
@@ -1450,9 +1384,13 @@ void EffectStackModel::registerItem(const std::shared_ptr<TreeItem> &item)
         } else if (effectId.startsWith(QLatin1String("fadeout")) || effectId.startsWith(QLatin1String("fade_to_"))) {
             m_fadeOuts.insert(effectItem->getId());
         }
-        if (!effectItem->isAudio() && effectItem->isAssetEnabled() && !m_loadingExisting) {
-            pCore->refreshProjectItem(m_ownerId);
-            pCore->invalidateItem(m_ownerId);
+        if (effectItem->isAssetEnabled() && !m_loadingExisting) {
+            if (!effectItem->isAudio()) {
+                pCore->refreshProjectItem(m_ownerId);
+                pCore->invalidateItem(m_ownerId);
+            } else {
+                pCore->invalidateAudio(m_ownerId);
+            }
         }
     }
     AbstractTreeModel::registerItem(item);
@@ -1470,6 +1408,8 @@ void EffectStackModel::deregisterItem(int id, TreeItem *item)
         if (!effectItem->isAudio()) {
             pCore->refreshProjectItem(m_ownerId);
             pCore->invalidateItem(m_ownerId);
+        } else {
+            pCore->invalidateAudio(m_ownerId);
         }
     }
     AbstractTreeModel::deregisterItem(id, item);
@@ -1481,17 +1421,30 @@ void EffectStackModel::setEffectStackEnabled(bool enabled)
     m_effectStackEnabled = enabled;
 
     QList<QModelIndex> indexes;
+    bool hasVideo = false;
+    bool hasAudio = false;
     // Recursively updates children states
     for (int i = 0; i < rootItem->childCount(); ++i) {
         std::shared_ptr<AbstractEffectItem> item = std::static_pointer_cast<AbstractEffectItem>(rootItem->child(i));
         item->setEffectStackEnabled(enabled);
         indexes << getIndexFromItem(item);
+        if (!hasVideo && !item->isAudio()) {
+            hasVideo = true;
+        }
+        if (!hasAudio && item->isAudio()) {
+            hasAudio = true;
+        }
     }
     if (indexes.isEmpty()) {
         return;
     }
-    pCore->refreshProjectItem(m_ownerId);
-    pCore->invalidateItem(m_ownerId);
+    if (hasVideo) {
+        pCore->refreshProjectItem(m_ownerId);
+        pCore->invalidateItem(m_ownerId);
+    }
+    if (hasAudio) {
+        pCore->invalidateAudio(m_ownerId);
+    }
     Q_EMIT dataChanged(indexes.first(), indexes.last(), {TimelineModel::EffectsEnabledRole});
     Q_EMIT enabledStateChanged();
 }
@@ -1622,10 +1575,8 @@ void EffectStackModel::importEffects(const std::weak_ptr<Mlt::Service> &service,
             connect(effect.get(), &AssetParameterModel::modelChanged, this, &EffectStackModel::modelChanged);
             connect(effect.get(), &AssetParameterModel::replugEffect, this, &EffectStackModel::replugEffect, Qt::DirectConnection);
             connect(effect.get(), &AssetParameterModel::showEffectZone, this, &EffectStackModel::updateEffectZones);
-            // Restore expressions from MLT filter properties (saved by project save)
-            effect->restoreExpressionsFromFilter();
             Fun redo = addItem_lambda(effect, rootItem->getId());
-            int clipIn = ptr->get_int("in");
+            int clipIn = qMax(0, ptr->get_int("in"));
             int clipOut = ptr->get_int("out");
             if (clipOut <= clipIn) {
                 clipOut = ptr->get_int("length") - 1;
@@ -1639,18 +1590,18 @@ void EffectStackModel::importEffects(const std::weak_ptr<Mlt::Service> &service,
                     effect->filter().set_in_and_out(filterIn, filterOut);
                 } else if (effectId.startsWith(QLatin1String("fadein")) || effectId.startsWith(QLatin1String("fade_from_"))) {
                     m_fadeIns.insert(effect->getId());
-                    if (effect->filter().get_int("in") != clipIn) {
+                    if (filterIn != clipIn) {
                         // Broken fade, fix
-                        int filterLength = effect->filter().get_length() - 1;
+                        int filterLength = qMin(filterOut - filterIn, clipOut - clipIn);
                         effect->filter().set("in", clipIn);
                         effect->filter().set("out", clipIn + filterLength);
                     }
                 } else if (effectId.startsWith(QLatin1String("fadeout")) || effectId.startsWith(QLatin1String("fade_to_"))) {
                     m_fadeOuts.insert(effect->getId());
-                    if (effect->filter().get_int("out") != clipOut) {
+                    if (filterOut != clipOut) {
                         // Broken fade, fix
-                        int filterLength = effect->filter().get_length() - 1;
-                        effect->filter().set("in", clipOut - filterLength);
+                        int filterLength = qMin(filterOut - filterIn, clipOut - clipIn);
+                        effect->filter().set("in", qMax(0, clipOut - filterLength));
                         effect->filter().set("out", clipOut);
                     }
                 }
@@ -1705,6 +1656,7 @@ void EffectStackModel::setActiveEffect(int ix)
             Q_EMIT currentChanged(getIndexFromItem(effect), true);
         }
     }
+    Q_EMIT customDataChanged(QModelIndex(), QModelIndex(), {TimelineModel::KeyframesListRole});
 }
 
 int EffectStackModel::getActiveEffect() const
@@ -1871,6 +1823,21 @@ KeyframeModel *EffectStackModel::getEffectKeyframeModel()
         if (listModel) {
             return listModel->getKeyModel();
         }
+    }
+    return nullptr;
+}
+
+KeyframeModelList *EffectStackModel::getEffectKeyframeModelList()
+{
+    if (rootItem->childCount() == 0) return nullptr;
+    int ix = getActiveEffect();
+    if (ix < 0 || ix >= rootItem->childCount()) {
+        return nullptr;
+    }
+    std::shared_ptr<EffectItemModel> sourceEffect = std::static_pointer_cast<EffectItemModel>(rootItem->child(ix));
+    if (sourceEffect->isAssetEnabled()) {
+        std::shared_ptr<KeyframeModelList> listModel = sourceEffect->getKeyframeModel();
+        return listModel.get();
     }
     return nullptr;
 }

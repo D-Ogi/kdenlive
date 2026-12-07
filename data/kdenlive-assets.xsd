@@ -26,6 +26,16 @@ SPDX-License-Identifier: CC0-1.0
         </xs:restriction>
     </xs:simpleType>
 
+    <xs:simpleType name="sizePlaceholderWithMath">
+        <xs:restriction base="xs:string">
+            <!-- Limits the overall length of the expression -->
+            <xs:maxLength value="30"/>
+
+            <!-- Validates the specific structure: %variable [operator] number -->
+            <xs:pattern value="-?%(width|height|maxWidth|maxHeight)\s*[\+\-\*/]\s*[0-9]+"/>
+        </xs:restriction>
+    </xs:simpleType>
+
     <xs:simpleType name="filterName">
         <xs:restriction base="xs:string">
             <xs:enumeration value="frei0r.select0r"/>
@@ -42,12 +52,26 @@ SPDX-License-Identifier: CC0-1.0
         </xs:restriction>
     </xs:simpleType>
 
+    <xs:simpleType name="pointValueType">
+        <xs:restriction base="xs:string">
+            <xs:pattern value="-?\d+(\.\d+)?\s-?\d+(\.\d+)?"/>
+        </xs:restriction>
+    </xs:simpleType>
+
     <xs:simpleType name="valueType">
-        <xs:union memberTypes="xs:decimal sizePlaceholder filterName"/>
+        <xs:union memberTypes="xs:decimal sizePlaceholder sizePlaceholderWithMath filterName"/>
+    </xs:simpleType>
+
+    <xs:simpleType name="valueTypeOrPoint">
+        <xs:union memberTypes="valueType pointValueType"/>
     </xs:simpleType>
 
     <xs:simpleType name="keyframedValueType">
         <xs:union memberTypes="valueType keyframedType"/>
+    </xs:simpleType>
+
+    <xs:simpleType name="keyframedValueTypeOrPoint">
+        <xs:union memberTypes="keyframedValueType pointValueType"/>
     </xs:simpleType>
 
     <xs:simpleType name="curvePoints">
@@ -93,6 +117,8 @@ SPDX-License-Identifier: CC0-1.0
             <xs:enumeration value="urllist"/>
             <xs:enumeration value="wipe"/>
             <xs:enumeration value="curve"/>
+            <xs:enumeration value="av_curve"/>
+            <xs:enumeration value="gradient_editor"/>
             <xs:enumeration value="bezier_spline"/>
             <xs:enumeration value="roto-spline"/>
             <xs:enumeration value="keywords"/>
@@ -115,6 +141,8 @@ SPDX-License-Identifier: CC0-1.0
             <xs:enumeration value="top"/>
             <xs:enumeration value="right"/>
             <xs:enumeration value="bottom"/>
+            <xs:enumeration value="width"/>
+            <xs:enumeration value="height"/>
         </xs:restriction>
     </xs:simpleType>
 
@@ -181,14 +209,15 @@ SPDX-License-Identifier: CC0-1.0
         <xs:attribute name="format" type="xs:string"/>
         <xs:attribute name="name" type="xs:string" use="required"/>
         <xs:attribute name="default" type="xs:string"/>
+        <xs:attribute name="color" type="xs:string"/>
         <xs:attribute name="paramlist" type="xs:string"/>
         <xs:attribute name="alpha" type="xs:boolean"/>
         <xs:attribute name="value" type="valueType"/>
-        <xs:attribute name="min" type="keyframedValueType"/>
-        <xs:attribute name="max" type="keyframedValueType"/>
+        <xs:attribute name="min" type="keyframedValueTypeOrPoint"/>
+        <xs:attribute name="max" type="keyframedValueTypeOrPoint"/>
         <xs:attribute name="visualmin" type="xs:decimal"/>
         <xs:attribute name="visualmax" type="xs:decimal"/>
-        <xs:attribute name="factor" type="valueType"/>
+        <xs:attribute name="factor" type="valueTypeOrPoint"/>
         <xs:attribute name="scale" type="xs:decimal"/>
         <xs:attribute name="suffix" type="xs:string"/>
         <xs:attribute name="decimals" type="xs:integer"/>

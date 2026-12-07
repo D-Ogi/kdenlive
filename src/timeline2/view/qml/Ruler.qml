@@ -5,6 +5,8 @@
     SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 */
 
+pragma ComponentBehavior: Bound
+
 import QtQuick 2.15
 import QtQuick.Controls 2.15
 
@@ -13,6 +15,21 @@ import org.kde.kdenlive as K
 
 Item {
     id: rulerRoot
+    SystemPalette { id: activePalette }
+    required property K.TimelineController timeline
+
+    required property K.TimelineItemModel controller
+    required property K.MonitorProxy monitorProxy
+    required property K.MarkerSortModel guidesModel
+    required property int snapping
+    required property int rulercontainerWidth
+    required property int scrollViewContentX
+
+    FontMetrics {
+        id: fontMetrics
+        font: K.UiUtils.smallestReadableFont
+    }
+
     // The standard width for labels. Depends on format used (frame number or full timecode)
     property int labelSize: fontMetrics.boundingRect(timeline.timecode(36000)).width
     // The spacing between labels. Depends on labelSize
@@ -20,22 +37,25 @@ Item {
     // The space we want between each ticks in the ruler
     property real tickSpacing: timeline.scaleFactor
     property alias rulerZone : zone
-    property int workingPreview : timeline.workingPreview
-    property int timecodeOffset : timeline.timecodeOffset
+    readonly property int workingPreview : timeline.workingPreview
+    readonly property int timecodeOffset : timeline.timecodeOffset
     property int labelMod: 1
-    property bool useTimelineRuler : timeline.useRuler
-    property int zoneHeight: Math.ceil(root.baseUnit / 2) + 1
+    property int zoneHeight: Math.ceil(K.UiUtils.baseSizeMedium / 2) + 1
     property bool showZoneLabels: false
-    property bool resizeActive: false // Used to decide which mouse cursor we should display
+    readonly property bool resizeActive: zone.resizeActive || effectZone.resizeActive // Used to decide which mouse cursor we should display
     property bool hoverGuide: false
     property bool hoverResizeHandle: false
-    property int cursorShape: resizeActive ? Qt.SizeHorCursor : hoverResizeHandle ? Qt.SizeHorCursor : hoverGuide ? Qt.PointingHandCursor : Qt.ArrowCursor
-    property var effectZones: timeline.masterEffectZones
-    property int guideLabelHeight: K.KdenliveSettings.showmarkers ? fontMetrics.height : 0
-    property int previewHeight: Math.ceil(timecodeContainer.height / 5)
+    readonly property int cursorShape: resizeActive ? Qt.SizeHorCursor : hoverResizeHandle ? Qt.SizeHorCursor : hoverGuide ? Qt.PointingHandCursor : Qt.ArrowCursor
+    readonly property var effectZones: timeline.masterEffectZones
+    readonly property int guideLabelHeight: K.KdenliveSettings.showmarkers ? fontMetrics.height : 0
+    readonly property int previewHeight: Math.ceil(timecodeContainer.height / 5)
     property color dimmedColor: (activePalette.text.r + activePalette.text.g + activePalette.text.b > 1.5) ? Qt.darker(activePalette.text, 1.3) : Qt.lighter(activePalette.text, 1.3)
     property color dimmedColor2: (activePalette.text.r + activePalette.text.g + activePalette.text.b > 1.5) ? Qt.darker(activePalette.text, 2.2) : Qt.lighter(activePalette.text, 2.2)
     
+    signal showRulerMenu()
+    signal zoomByWheel(var wheel)
+    signal markerActivated(int frame)
+
     function adjustStepSize() {
         if (timeline.scaleFactor > 19) {
             // Frame size >= 20 pixels
@@ -43,12 +63,12 @@ Item {
             // labelSpacing cannot be smaller than 1 frame
             rulerRoot.labelSpacing = timeline.scaleFactor > rulerRoot.labelSize * 1.3 ? timeline.scaleFactor : Math.floor(rulerRoot.labelSize/timeline.scaleFactor) * timeline.scaleFactor
         } else {
-            rulerRoot.tickSpacing = Math.floor(3 * root.baseUnit / timeline.scaleFactor) * timeline.scaleFactor
+            rulerRoot.tickSpacing = Math.floor(3 * K.UiUtils.baseSizeMedium / timeline.scaleFactor) * timeline.scaleFactor
             rulerRoot.labelSpacing = (Math.floor(rulerRoot.labelSize/rulerRoot.tickSpacing) + 1) * rulerRoot.tickSpacing
         }
-        rulerRoot.labelMod = Math.max(1, Math.ceil((rulerRoot.labelSize + root.baseUnit) / rulerRoot.tickSpacing))
+        rulerRoot.labelMod = Math.max(1, Math.ceil((rulerRoot.labelSize + K.UiUtils.baseSizeMedium) / rulerRoot.tickSpacing))
         //console.log('LABELMOD: ', Math.ceil((rulerRoot.labelSize + root.fontUnit) / rulerRoot.tickSpacing)))
-        tickRepeater.model = Math.ceil(rulercontainer.width / rulerRoot.tickSpacing) + 2
+        tickRepeater.model = Math.ceil(rulercontainerWidth / rulerRoot.tickSpacing) + 2
     }
 
     function adjustFormat() {
@@ -60,42 +80,44 @@ Item {
     function repaintRuler() {
         // Enforce repaint
         tickRepeater.model = 0
-        tickRepeater.model = Math.ceil(rulercontainer.width / rulerRoot.tickSpacing) + 2
+        tickRepeater.model = Math.ceil(rulercontainerWidth / rulerRoot.tickSpacing) + 2
     }
 
     // Timeline preview stuff
     Repeater {
-        model: timeline.dirtyChunks
+        model: rulerRoot.timeline.dirtyChunks
         anchors.fill: parent
         delegate: Rectangle {
-            x: modelData * timeline.scaleFactor
+            required property var modelData
+            x: modelData * rulerRoot.timeline.scaleFactor
             anchors.bottom: parent.bottom
-            anchors.bottomMargin: zoneHeight
-            width: 25 * timeline.scaleFactor
-            height: previewHeight
+            anchors.bottomMargin: rulerRoot.zoneHeight
+            width: 25 * rulerRoot.timeline.scaleFactor
+            height: rulerRoot.previewHeight
             color: 'darkred'
         }
     }
 
     Repeater {
-        model: timeline.renderedChunks
+        model: rulerRoot.timeline.renderedChunks
         anchors.fill: parent
         delegate: Rectangle {
-            x: modelData * timeline.scaleFactor
+            required property var modelData
+            x: modelData * rulerRoot.timeline.scaleFactor
             anchors.bottom: parent.bottom
-            anchors.bottomMargin: zoneHeight
-            width: 25 * timeline.scaleFactor
-            height: previewHeight
-            color: 'darkgreen'
+            anchors.bottomMargin: rulerRoot.zoneHeight
+            width: 25 * rulerRoot.timeline.scaleFactor
+            height: rulerRoot.previewHeight
+            color: rulerRoot.timeline.previewDisabled ? 'gray' : 'darkgreen'
         }
     }
     Rectangle {
         id: working
-        x: rulerRoot.workingPreview * timeline.scaleFactor
+        x: rulerRoot.workingPreview * rulerRoot.timeline.scaleFactor
         anchors.bottom: parent.bottom
-        anchors.bottomMargin: zoneHeight
-        width: 25 * timeline.scaleFactor
-        height: previewHeight
+        anchors.bottomMargin: rulerRoot.zoneHeight
+        width: 25 * rulerRoot.timeline.scaleFactor
+        height: rulerRoot.previewHeight
         color: 'orange'
         visible: rulerRoot.workingPreview > -1
     }
@@ -103,13 +125,14 @@ Item {
     // Guides
     Repeater {
         id: guidesRepeater
-        model: guidesModel
-        property int radiusSize: K.KdenliveSettings.lockedGuides ? 0 : guideLabelHeight / 2
+        model: rulerRoot.guidesModel
+        property int radiusSize: K.KdenliveSettings.lockedGuides ? 0 : rulerRoot.guideLabelHeight / 2
         delegate:
         Item {
             id: guideRoot
             anchors.fill: parent
-            property bool activated : proxy.position === model.frame
+            required property var model
+            property bool activated : rulerRoot.monitorProxy.position === model.frame
             property bool isRangeMarker: model.hasRange
             property real markerDuration: model.duration
             property real markerEndPos: model.endPos
@@ -119,13 +142,13 @@ Item {
             Rectangle {
                 id: rangeSpan
                 visible: guideRoot.isRangeMarker
-                x: Math.round(model.frame * timeline.scaleFactor)
-                width: Math.max(1, Math.round(guideRoot.markerDuration * timeline.scaleFactor))
+                x: Math.round(guideRoot.model.frame * rulerRoot.timeline.scaleFactor)
+                width: Math.max(1, Math.round(guideRoot.markerDuration * rulerRoot.timeline.scaleFactor))
                 height: rulerRoot.guideLabelHeight
                 anchors.top: parent.top
                 anchors.topMargin: 0
-                color: Qt.rgba(model.color.r, model.color.g, model.color.b, 0.3)
-                border.color: model.color
+                color: Qt.rgba(guideRoot.model.color.r, guideRoot.model.color.g, guideRoot.model.color.b, 0.3)
+                border.color: guideRoot.model.color
                 border.width: 1
                 
                 // Tapered end effect
@@ -134,11 +157,11 @@ Item {
                     anchors.right: parent.right
                     anchors.top: parent.top
                     anchors.bottom: parent.bottom
-                    width: Math.min(parent.width / 8, 20 * timeline.scaleFactor)
+                    width: Math.min(parent.width / 8, 20 * rulerRoot.timeline.scaleFactor)
                     gradient: Gradient {
                         orientation: Gradient.Horizontal
-                        GradientStop { position: 0.0; color: Qt.rgba(model.color.r, model.color.g, model.color.b, 0.3) }
-                        GradientStop { position: 1.0; color: Qt.rgba(model.color.r, model.color.g, model.color.b, 0.1) }
+                        GradientStop { position: 0.0; color: Qt.rgba(guideRoot.model.color.r, guideRoot.model.color.g, guideRoot.model.color.b, 0.3) }
+                        GradientStop { position: 1.0; color: Qt.rgba(guideRoot.model.color.r, guideRoot.model.color.g, guideRoot.model.color.b, 0.1) }
                     }
                 }
                 
@@ -146,31 +169,31 @@ Item {
                 Rectangle {
                     visible: K.KdenliveSettings.showmarkers && width < parent.width
                     width: rangeLabel.contentWidth + 4 - guidesRepeater.radiusSize
-                    height: guideLabelHeight
-                    color: model.color
+                    height: rulerRoot.guideLabelHeight
+                    color: guideRoot.model.color
                     anchors {
                         top: parent.top
                         left: parent.left
                     }
                     ToolTip.visible: rangeArea.containsMouse
-                    ToolTip.text: model.comment
+                    ToolTip.text: guideRoot.model.comment
                     ToolTip.delay: 1000
                     ToolTip.timeout: 5000
                     Rectangle {
                         visible: !K.KdenliveSettings.lockedGuides
-                        color: model.color
+                        color: guideRoot.model.color
                         anchors.fill: parent
                         radius: guidesRepeater.radiusSize
                         anchors.rightMargin: -guidesRepeater.radiusSize - 2
                     }
                     Text {
                         id: rangeLabel
-                        text: model.comment
+                        text: guideRoot.model.comment
                         topPadding: -1
                         leftPadding: 2
                         rightPadding: 2
-                        font: miniFont
-                        color: '#000'
+                        font: K.UiUtils.smallestReadableFont
+                        color: '#000000'
                     }
                 }
                 
@@ -186,32 +209,32 @@ Item {
                     property int xOffset: 0
                     drag.axis: Drag.XAxis
                     onPressed: {
-                        prevFrame = model.frame
+                        prevFrame = guideRoot.model.frame
                         destFrame = prevFrame
                         xOffset = mouseX
                         anchors.left = undefined
-                        movingMarkerId = model.id
-                        timeline.pauseGuideSorting(true)
+                        movingMarkerId = guideRoot.model.id
+                        rulerRoot.timeline.pauseGuideSorting(true)
                     }
                     onReleased: {
                         if (prevFrame != destFrame) {
-                            timeline.moveGuideWithoutUndo(movingMarkerId, prevFrame)
-                            timeline.moveGuideById(movingMarkerId, destFrame)
+                            rulerRoot.timeline.moveGuideWithoutUndo(movingMarkerId, prevFrame)
+                            rulerRoot.timeline.moveGuideById(movingMarkerId, destFrame)
                         } else {
-                            if (root.activeTool !== K.ToolType.SlipTool) {
-                                proxy.position = model.frame
+                            if (K.Core.activeTool !== K.ToolType.SlipTool) {
+                                rulerRoot.monitorProxy.position = guideRoot.model.frame
                             }
                         }
                         movingMarkerId = -1
                         anchors.left = parent.left
-                        timeline.pauseGuideSorting(false)
+                        rulerRoot.timeline.pauseGuideSorting(false)
                     }
                     onPositionChanged: mouse => {
                         if (pressed) {
-                            var newFrame = Math.max(0, Math.round(model.frame + (mouseX - xOffset) / timeline.scaleFactor))
-                            newFrame = controller.suggestSnapPoint(newFrame, mouse.modifiers & Qt.ShiftModifier ? -1 : root.snapping)
+                            let newFrame = Math.max(0, Math.round(guideRoot.model.frame + (mouseX - xOffset) / rulerRoot.timeline.scaleFactor))
+                            newFrame = rulerRoot.controller.suggestSnapPoint(newFrame, mouse.modifiers & Qt.ShiftModifier ? -1 : rulerRoot.snapping)
                             if (newFrame != destFrame) {
-                                var frame = timeline.moveGuideWithoutUndo(movingMarkerId, newFrame)
+                                const frame = rulerRoot.timeline.moveGuideWithoutUndo(movingMarkerId, newFrame)
                                 if (frame > -1) {
                                     destFrame = frame
                                 }
@@ -219,13 +242,13 @@ Item {
                         }
                     }
                     drag.smoothed: false
-                    onDoubleClicked: timeline.editGuide(model.frame)
+                    onDoubleClicked: rulerRoot.timeline.editGuide(guideRoot.model.frame)
                     onClicked: mouse => {
-                        if (root.activeTool !== K.ToolType.SlipTool) {
-                            proxy.position = model.frame
+                        if (K.Core.activeTool !== K.ToolType.SlipTool) {
+                            rulerRoot.monitorProxy.position = guideRoot.model.frame
                         }
                         if (mouse.button == Qt.RightButton) {
-                            root.showRulerMenu()
+                            rulerRoot.showRulerMenu()
                         }
                     }
                     onEntered: {
@@ -244,7 +267,7 @@ Item {
                     height: parent.height
                     x: 0
                     y: 0
-                    color: Qt.darker(model.color, 1.3)
+                    color: Qt.darker(guideRoot.model.color, 1.3)
                     opacity: leftResizeArea.containsMouse || leftResizeArea.isResizing ? 0.8 : 0.5
                     
                     MouseArea {
@@ -271,28 +294,28 @@ Item {
                             startX = mouseX
                             globalStartX = mapToGlobal(Qt.point(mouseX, 0)).x
                             startDuration = guideRoot.markerDuration
-                            startPosition = model.frame
-                            originalEndPosition = model.frame + guideRoot.markerDuration
+                            startPosition = guideRoot.model.frame
+                            originalEndPosition = guideRoot.model.frame + guideRoot.markerDuration
                             cursorShape = Qt.SizeHorCursor
-                            timeline.pauseGuideSorting(true)
+                            rulerRoot.timeline.pauseGuideSorting(true)
                         }
                         
                         onPositionChanged: mouse =>{
                             if (isResizing) {
-                                var globalCurrentX = mapToGlobal(Qt.point(mouseX, 0)).x
-                                var realDeltaX = globalCurrentX - globalStartX
+                                const globalCurrentX = mapToGlobal(Qt.point(mouseX, 0)).x
+                                const realDeltaX = globalCurrentX - globalStartX
 
-                                var deltaFrames = Math.round(realDeltaX / timeline.scaleFactor)
-                                var newStartPosition = Math.max(0, startPosition + deltaFrames)
-                                newStartPosition = controller.suggestSnapPoint(newStartPosition, mouse.modifiers & Qt.ShiftModifier ? -1 : root.snapping)
-                                var newDuration = Math.max(1, originalEndPosition - newStartPosition)
+                                const deltaFrames = Math.round(realDeltaX / rulerRoot.timeline.scaleFactor)
+                                let newStartPosition = Math.max(0, startPosition + deltaFrames)
+                                newStartPosition = rulerRoot.controller.suggestSnapPoint(newStartPosition, mouse.modifiers & Qt.ShiftModifier ? -1 : rulerRoot.snapping)
+                                const newDuration = Math.max(1, originalEndPosition - newStartPosition)
 
                                 currentNewStartPosition = newStartPosition
                                 currentNewDuration = newDuration
 
-                                rangeSpan.x = newStartPosition * timeline.scaleFactor
-                                rangeSpan.width = Math.max(1, newDuration * timeline.scaleFactor)
-                                markerBase.x = newStartPosition * timeline.scaleFactor
+                                rangeSpan.x = newStartPosition * rulerRoot.timeline.scaleFactor
+                                rangeSpan.width = Math.max(1, newDuration * rulerRoot.timeline.scaleFactor)
+                                markerBase.x = newStartPosition * rulerRoot.timeline.scaleFactor
 
                                 cursorShape = Qt.SizeHorCursor
                             }
@@ -300,21 +323,21 @@ Item {
                         
                         onReleased: {
                             if (isResizing) {
-                                timeline.resizeGuide(startPosition, currentNewDuration, true, currentNewStartPosition)
+                                rulerRoot.timeline.resizeGuide(startPosition, currentNewDuration, true, currentNewStartPosition)
                                 isResizing = false
-                                rangeSpan.x = Qt.binding(function() { return model.frame * timeline.scaleFactor })
-                                rangeSpan.width = Qt.binding(function() { return Math.max(1, guideRoot.markerDuration * timeline.scaleFactor) })
-                                markerBase.x = Qt.binding(function() { return model.frame * timeline.scaleFactor })
+                                rangeSpan.x = Qt.binding(function() { return guideRoot.model.frame * rulerRoot.timeline.scaleFactor })
+                                rangeSpan.width = Qt.binding(function() { return Math.max(1, guideRoot.markerDuration * rulerRoot.timeline.scaleFactor) })
+                                markerBase.x = Qt.binding(function() { return guideRoot.model.frame * rulerRoot.timeline.scaleFactor })
                             }
-                            timeline.pauseGuideSorting(false)
+                            rulerRoot.timeline.pauseGuideSorting(false)
                         }
                         
                         onCanceled: {
                             if (isResizing) {
                                 isResizing = false
-                                rangeSpan.x = Qt.binding(function() { return model.frame * timeline.scaleFactor })
-                                rangeSpan.width = Qt.binding(function() { return Math.max(1, guideRoot.markerDuration * timeline.scaleFactor) })
-                                markerBase.x = Qt.binding(function() { return model.frame * timeline.scaleFactor })
+                                rangeSpan.x = Qt.binding(function() { return guideRoot.model.frame * rulerRoot.timeline.scaleFactor })
+                                rangeSpan.width = Qt.binding(function() { return Math.max(1, guideRoot.markerDuration * rulerRoot.timeline.scaleFactor) })
+                                markerBase.x = Qt.binding(function() { return guideRoot.model.frame * rulerRoot.timeline.scaleFactor })
                             }
                         }
                         
@@ -336,7 +359,7 @@ Item {
                     height: parent.height
                     x: rangeSpan.width - width
                     y: 0
-                    color: Qt.darker(model.color, 1.3)
+                    color: Qt.darker(guideRoot.model.color, 1.3)
                     opacity: rightResizeArea.containsMouse || rightResizeArea.isResizing ? 0.8 : 0.5
                     
                     MouseArea {
@@ -360,20 +383,20 @@ Item {
                             startX = mouseX
                             globalStartX = mapToGlobal(Qt.point(mouseX, 0)).x
                             startDuration = guideRoot.markerDuration
-                            startPosition = model.frame
+                            startPosition = guideRoot.model.frame
                             cursorShape = Qt.SizeHorCursor
                         }
                         
                         onPositionChanged: mouse =>{
                             if (isResizing) {
-                                var globalCurrentX = mapToGlobal(Qt.point(mouseX, 0)).x
-                                var realDeltaX = globalCurrentX - globalStartX
+                                const globalCurrentX = mapToGlobal(Qt.point(mouseX, 0)).x
+                                const realDeltaX = globalCurrentX - globalStartX
                                 
-                                var deltaFrames = Math.round(realDeltaX / timeline.scaleFactor)
-                                var newDuration = Math.max(1, startDuration + deltaFrames)
-                                newDuration = controller.suggestSnapPoint(newDuration + startPosition, mouse.modifiers & Qt.ShiftModifier ? -1 : root.snapping) - startPosition
+                                const deltaFrames = Math.round(realDeltaX / rulerRoot.timeline.scaleFactor)
+                                let newDuration = Math.max(1, startDuration + deltaFrames)
+                                newDuration = rulerRoot.controller.suggestSnapPoint(newDuration + startPosition, mouse.modifiers & Qt.ShiftModifier ? -1 : rulerRoot.snapping) - startPosition
                                 
-                                rangeSpan.width = Math.max(1, newDuration * timeline.scaleFactor)
+                                rangeSpan.width = Math.max(1, newDuration * rulerRoot.timeline.scaleFactor)
                                 
                                 cursorShape = Qt.SizeHorCursor
                             }
@@ -381,16 +404,16 @@ Item {
                         
                         onReleased: {
                             if (isResizing) {
-                                timeline.resizeGuide(startPosition, rangeSpan.width / timeline.scaleFactor, false)
+                                rulerRoot.timeline.resizeGuide(startPosition, rangeSpan.width / rulerRoot.timeline.scaleFactor, false)
                                 isResizing = false
-                                rangeSpan.width = Qt.binding(function() { return Math.max(1, guideRoot.markerDuration * timeline.scaleFactor) })
+                                rangeSpan.width = Qt.binding(function() { return Math.max(1, guideRoot.markerDuration * rulerRoot.timeline.scaleFactor) })
                             }
                         }
                         
                         onCanceled: {
                             if (isResizing) {
                                 isResizing = false
-                                rangeSpan.width = Qt.binding(function() { return Math.max(1, guideRoot.markerDuration * timeline.scaleFactor) })
+                                rangeSpan.width = Qt.binding(function() { return Math.max(1, guideRoot.markerDuration * rulerRoot.timeline.scaleFactor) })
                             }
                         }
                         
@@ -410,22 +433,22 @@ Item {
                 id: markerBase
                 width: 1
                 height: rulerRoot.height
-                x: Math.round(model.frame * timeline.scaleFactor)
-                color: guideRoot.activated ? Qt.lighter(model.color, 1.3) : model.color
-                property int markerId: model.id
+                x: Math.round(guideRoot.model.frame * rulerRoot.timeline.scaleFactor)
+                color: guideRoot.activated ? Qt.lighter(guideRoot.model.color, 1.3) : guideRoot.model.color
+                property int markerId: guideRoot.model.id
                 visible: !guideRoot.isRangeMarker || K.KdenliveSettings.showmarkers
                 
                 Rectangle {
                     visible: K.KdenliveSettings.showmarkers && !guideRoot.isRangeMarker
                     width: mlabel.contentWidth + 4 - guidesRepeater.radiusSize
-                    height: guideLabelHeight
+                    height: rulerRoot.guideLabelHeight
                     color: markerBase.color
                     anchors {
                         top: parent.top
                         left: parent.left
                     }
                     ToolTip.visible: guideArea.containsMouse
-                    ToolTip.text: model.comment
+                    ToolTip.text: guideRoot.model.comment
                     ToolTip.delay: 1000
                     ToolTip.timeout: 5000
                     Rectangle {
@@ -438,7 +461,7 @@ Item {
                     Rectangle {
                         // Shadow delimiting marker start
                         width: 1
-                        height: guideLabelHeight
+                        height: rulerRoot.guideLabelHeight
                         color: activePalette.dark
                         anchors {
                             right: parent.left
@@ -452,12 +475,12 @@ Item {
                     }
                     Text {
                         id: mlabel
-                        text: model.comment
+                        text: guideRoot.model.comment
                         topPadding: -1
                         leftPadding: 2
                         rightPadding: 2
-                        font: miniFont
-                        color: '#000'
+                        font: K.UiUtils.smallestReadableFont
+                        color: '#000000'
                     }
                     MouseArea {
                         z: 10
@@ -476,30 +499,30 @@ Item {
                         property int xOffset: 0
                         drag.axis: Drag.XAxis
                         onPressed: {
-                            prevFrame = model.frame
+                            prevFrame = guideRoot.model.frame
                             destFrame = prevFrame
                             xOffset = mouseX
                             movingMarkerId = markerBase.markerId
                             anchors.left = undefined
-                            timeline.pauseGuideSorting(true)
+                            rulerRoot.timeline.pauseGuideSorting(true)
                         }
                         onReleased: {
                             if (prevFrame != destFrame) {
-                                timeline.moveGuideWithoutUndo(movingMarkerId, prevFrame)
-                                timeline.moveGuideById(movingMarkerId, destFrame)
+                                rulerRoot.timeline.moveGuideWithoutUndo(movingMarkerId, prevFrame)
+                                rulerRoot.timeline.moveGuideById(movingMarkerId, destFrame)
                             } else {
-                                root.markerActivated(prevFrame)
+                                rulerRoot.markerActivated(prevFrame)
                             }
-                            timeline.pauseGuideSorting(false)
+                            rulerRoot.timeline.pauseGuideSorting(false)
                             anchors.left = parent.left
                             movingMarkerId = -1
                         }
                         onPositionChanged: mouse => {
                             if (pressed) {
-                                var newFrame = Math.max(0, Math.round(model.frame + (mouseX - xOffset) / timeline.scaleFactor))
-                                newFrame = controller.suggestSnapPoint(newFrame, mouse.modifiers & Qt.ShiftModifier ? -1 : root.snapping)
+                                let newFrame = Math.max(0, Math.round(guideRoot.model.frame + (mouseX - xOffset) / rulerRoot.timeline.scaleFactor))
+                                newFrame = rulerRoot.controller.suggestSnapPoint(newFrame, mouse.modifiers & Qt.ShiftModifier ? -1 : rulerRoot.snapping)
                                 if (newFrame != destFrame) {
-                                    var frame = timeline.moveGuideWithoutUndo(movingMarkerId, newFrame)
+                                    const frame = rulerRoot.timeline.moveGuideWithoutUndo(movingMarkerId, newFrame)
                                     if (frame > -1) {
                                         destFrame = frame
                                     }
@@ -507,13 +530,13 @@ Item {
                             }
                         }
                         drag.smoothed: false
-                        onDoubleClicked: timeline.editGuide(model.frame)
+                        onDoubleClicked: rulerRoot.timeline.editGuide(guideRoot.model.frame)
                         onClicked: mouse => {
-                            if (root.activeTool !== K.ToolType.SlipTool) {
-                                proxy.position = model.frame
+                            if (K.Core.activeTool !== K.ToolType.SlipTool) {
+                                rulerRoot.monitorProxy.position = guideRoot.model.frame
                             }
                             if (mouse.button == Qt.RightButton) {
-                                root.showRulerMenu()
+                                rulerRoot.showRulerMenu()
                             }
                         }
                         onEntered: {
@@ -531,32 +554,30 @@ Item {
     // Ruler marks
     Item {
         id: timecodeContainer
-        anchors.top: parent.top
-        anchors.topMargin: guideLabelHeight
-        anchors.bottom: parent.bottom
-        anchors.bottomMargin: zoneHeight
-        anchors.left: parent.left
-        anchors.right: parent.right
+        anchors.fill: parent
+        anchors.topMargin: rulerRoot.guideLabelHeight
+        anchors.bottomMargin: rulerRoot.zoneHeight
     Repeater {
         id: tickRepeater
-        model: Math.ceil(rulercontainer.width / rulerRoot.tickSpacing) + 2
-        property int offset: Math.floor(scrollView.contentX /rulerRoot.tickSpacing)
+        model: Math.ceil(rulerRoot.rulercontainerWidth / rulerRoot.tickSpacing) + 2
+        property int offset: Math.floor(rulerRoot.scrollViewContentX / rulerRoot.tickSpacing)
         Item {
-            property int realPos: (tickRepeater.offset + index) * rulerRoot.tickSpacing / timeline.scaleFactor
-            x: Math.round(realPos * timeline.scaleFactor)
+            required property int index
+            property int realPos: (tickRepeater.offset + index) * rulerRoot.tickSpacing / rulerRoot.timeline.scaleFactor
+            x: Math.round(realPos * rulerRoot.timeline.scaleFactor)
             height: parent.height
             property bool showText: (tickRepeater.offset + index)%rulerRoot.labelMod == 0
             Rectangle {
                 anchors.bottom: parent.bottom
-                height: parent.showText ? root.baseUnit * 0.8 : 4
+                height: parent.showText ? K.UiUtils.baseSizeMedium * 0.8 : 4
                 width: 1
                 color: rulerRoot.dimmedColor2
             }
             Label {
                 visible: parent.showText
                 anchors.top: parent.top
-                text: timeline.timecode(parent.realPos + rulerRoot.timecodeOffset)
-                font: miniFont
+                text: rulerRoot.timeline.timecode(parent.realPos + rulerRoot.timecodeOffset)
+                font: K.UiUtils.smallestReadableFont
                 color: rulerRoot.dimmedColor
             }
         }
@@ -571,69 +592,64 @@ Item {
         z: 1
         onPressed: mouse => {
             if (mouse.buttons === Qt.LeftButton) {
-                var pos = Math.max(mouseX, 0)
-                var frame = Math.round(pos / timeline.scaleFactor)
-                proxy.position = frame
+                const pos = Math.max(mouseX, 0)
+                let frame = Math.round(pos / rulerRoot.timeline.scaleFactor)
+                if (mouse.modifiers & Qt.AltModifier) {
+                    frame = rulerRoot.controller.suggestPlayheadSnapPoint(frame, rulerRoot.snapping)
+                }
+                rulerRoot.monitorProxy.position = frame
                 mouse.accepted = true
             }
         }
         onPositionChanged: mouse => {
             if (mouse.buttons === Qt.LeftButton && pressed) {
-                var pos = Math.max(mouseX, 0)
-                var frame = Math.round(pos / timeline.scaleFactor)
-                proxy.position = frame
+                const pos = Math.max(mouseX, 0)
+                let frame = Math.round(pos / rulerRoot.timeline.scaleFactor)
+                if (mouse.modifiers & Qt.AltModifier) {
+                    frame = rulerRoot.controller.suggestPlayheadSnapPoint(frame, rulerRoot.snapping)
+                }
+                rulerRoot.monitorProxy.position = frame
             }
         }
         onDoubleClicked: mouse => {
-            if (mouse.y < guideLabelHeight) {
-                timeline.switchGuide(Math.round(mouseX / timeline.scaleFactor), false)
+            if (mouse.y < rulerRoot.guideLabelHeight) {
+                rulerRoot.timeline.switchGuide(Math.round(mouseX / rulerRoot.timeline.scaleFactor), false)
             }
         }
         onWheel: wheel => {
             if (wheel.modifiers & Qt.ControlModifier) {
-                if (wheel.angleDelta.y < 0) {
-                    // zoom out
-                    timeline.setScaleFactor(Math.max(0.1, timeline.scaleFactor / 1.2))
-                } else {
-                    // zoom in
-                    timeline.setScaleFactor(Math.min(10, timeline.scaleFactor * 1.2))
-                }
+                rulerRoot.zoomByWheel(wheel)
             } else {
                 wheel.accepted = false
             }
         }
     }
     
-    RulerZone {
+    K.RulerZone {
         id: zone
-        z: 2
-        Binding {
-            target: zone
-            property: "frameIn"
-            value: timeline.zoneIn
-        }
-        Binding {
-            target: zone
-            property: "frameOut"
-            value: timeline.zoneOut
-        }
-        color: useTimelineRuler ? Qt.rgba(activePalette.highlight.r,activePalette.highlight.g,activePalette.highlight.b,0.9) :
+        z: 3
+        timeline: rulerRoot.timeline
+        frameIn: rulerRoot.timeline.zoneIn
+        frameOut: rulerRoot.timeline.zoneOut
+        snapping: rulerRoot.snapping
+        showZoneLabels: rulerRoot.showZoneLabels
+        color: rulerRoot.timeline.useRuler ? Qt.rgba(activePalette.highlight.r,activePalette.highlight.g,activePalette.highlight.b,0.9) :
         Qt.rgba(activePalette.highlight.r,activePalette.highlight.g,activePalette.highlight.b,0.5)
         anchors.bottom: parent.bottom
-        height: zoneHeight
-        function updateZone(start, end, update)
-        {
-            timeline.updateZone(start, end, update)
+        height: rulerRoot.zoneHeight
+        onUpdateZone: (start, end, update) => {
+            rulerRoot.timeline.updateZone(start, end, update)
         }
     }
 
     // Master effect zones
     Repeater {
-        model: effectZones
+        model: rulerRoot.effectZones
         Rectangle {
-            x: effectZones[index].x * timeline.scaleFactor
-            height: zoneHeight - 1
-            width: (effectZones[index].y - effectZones[index].x) * timeline.scaleFactor
+            required property int index
+            x: rulerRoot.effectZones[index].x * rulerRoot.timeline.scaleFactor
+            height: rulerRoot.zoneHeight - 1
+            width: (rulerRoot.effectZones[index].y - rulerRoot.effectZones[index].x) * rulerRoot.timeline.scaleFactor
             color: "blueviolet"
             anchors.bottom: parent.bottom
             opacity: 0.4
@@ -641,25 +657,20 @@ Item {
     }
 
     // Effect zone
-    RulerZone {
+    K.RulerZone {
         id: effectZone
-        Binding {
-            target: effectZone
-            property: "frameIn"
-            value: timeline.effectZone.x
-        }
-        Binding {
-            target: effectZone
-            property: "frameOut"
-            value: timeline.effectZone.y
-        }
+        z: 2
+        timeline: rulerRoot.timeline
+        frameIn: rulerRoot.timeline.effectZone.x
+        frameOut: rulerRoot.timeline.effectZone.y
+        snapping: rulerRoot.snapping
+        showZoneLabels: rulerRoot.showZoneLabels
         color: "orchid"
         anchors.bottom: parent.bottom
-        height: zoneHeight - 1
+        height: rulerRoot.zoneHeight - 1
         opacity: 0.7
-        function updateZone(start, end, update)
-        {
-            timeline.updateEffectZone(start, end, update)
+        onUpdateZone: (start, end, update) => {
+            rulerRoot.timeline.updateEffectZone(start, end, update)
         }
     }
 }

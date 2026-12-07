@@ -11,9 +11,9 @@
 #include "mainwindow.h"
 #include "mixerseparator.h"
 #include "mixerwidget.hpp"
+#include "monitor.h"
 #include "timeline2/model/timelineitemmodel.hpp"
 
-#include "mlt++/MltService.h"
 #include "mlt++/MltTractor.h"
 
 #include <KLocalizedString>
@@ -33,12 +33,12 @@ MixerManager::MixerManager(QWidget *parent)
     , m_expandedWidth(-1)
     , m_recommendedWidth(300)
     , m_monitorTrack(-1)
-    , m_filterIsV2(false)
 {
     m_masterBox = new QHBoxLayout;
     setContentsMargins(kNoMargin);
     m_channelsBox = new QScrollArea(this);
     m_channelsBox->setContentsMargins(kNoMargin);
+    QVBoxLayout *vBox = new QVBoxLayout(this);
     m_box = new QHBoxLayout;
     m_box->setContentsMargins(kNoMargin);
     m_box->setSpacing(0);
@@ -56,12 +56,17 @@ MixerManager::MixerManager(QWidget *parent)
     m_masterSeparator = new MixerSeparator(this);
     m_box->addWidget(m_masterSeparator);
     m_box->addLayout(m_masterBox);
-    setLayout(m_box);
+    vBox->addLayout(m_box);
+    m_messageWidget = new KMessageWidget(this);
+    m_messageWidget->setCloseButtonVisible(false);
+    m_messageWidget->setWordWrap(true);
+    m_messageWidget->setVisible(false);
+    vBox->addWidget(m_messageWidget);
 }
 
-void MixerManager::checkAudioLevelVersion()
+bool MixerManager::isMasterMute() const
 {
-    m_filterIsV2 = EffectsRepository::get()->exists(QStringLiteral("audiolevel")) && EffectsRepository::get()->getVersion(QStringLiteral("audiolevel")) > 100;
+    return m_masterMixer ? m_masterMixer->isMute() : false;
 }
 
 void MixerManager::monitorAudio(int tid, bool monitor)
@@ -71,7 +76,7 @@ void MixerManager::monitorAudio(int tid, bool monitor)
             m_mixers[tid]->monitorAudio(false);
         }
         m_monitorTrack = -1;
-        pCore->getAudioDevice()->switchMonitorState(false);
+        pCore->getAudioDevice()->changeMonitorState(tid, false);
         pCore->monitorAudio(tid, false);
         return;
     }
@@ -84,7 +89,16 @@ void MixerManager::monitorAudio(int tid, bool monitor)
         }
         m_monitorTrack = -1;
     } else {
-        pCore->getAudioDevice()->switchMonitorState(true);
+        if (!pCore->getAudioDevice()->changeMonitorState(tid, true)) {
+            // Monitoring failed
+            pCore->getAudioDevice()->changeMonitorState(tid, false);
+            pCore->monitorAudio(tid, false);
+            if (m_mixers.count(tid) > 0) {
+                m_mixers[tid]->monitorFailed();
+            }
+            m_monitorTrack = -1;
+            return;
+        }
     }
     if (m_mixers.count(tid) > 0) {
         m_monitorTrack = tid;
@@ -103,6 +117,7 @@ void MixerManager::registerTrack(int tid, Mlt::Tractor *service, const QString &
     }
     std::shared_ptr<MixerWidget> mixer(new MixerWidget(tid, service, trackTag, trackName, this));
     mixer->setContentsMargins(kMarginAroundMixer);
+    pCore->getMonitor(Kdenlive::ProjectMonitor)->registerAudioTrack(tid, true);
 
     // Use alternating background colors for mixers
     int mixerCount = m_mixers.size();
@@ -114,18 +129,64 @@ void MixerManager::registerTrack(int tid, Mlt::Tractor *service, const QString &
     if (m_visibleMixerManager) {
         mixer->connectMixer(!KdenliveSettings::mixerCollapse());
     }
-    connect(pCore.get(), &Core::updateMixerLevels, mixer.get(), &MixerWidget::updateAudioLevel);
-    connect(this, &MixerManager::clearMixers, mixer.get(), &MixerWidget::clear);
+
     connect(mixer.get(), &MixerWidget::toggleSolo, this, [&](int trid, bool solo) {
+        bool additive = qApp->keyboardModifiers().testFlag(Qt::ShiftModifier);
+        bool preserveOtherSolos = !additive && m_soloTracks.size() > 1 && m_soloTracks.contains(trid);
         if (!solo) {
             // unmute
-            for (int id : std::as_const(m_soloMuted)) {
-                if (m_mixers.count(id) > 0) {
-                    m_model->setTrackProperty(id, "hide", QStringLiteral("1"));
+            if (!additive && !preserveOtherSolos) {
+                for (int id : std::as_const(m_soloMuted)) {
+                    if (m_mixers.count(id) > 0) {
+                        m_model->setTrackProperty(id, "hide", QStringLiteral("1"));
+                    }
+                }
+                if (m_mixers.count(trid) > 0 && m_mixers[trid]->isMute()) {
+                    m_model->setTrackProperty(trid, "hide", QStringLiteral("3"));
+                }
+                m_soloMuted.clear();
+                m_soloTracks.clear();
+            } else {
+                m_soloTracks.removeAll(trid);
+                if (m_soloTracks.isEmpty()) {
+                    for (int id : std::as_const(m_soloMuted)) {
+                        if (m_mixers.count(id) > 0) {
+                            m_model->setTrackProperty(id, "hide", QStringLiteral("1"));
+                        }
+                    }
+                    if (m_mixers.count(trid) > 0 && m_mixers[trid]->isMute()) {
+                        m_model->setTrackProperty(trid, "hide", QStringLiteral("3"));
+                    }
+                    m_soloMuted.clear();
+                } else if (m_mixers.count(trid) > 0 && !m_mixers[trid]->isMute()) {
+                    m_model->setTrackProperty(trid, "hide", QStringLiteral("3"));
+                    if (!m_soloMuted.contains(trid)) {
+                        m_soloMuted << trid;
+                    }
+                } else if (m_mixers.count(trid) > 0) {
+                    m_model->setTrackProperty(trid, "hide", QStringLiteral("3"));
                 }
             }
-            m_soloMuted.clear();
-        } else {
+        } else if (additive) {
+            // solo on top of another solo
+            if (!m_soloTracks.contains(trid)) {
+                m_soloTracks << trid;
+            }
+            m_soloMuted.removeAll(trid);
+            m_model->setTrackProperty(trid, "hide", QStringLiteral("1"));
+            for (const auto &item : m_mixers) {
+                if (!m_soloTracks.contains(item.first)) {
+                    bool wasMuted = item.second->isMute();
+                    m_model->setTrackProperty(item.first, "hide", QStringLiteral("3"));
+                    if (!m_soloMuted.contains(item.first) && !wasMuted) {
+                        m_soloMuted << item.first;
+                    }
+                    item.second->enforceSolo(false);
+                }
+            }
+        }
+        else {
+            m_soloTracks.clear(); // placed outside the if to avoid not clearing the old solo tracks if every other track was manually muted
             if (!m_soloMuted.isEmpty()) {
                 // Another track was solo, discard first
                 for (int id : std::as_const(m_soloMuted)) {
@@ -135,13 +196,17 @@ void MixerManager::registerTrack(int tid, Mlt::Tractor *service, const QString &
                 }
                 m_soloMuted.clear();
             }
+            if (m_mixers.count(trid) > 0) {
+                m_model->setTrackProperty(trid, "hide", QStringLiteral("1"));
+            }
             for (const auto &item : m_mixers) {
                 if (item.first != trid && !item.second->isMute()) {
                     m_model->setTrackProperty(item.first, "hide", QStringLiteral("3"));
                     m_soloMuted << item.first;
-                    item.second->unSolo();
+                    item.second->enforceSolo(false);
                 }
             }
+            m_soloTracks << trid;
         }
     });
 
@@ -159,6 +224,39 @@ void MixerManager::registerTrack(int tid, Mlt::Tractor *service, const QString &
     }
 }
 
+void MixerManager::slotSwitchSoloMode(int tid)
+{
+    if (m_soloTracks.contains(tid)) {
+        // discard all solo, restore normal operation
+        m_soloTracks.clear();
+        if (m_mixers.count(tid) > 0) {
+            m_mixers[tid]->enforceSolo(false);
+        }
+        for (int id : std::as_const(m_soloMuted)) {
+            if (m_mixers.count(id) > 0) {
+                m_model->setTrackProperty(id, "hide", QStringLiteral("1"));
+                m_mixers[id]->enforceSolo(false);
+            }
+        }
+        m_soloMuted.clear();
+    } else {
+        // make track solo
+        if (m_mixers.count(tid) > 0) {
+            m_model->setTrackProperty(tid, "hide", QStringLiteral("1"));
+        }
+        for (const auto &item : m_mixers) {
+            if (item.first == tid) {
+                item.second->enforceSolo(true);
+            } else if (!item.second->isMute()) {
+                m_model->setTrackProperty(item.first, "hide", QStringLiteral("3"));
+                m_soloMuted << item.first;
+                item.second->enforceSolo(false);
+            }
+        }
+        m_soloTracks << tid;
+    }
+}
+
 void MixerManager::deregisterTrack(int tid)
 {
     Q_ASSERT(m_mixers.count(tid) > 0);
@@ -167,6 +265,7 @@ void MixerManager::deregisterTrack(int tid)
     QWidget *mixerWidget = m_mixers[tid].get();
     m_channelsLayout->removeWidget(mixerWidget);
     mixerWidget->deleteLater();
+    pCore->getMonitor(Kdenlive::ProjectMonitor)->registerAudioTrack(tid, false);
 
     // Remove the separator if it exists
     if (m_separators.count(tid) > 0) {
@@ -176,6 +275,8 @@ void MixerManager::deregisterTrack(int tid)
         m_separators.erase(tid);
     }
 
+    m_soloTracks.removeAll(tid);
+    m_soloMuted.removeAll(tid);
     m_mixers.erase(tid);
 
     // Update background colors of remaining tracks to maintain alternating pattern
@@ -198,6 +299,8 @@ void MixerManager::cleanup()
     m_channelsLayout->addStretch(10);
     m_mixers.clear();
     m_separators.clear();
+    m_soloTracks.clear();
+    m_soloMuted.clear();
     m_monitorTrack = -1;
     if (m_masterMixer) {
         m_masterMixer->reset();
@@ -243,7 +346,6 @@ void MixerManager::setModel(std::shared_ptr<TimelineItemModel> model)
     if (m_visibleMixerManager) {
         m_masterMixer->connectMixer(true);
     }
-    connect(this, &MixerManager::clearMixers, m_masterMixer.get(), &MixerWidget::clear);
     m_masterBox->addWidget(m_masterMixer.get());
     if (KdenliveSettings::mixerCollapse()) {
         collapseMixers();
@@ -256,6 +358,15 @@ void MixerManager::recordStateChanged(int tid, bool recording)
         m_mixers[tid]->setRecordState(recording);
     }
     Q_EMIT pCore->switchTimelineRecord(recording);
+}
+
+void MixerManager::monitorFailed(int tid)
+{
+    if (m_mixers.count(tid) > 0) {
+        m_mixers[tid]->monitorFailed();
+    } else {
+        qDebug() << ":::: NO MONITORING MIXER FOUND FOR: " << tid;
+    }
 }
 
 void MixerManager::connectMixer(bool doConnect)
@@ -314,7 +425,10 @@ int MixerManager::recordTrack() const
     return m_monitorTrack;
 }
 
-bool MixerManager::audioLevelV2() const
+void MixerManager::displayMessage(const QString &message, KMessageWidget::MessageType type)
 {
-    return m_filterIsV2;
+    m_messageWidget->setText(message);
+    m_messageWidget->setMessageType(type);
+    m_messageWidget->animatedShow();
+    QTimer::singleShot(4000, this, [this]() { m_messageWidget->animatedHide(); });
 }

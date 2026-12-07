@@ -12,7 +12,6 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "bin.h"
 #include "clipcreator.hpp"
 #include "core.h"
-#include "doc/docundostack.hpp"
 #include "doc/kdenlivedoc.h"
 #include "doc/kthumb.h"
 #include "effects/effectstack/model/effectstackmodel.hpp"
@@ -22,24 +21,21 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "jobs/proxytask.h"
 #include "kdenlivesettings.h"
 #include "lib/audio/audioStreamInfo.h"
-#include "macros.hpp"
 #include "mainwindow.h"
 #include "mltcontroller/clippropertiescontroller.h"
 #include "model/markerlistmodel.hpp"
 #include "model/markersortmodel.h"
-#include "profiles/profilemodel.hpp"
 #include "project/projectmanager.h"
 #include "projectfolder.h"
 #include "projectitemmodel.h"
 #include "projectsubclip.h"
-#include "timeline2/model/snapmodel.hpp"
 #include "timeline2/model/timelineitemmodel.hpp"
+#include "utils/remaplink.h"
 #include "utils/thumbnailcache.hpp"
 #include "utils/timecode.h"
 #include "xml/xml.hpp"
 #include <cmath>
 
-#include "kdenlive_debug.h"
 #include <KIO/RenameDialog>
 #include <KImageCache>
 #include <KLocalizedString>
@@ -181,12 +177,12 @@ ProjectClip::ProjectClip(const QString &id, const QDomElement &description, cons
     m_markerFilterModel->setSortRole(MarkerListModel::PosRole);
     m_markerFilterModel->sort(0, Qt::AscendingOrder);
 
-    const QString proxy = getXmlProperty(description, QStringLiteral("kdenlive:proxy"));
+    const QString proxy = QDir::cleanPath(getXmlProperty(description, QStringLiteral("kdenlive:proxy")));
     if (proxy.length() > 3) {
-        m_temporaryUrl = getXmlProperty(description, QStringLiteral("kdenlive:originalurl"));
+        m_temporaryUrl = QDir::cleanPath(getXmlProperty(description, QStringLiteral("kdenlive:originalurl")));
     }
     if (m_temporaryUrl.isEmpty()) {
-        m_temporaryUrl = getXmlProperty(description, QStringLiteral("resource"));
+        m_temporaryUrl = QDir::cleanPath(getXmlProperty(description, QStringLiteral("resource")));
     }
     if (m_name.isEmpty()) {
         QString clipName = getXmlProperty(description, QStringLiteral("kdenlive:clipname"));
@@ -215,7 +211,7 @@ std::shared_ptr<ProjectClip> ProjectClip::construct(const QString &id, const QDo
 
 ProjectClip::~ProjectClip()
 {
-    if (pCore->currentDoc()->closing) {
+    if (pCore->closing || pCore->currentDoc()->closing) {
         for (auto &p : m_audioProducers) {
             m_effectStack->removeService(p.second);
         }
@@ -281,8 +277,8 @@ void ProjectClip::updateAudioThumbnail(bool cachedThumb)
     if (m_clipType == ClipType::Audio) {
         QImage thumb = ThumbnailCache::get()->getThumbnail(m_binId, 0);
         if (thumb.isNull() && !pCore->taskManager.hasPendingJob(ObjectId(KdenliveObjectType::BinClip, m_binId.toInt(), QUuid()), AbstractTask::AUDIOTHUMBJOB)) {
-            const auto height = int(QFontInfo(qApp->font()).pixelSize() * 8);
-            const auto width = int(height * pCore->getCurrentDar());
+            const int height(pCore->thumbProfile().height());
+            const int width = qRound(height * (pCore->thumbProfile().dar()));
             QImage img(width, height, QImage::Format_ARGB32);
             int i = 0;
             const QMap<int, QString> streams = audioInfo()->streams();
@@ -468,8 +464,8 @@ void ProjectClip::reloadProducer(bool refreshOnly, bool isProxy, bool forceAudio
         if (m_properties) {
             resource = m_properties->get("resource");
         }
-        if (m_service.isEmpty() && !resource.isEmpty()) {
-            xml = ClipCreator::getXmlFromUrl(resource).documentElement();
+        if (m_clipType == ClipType::Playlist || (m_service.isEmpty() && !resource.isEmpty())) {
+            xml = ClipCreator::getXmlFromUrl(resource, m_clipType).documentElement();
         } else {
             xml = toXml(doc);
         }
@@ -538,19 +534,6 @@ void ProjectClip::setThumbnail(const QImage &img, int in, int out, bool inCache)
         return;
     }
     QPixmap thumb = roundedPixmap(QPixmap::fromImage(img));
-    if (hasProxy() && !thumb.isNull()) {
-        // Overlay proxy icon
-        QPainter p(&thumb);
-        QColor c(220, 220, 10, 200);
-        QRect r(0, 0, int(thumb.height() / 2.5), int(thumb.height() / 2.5));
-        p.fillRect(r, c);
-        QFont font = p.font();
-        font.setPixelSize(r.height());
-        font.setBold(true);
-        p.setFont(font);
-        p.setPen(Qt::black);
-        p.drawText(r, Qt::AlignCenter, i18nc("@label The first letter of Proxy, used as abbreviation", "P"));
-    }
     m_thumbnail = QIcon(thumb);
     if (auto ptr = m_model.lock()) {
         std::static_pointer_cast<ProjectItemModel>(ptr)->onItemUpdated(std::static_pointer_cast<ProjectClip>(shared_from_this()),
@@ -558,6 +541,20 @@ void ProjectClip::setThumbnail(const QImage &img, int in, int out, bool inCache)
     }
     if (!inCache) {
         // Title clips always use the same thumb as bin, refresh
+        updateTimelineClips({TimelineModel::ClipThumbRole});
+    }
+    if (m_clipType == ClipType::AV || m_clipType == ClipType::Video) {
+        // Also update zone thumbs
+        int zonesCount = childCount();
+        if (zonesCount > 0) {
+            for (int i = 0; i < zonesCount; ++i) {
+                std::shared_ptr<AbstractProjectItem> subclip = std::static_pointer_cast<AbstractProjectItem>(child(i));
+                auto subClipItem = std::static_pointer_cast<ProjectSubClip>(subclip);
+                if (subClipItem) {
+                    subClipItem->reloadThumb();
+                }
+            }
+        }
         updateTimelineClips({TimelineModel::ClipThumbRole});
     }
 }
@@ -835,14 +832,14 @@ std::unique_ptr<Mlt::Producer> ProjectClip::getThumbProducer(const QUuid &)
         m_clipStatus == FileStatus::StatusMissing) {
         return nullptr;
     }
-    if (!m_thumbMutex.tryLock()) {
+    if (!m_thumbMutex.tryLock(50)) {
         return nullptr;
     }
     std::unique_ptr<Mlt::Producer> thumbProd;
     if (!m_thumbXml.isEmpty()) {
+        m_thumbMutex.unlock();
         QReadLocker lock(&pCore->xmlMutex);
         thumbProd.reset(new Mlt::Producer(pCore->thumbProfile(), "xml-string", m_thumbXml.constData()));
-        m_thumbMutex.unlock();
         return thumbProd;
     }
     if (KdenliveSettings::gpu_accel()) {
@@ -862,6 +859,7 @@ std::unique_ptr<Mlt::Producer> ProjectClip::getThumbProducer(const QUuid &)
         cloneProps.pass_list(original, ClipController::getPassPropertiesList());
         thumbProd->set("audio_index", -1);
         thumbProd->set("astream", -1);
+        thumbProd->set("set.test_audio", 1);
         // Required to make get_playtime() return > 1
         thumbProd->set("out", thumbProd->get_length() - 1);
     }
@@ -880,33 +878,55 @@ void ProjectClip::createDisabledMasterProducer()
     }
 }
 
-int ProjectClip::getStartTimecode()
+bool ProjectClip::hasTimecode()
+{
+    bool isAVClip = m_clipType == ClipType::AV || m_clipType == ClipType::Video || m_clipType == ClipType::Audio;
+    if (!m_masterProducer || !isAVClip) {
+        return false;
+    }
+    if (m_recStartCodePerStream.isEmpty()) {
+        int vIndex = qMax(0, getProducerIntProperty(QStringLiteral("video_index")));
+        m_recStartCodePerStream.insert(vIndex, getStartTimecode(vIndex));
+    }
+    return m_recStartCodePerStream.values().first() > 0;
+}
+
+int ProjectClip::getStartTimecode(int streamIndex)
 {
     bool isAVClip = m_clipType == ClipType::AV || m_clipType == ClipType::Video || m_clipType == ClipType::Audio;
     if (!m_masterProducer || !isAVClip) {
         return 0;
     }
-
-    int recTime = m_masterProducer->get_int("kdenlive:record_start_frame");
-    if (recTime > 0) {
-        // the value was cached, just use it
-        return recTime;
+    if (m_recStartCodePerStream.contains(streamIndex)) {
+        return m_recStartCodePerStream.value(streamIndex);
     }
 
-    recTime = getStartTCFromProperties();
+    QString cacheKey = streamIndex > 0 ? QStringLiteral("kdenlive:record_start_frame_%1").arg(streamIndex) : QStringLiteral("kdenlive:record_start_frame");
+
+    int recTime = m_masterProducer->get_int(cacheKey.toUtf8().constData());
+    if (recTime > 0) {
+        // the value was cached, just use it
+        m_recStartCodePerStream.insert(streamIndex, recTime);
+        return recTime;
+    }
+    qDebug() << ":::: FETCHING CLIP TIMECODE FOR: " << m_binId;
+    recTime = getStartTCFromProperties(streamIndex);
 
     // cache the value in a kdenlive property
-    m_masterProducer->set("kdenlive:record_start_frame", recTime);
+    m_masterProducer->set(cacheKey.toUtf8().constData(), recTime);
+    m_recStartCodePerStream.insert(streamIndex, recTime);
 
     return recTime;
 }
 
-int ProjectClip::getStartTCFromProperties()
+int ProjectClip::getStartTCFromProperties(int streamIndex)
 {
     int64_t timecode_ms = m_masterProducer->get_int64("timecode");
     if (timecode_ms > 0) {
         return timecode_ms;
     }
+
+    int sIndex = qMax(0, streamIndex);
 
     // Check for a "time_reference" in the metadata, which is the timecode
     // counted in audio samples. Convert that to milliseconds.
@@ -914,21 +934,31 @@ int ProjectClip::getStartTCFromProperties()
     int64_t audio_samples = m_masterProducer->get_int64("meta.attr.time_reference.markup");
 
     if (audio_samples > 0) {
-        int64_t sample_rate = m_masterProducer->get_int64("meta.media.0.codec.sample_rate");
+        const QString sampleRateKey = QStringLiteral("meta.media.%1.codec.sample_rate").arg(sIndex);
+        int64_t sample_rate = m_masterProducer->get_int64(sampleRateKey.toUtf8().constData());
 
         if (audio_samples > 0) {
             return (audio_samples * 1000) / sample_rate;
         }
     }
 
-    QString timecode = m_masterProducer->get("meta.attr.timecode.markup");
+    const QString streamKey = QStringLiteral("meta.attr.%1.stream.timecode.markup").arg(sIndex);
+    QString timecode = m_masterProducer->get(streamKey.toUtf8().constData());
+
     if (timecode.isEmpty()) {
+        timecode = m_masterProducer->get("meta.attr.timecode.markup");
+    }
+
+    if (timecode.isEmpty()) {
+        const QString codecKey = QStringLiteral("meta.media.%1.codec.timecode").arg(sIndex);
+        timecode = m_masterProducer->get(codecKey.toUtf8().constData());
+    }
+
+    if (timecode.isEmpty() && sIndex != 0) {
         timecode = m_masterProducer->get("meta.attr.0.stream.timecode.markup");
     }
 
-    // First try to get timecode from MLT metadata
     if (!timecode.isEmpty()) {
-        // Timecode Format HH:MM:SS:FF
         timecode = Timecode::scaleTimecode(timecode, originalFps(), pCore->getCurrentFps());
         return pCore->timecode().getFrameCount(timecode);
     }
@@ -1061,6 +1091,8 @@ std::shared_ptr<Mlt::Producer> ProjectClip::getTimelineProducer(int trackId, int
         createDisabledMasterProducer();
         int duration = m_masterProducer->time_to_frames(m_masterProducer->get("kdenlive:duration")) - 1;
         std::shared_ptr<Mlt::Producer> prod(m_disabledProducer->cut(-1, duration > 0 ? duration : -1));
+        // Ensure we don't lose audio index
+        prod->set("kdenlive:audio_index", audioStream);
         if (m_clipType == ClipType::Timeline) {
             prod->set("set.test_audio", 1);
             prod->set("set.test_image", 1);
@@ -1096,6 +1128,7 @@ std::shared_ptr<Mlt::Producer> ProjectClip::getTimelineProducer(int trackId, int
         if (timeremapInfo.enableRemap) {
             Mlt::Chain *chain = new Mlt::Chain(pCore->getProjectProfile(), resource.toUtf8().constData());
             Mlt::Link link("timeremap");
+            ensureRemapLinkProfile(link);
             if (!timeremapInfo.timeMapData.isEmpty()) {
                 link.set("time_map", timeremapInfo.timeMapData.toUtf8().constData());
             }
@@ -1107,7 +1140,7 @@ std::shared_ptr<Mlt::Producer> ProjectClip::getTimelineProducer(int trackId, int
             QString url;
             QString original_resource;
             if (m_clipStatus == FileStatus::StatusMissing) {
-                url = QStringLiteral("timewarp:%1:%2").arg(QString::fromStdString(std::to_string(speed)), QStringLiteral("qtext"));
+                url = QStringLiteral("timewarp:%1:%2").arg(QString::number(speed, 'g', 15), QStringLiteral("qtext"));
                 original_resource = originalProducer()->get("resource");
 
             } else {
@@ -1118,7 +1151,7 @@ std::shared_ptr<Mlt::Producer> ProjectClip::getTimelineProducer(int trackId, int
                     // We must use the special "consumer" producer for mlt playlist files
                     resource.prepend(QStringLiteral("consumer:"));
                 }
-                url = QStringLiteral("timewarp:%1:%2").arg(QString::fromStdString(std::to_string(speed)), resource);
+                url = QStringLiteral("timewarp:%1:%2").arg(QString::number(speed, 'g', 15), resource);
             }
             warpProducer.reset(new Mlt::Producer(pCore->getProjectProfile(), url.toUtf8().constData()));
             int original_length = originalProducer()->get_length();
@@ -1224,7 +1257,11 @@ std::pair<std::shared_ptr<Mlt::Producer>, bool> ProjectClip::giveMasterAndGetTim
                     qDebug() << "Warning: weird, we found a disabled clip whose master is already loaded but we don't have any yet";
                     createDisabledMasterProducer();
                 }
-                return {std::shared_ptr<Mlt::Producer>(m_disabledProducer->cut(in, out)), false};
+                auto disabledProducer = std::shared_ptr<Mlt::Producer>(m_disabledProducer->cut(in, out));
+                if (master->property_exists("kdenlive:audio_index")) {
+                    disabledProducer->set("kdenlive:audio_index", master->get_int("kdenlive:audio_index"));
+                }
+                return {disabledProducer, false};
             }
             // We have a good id, this clip can be used
             return {master, true};
@@ -1291,7 +1328,11 @@ std::pair<std::shared_ptr<Mlt::Producer>, bool> ProjectClip::giveMasterAndGetTim
                 if (!m_disabledProducer) {
                     createDisabledMasterProducer();
                 }
-                return {std::make_shared<Mlt::Producer>(m_disabledProducer->cut(master->get_in(), master->get_out())), true};
+                auto disabledProducer = std::make_shared<Mlt::Producer>(m_disabledProducer->cut(master->get_in(), master->get_out()));
+                if (master->property_exists("kdenlive:audio_index")) {
+                    disabledProducer->set("kdenlive:audio_index", master->get_int("kdenlive:audio_index"));
+                }
+                return {disabledProducer, true};
             }
             qDebug() << "Warning: weird, we found a clip whose master is not loaded but we already have a master";
             Q_ASSERT(false);
@@ -1353,7 +1394,7 @@ void ProjectClip::cloneProducerToFile(const QString &path, bool thumbsProducer, 
             QTextStream in(&file);
             QString content = in.readAll();
             file.close();
-            content.replace(getProducerProperty(QStringLiteral("resource")), getProducerProperty(QStringLiteral("kdenlive:originalurl")));
+            content.replace(getProducerProperty(QStringLiteral("resource")), QDir::cleanPath(getProducerProperty(QStringLiteral("kdenlive:originalurl"))));
             if (file.open(QIODevice::WriteOnly)) {
                 QTextStream out(&file);
                 out << content;
@@ -1466,10 +1507,23 @@ std::shared_ptr<Mlt::Producer> ProjectClip::cloneProducer(bool removeEffects, bo
         int ct = 0;
         Mlt::Filter *filter = prod->filter(ct);
         while (filter) {
-            qDebug() << "// EFFECT " << ct << " : " << filter->get("mlt_service");
-            QString ix = QString::fromLatin1(filter->get("kdenlive_id"));
-            if (!ix.isEmpty()) {
-                qDebug() << "/ + + DELETING";
+            if (filter->property_exists("kdenlive_id") || filter->property_exists("internal_added")) {
+                if (prod->detach(*filter) == 0) {
+                } else {
+                    ct++;
+                }
+            } else {
+                ct++;
+            }
+            delete filter;
+            filter = prod->filter(ct);
+        }
+    } else {
+        // Remove internal effects only
+        int ct = 0;
+        Mlt::Filter *filter = prod->filter(ct);
+        while (filter) {
+            if (filter->property_exists("internal_added")) {
                 if (prod->detach(*filter) == 0) {
                 } else {
                     ct++;
@@ -1517,7 +1571,7 @@ std::shared_ptr<Mlt::Producer> ProjectClip::cloneProducer(const std::shared_ptr<
 std::unique_ptr<Mlt::Producer> ProjectClip::softClone(const char *list)
 {
     QString service = QString::fromLatin1(m_masterProducer->get("mlt_service"));
-    QString resource = QString::fromUtf8(m_masterProducer->get("resource"));
+    QString resource = QDir::cleanPath(QString::fromUtf8(m_masterProducer->get("resource")));
     std::unique_ptr<Mlt::Producer> clone(new Mlt::Producer(pCore->thumbProfile(), service.toUtf8().constData(), resource.toUtf8().constData()));
     Mlt::Filter scaler(pCore->thumbProfile(), "swscale");
     Mlt::Filter converter(pCore->getProjectProfile(), "avcolor_space");
@@ -1533,7 +1587,7 @@ std::unique_ptr<Mlt::Producer> ProjectClip::getClone()
 {
     const char *list = ClipController::getPassPropertiesList();
     QString service = QString::fromLatin1(m_masterProducer->get("mlt_service"));
-    QString resource = QString::fromUtf8(m_masterProducer->get("resource"));
+    QString resource = QDir::cleanPath(QString::fromUtf8(m_masterProducer->get("resource")));
     std::unique_ptr<Mlt::Producer> clone(new Mlt::Producer(m_masterProducer->get_profile(), service.toUtf8().constData(), resource.toUtf8().constData()));
     Mlt::Properties original(m_masterProducer->get_properties());
     Mlt::Properties cloneProps(clone->get_properties());
@@ -1771,6 +1825,7 @@ void ProjectClip::setProperties(const QMap<QString, QString> &properties, bool r
         ObjectId oid(KdenliveObjectType::BinClip, m_binId.toInt(), QUuid());
         if (value.isEmpty() || value == QLatin1String("-")) {
             // reset proxy
+            m_usesProxy = false;
             if (pCore->taskManager.hasPendingJob(oid, AbstractTask::PROXYJOB)) {
                 // The proxy clip is being created, abort
                 pCore->taskManager.discardJobs(oid, AbstractTask::PROXYJOB);
@@ -1778,7 +1833,7 @@ void ProjectClip::setProperties(const QMap<QString, QString> &properties, bool r
                 reload = true;
                 refreshOnly = false;
                 // Restore original url
-                QString resource = getProducerProperty(QStringLiteral("kdenlive:originalurl"));
+                const QString resource = QDir::cleanPath(getProducerProperty(QStringLiteral("kdenlive:originalurl")));
                 if (!resource.isEmpty()) {
                     setProducerProperty(QStringLiteral("resource"), resource);
                 }
@@ -1863,6 +1918,7 @@ void ProjectClip::setProperties(const QMap<QString, QString> &properties, bool r
     if (reload) {
         // producer has changed, refresh monitor and thumbnail
         if (hasProxy()) {
+            // Disable proxy and start new one
             ObjectId oid(KdenliveObjectType::BinClip, m_binId.toInt(), QUuid());
             pCore->taskManager.discardJobs(oid, AbstractTask::PROXYJOB);
             setProducerProperty(QStringLiteral("_overwriteproxy"), 1);
@@ -2051,10 +2107,22 @@ const QVariant ProjectClip::getData(DataType type) const
         if (m_clipStatus == FileStatus::StatusWaiting) {
             return QVariant("view-refresh");
         }
-        if (m_properties && m_properties->get_int("meta.media.variable_frame_rate")) {
+        if ((m_clipType == ClipType::Video || m_clipType == ClipType::AV) && m_properties && m_properties->get_int("meta.media.variable_frame_rate")) {
             return QVariant("emblem-warning");
         }
         return m_effectStack && m_effectStack->hasEffects() > 0 ? QVariant("tools-wizard") : QVariant();
+    case AbstractProjectItem::DataFPS: {
+        // FPS display only useful for AV clips
+        if (m_clipType != ClipType::Video && m_clipType != ClipType::AV) {
+            return QVariant();
+        }
+        // we have an AV clip
+        const auto fps = fpsInfo();
+        if (fps.first <= 0 || fps.second <= 0) {
+            return QVariant();
+        }
+        return QVariant(static_cast<double>(fps.first) / fps.second);
+    }
     default:
         return AbstractProjectItem::getData(type);
     }
@@ -2076,6 +2144,13 @@ int ProjectClip::audioChannels(int stream) const
     return audioInfo()->channels(stream);
 }
 
+void ProjectClip::discardVideoThumbs()
+{
+    m_uuid = QUuid::createUuid();
+    m_thumbXml.clear();
+    ThumbnailCache::get()->invalidateThumbsForClip(m_binId);
+}
+
 void ProjectClip::discardAudioThumb(bool recreate)
 {
     if (!m_audioInfo || pCore->projectItemModel()->closing) {
@@ -2086,22 +2161,17 @@ void ProjectClip::discardAudioThumb(bool recreate)
     const QList<int> streams = m_audioInfo->streams().keys();
     // Delete audio thumbnail data
     for (const int &st : streams) {
-        audioThumbPath = getAudioThumbPath(st);
-        if (!audioThumbPath.isEmpty()) {
-            QFile::remove(audioThumbPath);
+        // Delete stored thumbnail
+        if (recreate || m_clipType != ClipType::Timeline) {
+            audioThumbPath = getAudioThumbPath(st);
+            if (!audioThumbPath.isEmpty()) {
+                QFile::remove(audioThumbPath);
+            }
         }
         // Clear audio cache
         QString key = QStringLiteral("%1:%2").arg(m_binId).arg(st);
         pCore->audioThumbCache.insert(key, QByteArray("-"));
     }
-    // Delete thumbnail
-    for (const int &st : streams) {
-        audioThumbPath = getAudioThumbPath(st);
-        if (!audioThumbPath.isEmpty()) {
-            QFile::remove(audioThumbPath);
-        }
-    }
-
     resetProducerProperty(QStringLiteral("kdenlive:audio_max"));
     m_audioThumbCreated = false;
     refreshAudioInfo();
@@ -2294,7 +2364,6 @@ void ProjectClip::refreshBounds()
 {
     QVector<QPoint> boundaries;
     uint currentCount = 0;
-    int lastUsedPos = 0;
     const QUuid uuid = pCore->currentTimelineId();
     if (m_registeredClipsByUuid.contains(uuid)) {
         const QList<int> clips = m_registeredClipsByUuid.value(uuid);
@@ -2304,7 +2373,6 @@ void ProjectClip::refreshBounds()
             QPoint point = timeline->getClipInDuration(c);
             if (!boundaries.contains(point)) {
                 boundaries << point;
-                lastUsedPos = qMax(lastUsedPos, point.x() + point.y());
             }
         }
     }
@@ -2489,9 +2557,9 @@ void ProjectClip::copyTimeWarpProducers(const QDir sequenceFolder, bool copy)
             const QString service(warp.second->get("mlt_service"));
             QString path;
             bool isTimeWarp = false;
-            const QString resource(warp.second->get("resource"));
+            const QString resource(QDir::cleanPath(warp.second->get("resource")));
             if (service == QLatin1String("timewarp")) {
-                path = warp.second->get("warp_resource");
+                path = QDir::cleanPath(warp.second->get("warp_resource"));
                 isTimeWarp = true;
             } else {
                 path = resource;
@@ -2782,7 +2850,7 @@ int16_t ProjectClip::getAudioMax(const int streamIdx) const
 QVector<int16_t> ProjectClip::audioFrameCache(const int streamIdx) const
 {
     const QString key = QStringLiteral("_kdenlive:audio%1").arg(streamIdx);
-    if (m_masterProducer->get_data(key.toUtf8().constData())) {
+    if (m_masterProducer->property_exists(key.toUtf8().constData())) {
         const auto audioData = *static_cast<QVector<int16_t> *>(m_masterProducer->get_data(key.toUtf8().constData()));
         return audioData;
     }
@@ -2838,7 +2906,7 @@ void ProjectClip::setClipStatus(FileStatus::ClipStatus status)
     if (status == FileStatus::StatusMissing && hasProxy()) {
         // Proxy is broken. revert to original url
         setProducerProperty(QStringLiteral("kdenlive:proxy"), QStringLiteral("-"));
-        setProducerProperty(QStringLiteral("resource"), getProducerProperty("kdenlive:originalurl"));
+        setProducerProperty(QStringLiteral("resource"), QDir::cleanPath(getProducerProperty("kdenlive:originalurl")));
         status = FileStatus::StatusReady;
     }
     FileStatus::ClipStatus previousStatus = m_clipStatus;
@@ -3091,7 +3159,7 @@ void ProjectClip::setInvalid()
 void ProjectClip::updateProxyProducer(const QString &path)
 {
     resetProducerProperty(QStringLiteral("_overwriteproxy"));
-    setProducerProperty(QStringLiteral("resource"), path);
+    setProducerProperty(QStringLiteral("resource"), QDir::cleanPath(path));
     reloadProducer(false, true);
 }
 
@@ -3228,19 +3296,25 @@ size_t ProjectClip::sequenceFrameDuration(const QUuid &)
     return frameDuration();
 }
 
-bool ProjectClip::hasAlpha()
+bool ProjectClip::hasAlpha() const
 {
-    const QStringList alphaFormats = {QLatin1String("argb"), QLatin1String("abgr"), QLatin1String("bgra"), QLatin1String("rgba"),
-                                      QLatin1String("gbra"), QLatin1String("yuva"), QLatin1String("ya")};
-    int vindex = m_properties->get_int("video_index");
-    const QString codecInfo = QStringLiteral("meta.media.%1.codec.pix_fmt").arg(vindex);
-    const QString selected = getProducerProperty(codecInfo);
-    if (selected.isEmpty()) {
+    if (m_clipType == ClipType::Audio || m_clipType == ClipType::Color || m_clipType == ClipType::Timeline) {
         return false;
     }
-    for (auto &f : alphaFormats) {
-        if (selected.startsWith(f)) {
-            return true;
+    if (m_clipType == ClipType::Text || m_clipType == ClipType::TextTemplate || m_clipType == ClipType::Image || m_clipType == ClipType::Animation) {
+        return true;
+    }
+    if (m_clipType == ClipType::AV || m_clipType == ClipType::Video) {
+        const QStringList alphaFormats = {QLatin1String("argb"), QLatin1String("abgr"), QLatin1String("bgra"), QLatin1String("rgba"),
+                                          QLatin1String("gbra"), QLatin1String("yuva"), QLatin1String("ya")};
+        const QString codecInfo = videoCodecProperty(QStringLiteral("pix_fmt"));
+        if (codecInfo.isEmpty() || !codecInfo.contains(QLatin1Char('a'))) {
+            return false;
+        }
+        for (auto &f : alphaFormats) {
+            if (codecInfo.startsWith(f)) {
+                return true;
+            }
         }
     }
     return false;
@@ -3324,7 +3398,6 @@ void ProjectClip::loadMasks(const QString &maskData)
         return;
     }
     auto list = json.array();
-    int ix = 0;
     for (const auto &entry : std::as_const(list)) {
         if (!entry.isObject()) {
             qDebug() << "Warning : Skipping invalid mask data";
@@ -3347,7 +3420,6 @@ void ProjectClip::loadMasks(const QString &maskData)
             mask.isValid = false;
         }
         m_masks.append(mask);
-        ix++;
     }
     Q_EMIT masksUpdated();
 }
@@ -3355,4 +3427,9 @@ void ProjectClip::loadMasks(const QString &maskData)
 bool ProjectClip::audioSynced() const
 {
     return true;
+}
+
+void ProjectClip::markAudioDirty()
+{
+    // Not relevant for normal clips, only for sequences
 }

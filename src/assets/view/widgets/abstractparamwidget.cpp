@@ -11,23 +11,21 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "clickablelabelwidget.hpp"
 #include "coloreditwidget.hpp"
 #include "curves/bezier/beziersplineeditor.h"
-#include "curves/cubic/kis_cubic_curve.h"
 #include "curves/cubic/kis_curve_widget.h"
 #include "curves/curveparamwidget.h"
 #include "doubleparamwidget.hpp"
 #include "effectbuttonsparamwidget.hpp"
 #include "fontparamwidget.hpp"
 #include "geometryeditwidget.hpp"
+#include "gradienteditwidget.hpp"
 #include "hideparamwidget.hpp"
 #include "keyframecontainer.hpp"
 #include "keywordparamwidget.hpp"
 #include "listdependencyparamwidget.h"
 #include "listparamwidget.h"
-#include "lumaliftgainparam.hpp"
 #include "multiswitchparamwidget.hpp"
 #include "pointparamwidget.hpp"
 #include "positioneditwidget.hpp"
-#include "shadereditorwidget.h"
 #include "slidewidget.hpp"
 #include "switchparamwidget.hpp"
 #include "urllistparamwidget.h"
@@ -107,8 +105,8 @@ std::pair<AbstractParamWidget *, KeyframeContainer *> AbstractParamWidget::const
     case ParamType::FakePoint:
         widget = new PointParamWidget(model, index, parent);
         break;
-    case ParamType::Geometry:
     case ParamType::FakeRect:
+    case ParamType::Geometry:
         widget = new GeometryEditWidget(model, index, frameSize, parent, layout);
         break;
     case ParamType::Position:
@@ -137,7 +135,8 @@ std::pair<AbstractParamWidget *, KeyframeContainer *> AbstractParamWidget::const
         widget = new Widget_t(model, index, parent);
         break;
     }
-    case ParamType::Curve: {
+    case ParamType::Curve:
+    case ParamType::AvCurve: {
         using Widget_t = CurveParamWidget<KisCurveWidget>;
         widget = new Widget_t(model, index, parent);
         break;
@@ -162,8 +161,8 @@ std::pair<AbstractParamWidget *, KeyframeContainer *> AbstractParamWidget::const
         widget = new KeywordParamWidget(model, index, parent);
         break;
     }
-    case ParamType::ShaderEditor: {
-        widget = new ShaderEditorWidget(model, index, parent);
+    case ParamType::GradientEditor: {
+        widget = new GradientEditWidget(model, index, parent);
         break;
     }
     default:

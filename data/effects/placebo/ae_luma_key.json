@@ -1,0 +1,52 @@
+{
+  "matchName": "ADBE Luma Key",
+  "effectId": "ae.luma_key",
+  "displayName": "AE Luma Key",
+  "description": "GPU luminance keying",
+  "author": "D-Ogi",
+  "category": "Obsolete",
+  "status": "implemented",
+  "shader": "//!PARAM threshold\n//!DESC Threshold\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n128.0\n\n//!PARAM feather\n//!DESC Feather\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n0.0\n\n//!PARAM edge_thin\n//!DESC Edge Thin\n//!TYPE DYNAMIC float\n//!MINIMUM -10.0\n//!MAXIMUM 10.0\n0.0\n\n//!PARAM edge_feather\n//!DESC Edge Feather\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 10.0\n0.0\n\n//!HOOK MAIN\n//!BIND HOOKED\n//!DESC AE Luma Key\n\nvec4 hook() {\n    vec4 color = HOOKED_texOff(vec2(0.0));\n    float luma = dot(color.rgb, vec3(0.2126, 0.7152, 0.0722));\n    float thresh = threshold / 255.0;\n    float feath = max(feather / 255.0, 0.001);\n    float key = smoothstep(thresh - feath * 0.5, thresh + feath * 0.5, luma);\n    // Edge thin: positive shrinks matte, negative expands\n    if (abs(edge_thin) > 0.001) {\n        float thin = edge_thin / 10.0;\n        key = clamp(key + thin * (1.0 - key), 0.0, 1.0);\n    }\n    // Edge feather: blur matte edges\n    if (edge_feather > 0.001) {\n        float ef = edge_feather / 10.0;\n        key = smoothstep(0.5 - ef, 0.5 + ef, key);\n    }\n    color.a *= key;\n    return color;\n}\n",
+  "params": [
+    {
+      "name": "threshold",
+      "displayName": "Threshold",
+      "type": "animated",
+      "min": 0,
+      "max": 255,
+      "default": 128,
+      "decimals": 0,
+      "suffix": ""
+    },
+    {
+      "name": "feather",
+      "displayName": "Feather",
+      "type": "animated",
+      "min": 0,
+      "max": 255,
+      "default": 0,
+      "decimals": 0,
+      "suffix": ""
+    },
+    {
+      "name": "edge_thin",
+      "displayName": "Edge Thin",
+      "type": "animated",
+      "min": -10,
+      "max": 10,
+      "default": 0,
+      "decimals": 1,
+      "suffix": ""
+    },
+    {
+      "name": "edge_feather",
+      "displayName": "Edge Feather",
+      "type": "animated",
+      "min": 0,
+      "max": 10,
+      "default": 0,
+      "decimals": 1,
+      "suffix": ""
+    }
+  ]
+}

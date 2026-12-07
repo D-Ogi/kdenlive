@@ -1,0 +1,22 @@
+{
+  "matchName": "ADBE Sharpen",
+  "effectId": "ae.sharpen",
+  "displayName": "AE Sharpen",
+  "description": "GPU sharpening. Enhances edge contrast using Laplacian convolution.",
+  "author": "D-Ogi",
+  "category": "Blur & Sharpen",
+  "status": "implemented",
+  "shader": "//!PARAM sharpen_amount\n//!DESC Sharpen Amount\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 500.0\n0.0\n\n//!HOOK MAIN\n//!BIND HOOKED\n//!DESC AE Sharpen\n\nvec4 hook() {\n    vec4 center = HOOKED_texOff(vec2(0.0));\n    vec4 top    = HOOKED_texOff(vec2(0.0, -1.0));\n    vec4 bottom = HOOKED_texOff(vec2(0.0,  1.0));\n    vec4 left   = HOOKED_texOff(vec2(-1.0, 0.0));\n    vec4 right  = HOOKED_texOff(vec2(1.0,  0.0));\n    float amt = sharpen_amount / 100.0;\n    vec4 sharp = center + amt * (center * 4.0 - top - bottom - left - right);\n    sharp = clamp(sharp, 0.0, 1.0);\n    sharp.a = center.a;\n    return sharp;\n}\n",
+  "params": [
+    {
+      "name": "sharpen_amount",
+      "displayName": "Sharpen Amount",
+      "type": "animated",
+      "min": 0,
+      "max": 500,
+      "default": 0,
+      "decimals": 0,
+      "suffix": ""
+    }
+  ]
+}

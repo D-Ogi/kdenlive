@@ -9,9 +9,7 @@
 #include "abstractparamwidget.hpp"
 #include "curves/keyframe/keyframecurveeditor.h"
 #include "definitions.h"
-#include <QMap>
 #include <QPersistentModelIndex>
-#include <QPointer>
 #include <memory>
 #include <unordered_map>
 
@@ -23,10 +21,8 @@ class KeyframeModelList;
 class QVBoxLayout;
 class QToolButton;
 class QToolBar;
-class QGroupBox;
 class TimecodeDisplay;
 class KSelectAction;
-class ExpressionWidget;
 class KeyframeMonitorHelper;
 class RotatedRectHelper;
 class KDualAction;
@@ -39,18 +35,15 @@ class KeyframeContainer : public QObject
     Q_OBJECT
 
 public:
-    enum ViewMode { TimelineView = 0, CurveEditorView = 1, ExpressionView = 2 };
     explicit KeyframeContainer(std::shared_ptr<AssetParameterModel> model, QModelIndex index, QSize frameSize, QWidget *parent, QFormLayout *layout);
     ~KeyframeContainer() override;
 
     /** @brief Add a new parameter to be managed using the same keyframe viewer. Also handles creation of KeyframeCurveEditor objects */
     void addParameter(const QPersistentModelIndex &index);
-    /** @brief Check all animated params for existing expressions and enable expression mode if any found. Call after all addParameter() calls. */
-    void checkInitialExpressionMode();
     int getPosition() const;
     /** @brief Returns the monitor scene required for this asset
      */
-    MonitorSceneType requiredScene() const;
+    SceneType::MonitorSceneType requiredScene() const;
     /** @brief Show / hide keyframe related widgets
      */
     void showKeyframes(bool enable);
@@ -58,7 +51,7 @@ public:
      */
     bool keyframesVisible() const;
     void resetKeyframes();
-    ViewMode currentViewMode() const;
+    int getCurrentView();
     int minimumHeight() const;
     /** @brief Initialize the needed scene and monitor helper for the effect/asset. Should be called before addParameter when setting up the widget. */
     void initNeededSceneAndHelper();
@@ -103,6 +96,7 @@ private Q_SLOTS:
      */
     void slotSeekToKeyframe(int ix, int offset);
     void slotSeekToPos(int pos);
+    void slotToggleView();
     void monitorSeek(int pos);
 
 private:
@@ -110,14 +104,16 @@ private:
     QModelIndex m_index;
     QWidget *m_parent;
     QToolBar *m_toolbar;
+    QToolButton *m_viewswitch;
     std::shared_ptr<KeyframeModelList> m_keyframes;
     KeyframeView *m_keyframeview;
-    KeyframeMonitorHelper *m_monitorHelper;
+    std::unique_ptr<KeyframeMonitorHelper> m_monitorHelper;
     QTabWidget *m_curveeditorcontainer;
     int m_lastKeyframePos{-1};
     QVector<KeyframeCurveEditor *> m_curveeditorview;
     QStackedWidget *m_editorviewcontainer;
     KDualAction *m_addDeleteAction;
+    KDualAction *m_toggleViewAction;
     QAction *m_centerAction;
     QAction *m_copyAction;
     QAction *m_pasteAction;
@@ -126,7 +122,7 @@ private:
     QAction *m_applyAction;
     KSelectAction *m_selectType;
     TimecodeDisplay *m_time;
-    MonitorSceneType m_neededScene;
+    SceneType::MonitorSceneType m_neededScene;
     bool m_monitorActive{false};
     bool m_isRelative{false};
     QSize m_sourceFrameSize;
@@ -137,24 +133,9 @@ private:
     int m_baseHeight;
     int m_addedHeight;
     QFormLayout *m_layout;
-    QMap<QString, QPointer<QGroupBox>> m_paramGroups; ///< Collapsible groups for shader params
     std::unique_ptr<GeometryWidget> m_geom;
     int m_curveContainerHeight{0};
     int m_fixedHeight{0};
-
-    // View mode: Timeline / Curve Editor / Expression
-    ViewMode m_viewMode{TimelineView};
-    KSelectAction *m_viewSelector{nullptr};
-    QAction *m_timelineViewAction{nullptr};
-    QAction *m_curveViewAction{nullptr};
-    QAction *m_expressionViewAction{nullptr};
-    QToolButton *m_viewswitch{nullptr};
-    void setViewMode(ViewMode mode);
-
-    // Expression support (per-parameter tabs)
-    QTabWidget *m_expressionContainer{nullptr};
-    QVector<ExpressionWidget *> m_expressionWidgets;
-    QVector<QPersistentModelIndex> m_animatedIndices;
 
 Q_SIGNALS:
     void addIndex(QPersistentModelIndex ix);
@@ -168,4 +149,5 @@ Q_SIGNALS:
     void seekToPos(int);
     void activateEffect();
     void updateHeight();
+    void disableCurrentFilter(bool);
 };

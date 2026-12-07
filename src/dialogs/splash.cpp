@@ -9,15 +9,10 @@
 #include "project/projectmanager.h"
 #include <QDebug>
 #include <QFileInfo>
-#include <ki18n_version.h>
 
-#if KI18N_VERSION >= QT_VERSION_CHECK(6, 8, 0)
-#include <KLocalizedQmlContext>
-#else
-#include <KLocalizedContext>
-#endif
 #include <KColorSchemeManager>
 #include <KColorSchemeModel>
+#include <KLocalizedQmlContext>
 #include <KLocalizedString>
 #include <QDir>
 #include <QStandardPaths>
@@ -31,40 +26,26 @@ Splash::Splash(const QString version, const QStringList urls, const QStringList 
     , m_wasUpgraded(wasUpgraded)
 {
     m_engine = new QQmlApplicationEngine(this);
-#if KI18N_VERSION >= QT_VERSION_CHECK(6, 8, 0)
     KLocalization::setupLocalizedContext(m_engine);
-#else
-    m_engine->rootContext()->setContextObject(new KLocalizedContext(this));
-#endif
-    qDebug() << ":::::::::: CREATING SPLASH SCREEN SPLASH";
-    QLocale locale;
+    qDebug() << ":::::::::: CREATING SPLASH SCREEN";
 
-#if KI18N_VERSION >= QT_VERSION_CHECK(6, 6, 0)
-    KConfigGroup cg(KSharedConfig::openConfig(), "UiSettings");
-    const QString theme = cg.readEntry("ColorSchemePath");
-    QString schemeId;
-    int max = KColorSchemeManager::instance()->model()->rowCount();
-    for (int i = 0; i < max; ++i) {
-        QModelIndex index = KColorSchemeManager::instance()->model()->index(i, 0);
-        if ((theme.isEmpty() && index.data(KColorSchemeModel::PathRole).toString().isEmpty()) ||
-            index.data(KColorSchemeModel::PathRole).toString().endsWith(theme)) {
-            KColorSchemeManager::instance()->activateScheme(index);
-            break;
-        }
-    }
-#endif
     QStringList fileNames;
-    QStringList fileDates;
     for (auto &s : urls) {
         QFileInfo info(s);
-        fileNames.append(info.fileName());
-        fileDates.append(locale.toString(info.lastModified(), "dd/MM/yy HH:mm:ss"));
+        fileNames.append(QFileInfo(s).fileName());
     }
+    if (firstRun) {
+        // Default to dark palette on first run
+        switchPalette(true);
+    } else {
+        // Initialize SchemeManager to ensure correct color scheme on start
+        KColorSchemeManager::instance();
+    }
+
     if (showWelcome) {
         bool isPalFps = ProjectManager::getDefaultProjectFormat().endsWith(QLatin1String("_25"));
         m_engine->setInitialProperties({{"version", version},
                                         {"fileNames", fileNames},
-                                        {"fileDates", fileDates},
                                         {"urls", urls},
                                         {"profileIds", profileIds},
                                         {"profileNames", profileNames},
@@ -86,11 +67,11 @@ Splash::Splash(const QString version, const QStringList urls, const QStringList 
         connect(m_rootObject, SIGNAL(openLink(QString)), this, SIGNAL(openLink(QString)));
         connect(m_rootObject, SIGNAL(openTemplate(QString)), this, SIGNAL(openTemplate(QString)));
         connect(m_rootObject, SIGNAL(showWelcome(bool)), this, SLOT(updateWelcomeDisplay(bool)));
-        connect(m_rootObject, SIGNAL(switchPalette(bool)), this, SIGNAL(switchPalette(bool)));
-        connect(m_rootObject, SIGNAL(clearHistory()), this, SIGNAL(clearHistory()));
-        connect(m_rootObject, SIGNAL(clearProfiles()), this, SIGNAL(clearProfiles()));
-        connect(m_rootObject, SIGNAL(forgetFile(QString)), this, SIGNAL(forgetFile(QString)));
-        connect(m_rootObject, SIGNAL(forgetProfile(QString)), this, SIGNAL(forgetProfile(QString)));
+        connect(m_rootObject, SIGNAL(switchPalette(bool)), this, SLOT(switchPalette(bool)));
+        connect(m_rootObject, SIGNAL(clearHistory()), this, SLOT(clearHistory()));
+        connect(m_rootObject, SIGNAL(clearProfiles()), this, SLOT(clearProfiles()));
+        connect(m_rootObject, SIGNAL(forgetFile(QString)), this, SLOT(forgetFile(QString)));
+        connect(m_rootObject, SIGNAL(forgetProfile(QString)), this, SLOT(forgetProfile(QString)));
 
         // All signals should also trigger a release lock
         connect(m_rootObject, SIGNAL(resetConfig()), this, SIGNAL(resetConfig()));
@@ -118,11 +99,32 @@ Splash::Splash(const QString version, const QStringList urls, const QStringList 
         }
     }
     qApp->processEvents(QEventLoop::AllEvents);
+    m_datesCheck = QtConcurrent::run(&Splash::calculateDates, this, urls);
+}
+
+Splash::~Splash()
+{
+    m_datesCheck.cancel();
+    m_datesCheck.waitForFinished();
 }
 
 bool Splash::welcomeDisplayed() const
 {
     return m_showWelcome;
+}
+
+void Splash::calculateDates(QPromise<int> &promise, const QStringList filesList) const
+{
+    QLocale locale;
+    int ix = 0;
+    for (auto &s : filesList) {
+        if (promise.isCanceled()) {
+            return; // Exit cleanly
+        }
+        QMetaObject::invokeMethod(m_rootObject, "updateDate", Q_ARG(QVariant, ix),
+                                  Q_ARG(QVariant, locale.toString(QFileInfo(s).lastModified(), "dd/MM/yy HH:mm")));
+        ix++;
+    }
 }
 
 bool Splash::hasCrashRecovery() const
@@ -145,6 +147,12 @@ void Splash::updateWelcomeDisplay(bool show)
     KdenliveSettings::setShowWelcome(show);
 }
 
+void Splash::hideSplash()
+{
+    QMetaObject::invokeMethod(m_rootObject, "hideWindow");
+    m_datesCheck.cancel();
+}
+
 void Splash::fadeOutAndDelete()
 {
     QMetaObject::invokeMethod(m_rootObject, "close");
@@ -162,8 +170,59 @@ void Splash::setReady()
     QMetaObject::invokeMethod(m_rootObject, "enableActions");
 }
 
+void Splash::switchPalette(bool dark)
+{
+    KColorSchemeManager::instance()->activateSchemeId(dark ? QStringLiteral("BreezeDark") : QString());
+}
+
 void Splash::showProgressMessage(const QString &message, int)
 {
     QMetaObject::invokeMethod(m_rootObject, "displayProgress", Qt::DirectConnection, Q_ARG(QVariant, message));
     qApp->processEvents();
+}
+
+void Splash::clearHistory()
+{
+    KConfigGroup history(KSharedConfig::openConfig(), "Recent Files");
+    history.deleteGroup();
+}
+
+void Splash::forgetFile(const QString &path)
+{
+    KConfigGroup history(KSharedConfig::openConfig(), "Recent Files");
+    auto entries = history.entryMap();
+    QString entryName;
+    for (auto i = entries.cbegin(), end = entries.cend(); i != end; ++i) {
+        if (i.value() == path) {
+            entryName = i.key();
+            break;
+        }
+    }
+    if (!entryName.isEmpty()) {
+        history.deleteEntry(entryName);
+        entryName.replace(QStringLiteral("File"), QStringLiteral("Name"));
+        history.deleteEntry(entryName);
+    }
+}
+
+void Splash::forgetProfile(const QString &path)
+{
+    KConfigGroup history(KSharedConfig::openConfig(), "Recent Profiles");
+    QStringList profileIds = history.readEntry("recentProfiles").split(QLatin1Char(','));
+    QStringList profileNames = history.readEntry("recentProfileNames").split(QLatin1Char(','));
+    int ix = profileIds.indexOf(path);
+    if (ix > -1) {
+        profileIds.removeAt(ix);
+        if (profileNames.size() > ix) {
+            profileNames.removeAt(ix);
+        }
+        history.writeEntry("recentProfiles", profileIds);
+        history.writeEntry("recentProfileNames", profileNames);
+    }
+}
+
+void Splash::clearProfiles()
+{
+    KConfigGroup history(KSharedConfig::openConfig(), "Recent Profiles");
+    history.deleteGroup();
 }

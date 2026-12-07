@@ -9,7 +9,6 @@
 #include "../monitormanager.h"
 #include "core.h"
 #include "kdenlivesettings.h"
-#include "profiles/profilemodel.hpp"
 
 #include <QAction>
 #include <QFontDatabase>
@@ -23,7 +22,8 @@
 
 #include <cmath>
 
-#include <mlt++/Mlt.h>
+#include <mlt++/MltFilter.h>
+#include <mlt++/MltFrame.h>
 
 // Code borrowed from Shotcut's audiospectum by Brian Matherly <code@brianmatherly.com> (GPL)
 
@@ -391,8 +391,8 @@ void AudioGraphSpectrum::refreshPixmap()
 void AudioGraphSpectrum::refreshScope(const QSize & /*size*/, bool /*full*/)
 {
     SharedFrame sFrame;
-    while (m_queue.count() > 0) {
-        sFrame = m_queue.pop();
+    // The queue can be cleared from the GUI thread meanwhile, so don't block on pop()
+    while (m_queue.tryPop(sFrame)) {
         if (sFrame.is_valid() && sFrame.get_audio_samples() > 0) {
             mlt_audio_format format = mlt_audio_s16;
             int channels = sFrame.get_audio_channels();

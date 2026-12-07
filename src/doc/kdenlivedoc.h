@@ -8,7 +8,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
  *  @brief Represents a kdenlive project file
  *
  *  Instances of KdenliveDoc classes are created by void MainWindow::newFile(bool showProjectSettings, bool force)
-*/
+ */
 
 #pragma once
 
@@ -23,10 +23,8 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <qdom.h>
 
 #include <kautosavefile.h>
-#include "../bin/model/subtitlemodel.hpp"
 
 #include "definitions.h"
-#include "utils/gentime.h"
 #include "utils/timecode.h"
 
 class MainWindow;
@@ -35,52 +33,24 @@ class ProjectClip;
 class MarkerListModel;
 class Render;
 class ProfileParam;
-class SubtitleModel;
 class MarkerSortModel;
+class TimelineItemModel;
 
 class QUndoGroup;
 class QUndoCommand;
 class DocUndoStack;
+class DocOpenResult;
 
 namespace Mlt {
 class Profile;
-}
+class Properties;
+} // namespace Mlt
 
 /** Object returned by KdenliveDoc::Open(), containing a pointer to a KdenliveDoc
  * (if successful) and also additional information about whether the doc was
  * modified or upgraded, and any error message. If the doc is nullptr, then
  * errorMessage() will return an error string that can be shown to the user.
  */
-class DocOpenResult {
-public:
-    bool isSuccessful() const { return m_succeeded; }
-    bool isAborted() const { return m_aborted; }
-    /** @returns a unique_ptr to the KdenliveDoc, or an empty unique_ptr */
-    std::unique_ptr<KdenliveDoc> getDocument() { return std::move(m_doc); }
-    /** @returns an error message if the doc could not be opened. */
-    QString getError() const { return m_errorMessage; }
-    /** @return true if the doc was upgraded from an older version */
-    bool wasUpgraded() const { return m_upgraded; }
-    /** @return true if the doc was modified by the validator */
-    bool wasModified() const { return m_modified; }
-    void setDocument(std::unique_ptr<KdenliveDoc> doc) {
-        m_doc = std::move(doc);
-        m_succeeded = true;
-    }
-    void setError(const QString &error) { m_errorMessage = error; }
-    void setAborted() { m_aborted = true; }
-    void setUpgraded(bool upgraded) { m_upgraded = upgraded; }
-    void setModified(bool modified) { m_modified = modified; }
-
-private:
-    std::unique_ptr<KdenliveDoc> m_doc;
-    QString m_errorMessage = QString();
-    QString m_notification = QString();
-    bool m_upgraded = false;
-    bool m_modified = false;
-    bool m_succeeded = false;
-    bool m_aborted = false;
-};
 
 class KdenliveDoc : public QObject
 {
@@ -93,12 +63,11 @@ public:
     /** @brief Create a new empty Kdenlive project with the specified profile and requested number of tracks.
      *
      * @param tracks The number of <video, audio> tracks to create in the project.
-    */
+     */
     KdenliveDoc(QString projectFolder, QUndoGroup *undoGroup, const QString &profileName, const QMap<QString, QString> &properties,
                 const QMap<QString, QString> &metadata, const std::pair<int, int> &tracks, int audioChannels, MainWindow *parent = nullptr);
     /** @brief Open an existing Kdenlive project, returning nothing if the project cannot be opened. */
-    static DocOpenResult Open(const QUrl &url, const QString &projectFolder, QUndoGroup *undoGroup,
-                bool recoverCorruption, MainWindow *parent = nullptr);
+    static DocOpenResult Open(const QUrl &url, const QString &projectFolder, QUndoGroup *undoGroup, bool recoverCorruption, MainWindow *parent = nullptr);
     /** @brief Create a dummy project, used for testing. */
     KdenliveDoc(std::shared_ptr<DocUndoStack> undoStack, std::pair<int, int> tracks = {2, 2}, MainWindow *parent = nullptr);
     ~KdenliveDoc() override;
@@ -115,8 +84,6 @@ public:
     int height() const;
     QUrl url() const;
     KAutoSaveFile *m_autosave;
-    /** @brief Whether the project folder should be in the same folder as the project file (var is only used for new projects)*/
-    bool m_sameProjectFolder{false};
     bool m_restoreFromBackup{false};
     Timecode timecode() const;
     std::shared_ptr<DocUndoStack> commandStack();
@@ -142,12 +109,12 @@ public:
      */
     void requestBackup();
 
-    /** @brief Returns the project folder, used to store project temporary files. */
-    QString projectTempFolder() const;
+    /** @brief Returns the project folder, used to store project temporary files, and the storage type */
+    std::pair<QString, ProjectStorageType> projectTempFolder();
     /** @brief Returns the folder used to store project data files (titles, etc).
      *
      * @param newPath If the project file is being moved, this is the new location.
-    */
+     */
     QString projectDataFolder(const QString &newPath = QString()) const;
     /** @brief Returns the folder used to render videos
      *
@@ -260,7 +227,7 @@ public:
     int clipsCount() const;
     int updateClipsCount();
     /** @brief Returns a list of project tags (color / description) */
-    QMap <int, QStringList> getProjectTags() const;
+    QMap<int, QStringList> getProjectTags() const;
     /** @brief Returns the number of audio channels for this project */
     int audioChannels() const;
     /** @brief Ensure we don't have leftover preview chunks (created after last save */
@@ -345,15 +312,17 @@ public:
     /** @brief Returns a list of all external files used in effects (LUT, Masks, etc) */
     const QStringList extractExternalEffectFiles();
     enum RENDERLOCATION { SaveToVideoFolder = 0, SaveToProjectFolder, SaveToCustomFolder, SaveToProjectSubFolder };
+    std::pair<const QString, bool> ensureRelativePath(QString currentPath, const QString &updatedRoot = QString());
 
 protected:
     static int next_id; /// next valid id to assign
+    /** @brief Returns project or custom folder if set for project */
+    const QString folderForProjectFiles() const;
 
 private:
     /** @brief Create a new KdenliveDoc using the provided QDomDocument (an
      * existing project file), used by the Open() named constructor. */
-    KdenliveDoc(const QUrl &url, QDomDocument& newDom, QString projectFolder, QUndoGroup *undoGroup,
-        MainWindow *parent = nullptr);
+    KdenliveDoc(const QUrl &url, QDomDocument &newDom, QString projectFolder, QUndoGroup *undoGroup, MainWindow *parent = nullptr);
     /** @brief Set document default properties using hard-coded values and KdenliveSettings.
      *  @param newDocument true if we are creating a new document, false when opening an existing one
      */
@@ -392,6 +361,7 @@ private:
     QMap<QUuid, QMap<QString, QString>> m_sequenceProperties;
     QUuid m_filteredTimelineUuid;
     QSet<QUuid> m_sequenceThumbsNeedsRefresh;
+    QSet<QString> m_proposedProfiles;
 
     QString m_modifiedDecimalPoint;
     /** @brief A list of guide models for this project (one for each timeline). */
@@ -403,8 +373,10 @@ private:
 
     /** @brief Updates the project folder location entry in the kdenlive file dialogs to point to the current project folder. */
     void updateProjectFolderPlacesEntry();
-    /** @brief Load document properties from the xml file */
-    void loadDocumentProperties();
+    /** @brief Load document properties from the xml file
+        @returns false if we should stop loading the document
+    */
+    bool loadDocumentProperties();
     /** @brief update document properties to reflect a change in the current profile */
     void updateProjectProfile(bool reloadProducers = false, bool reloadThumbs = false);
     /** @brief initialize proxy settings based on hw status */
@@ -412,8 +384,6 @@ private:
     void initProxyAlphaSettings();
 
 public Q_SLOTS:
-    void slotCreateTextTemplateClip(const QString &group, const QString &groupId, QUrl path);
-
     /** @brief Sets the document as modified or up to date.
      *
      * If crash recovery is turned on, a timer calls KdenliveDoc::slotAutoSave() \n
@@ -428,7 +398,7 @@ public Q_SLOTS:
      *
      * The autosave files are in ~/.kde/data/stalefiles/kdenlive/ */
     void slotAutoSave(const QString &scene);
-    void switchProfile(ProfileParam* pf, const QString &clipName);
+    void switchProfile(ProfileParam *pf, const QString &clipName, bool force = false);
 
 private Q_SLOTS:
     void slotModified();
@@ -458,4 +428,37 @@ Q_SIGNALS:
     void removeInvalidUndo(int ix);
     /** @brief Update compositing info */
     void updateCompositionMode(bool);
+};
+
+class DocOpenResult
+{
+public:
+    bool isSuccessful() const { return m_succeeded; }
+    bool isAborted() const { return m_aborted; }
+    /** @returns a unique_ptr to the KdenliveDoc, or an empty unique_ptr */
+    std::unique_ptr<KdenliveDoc> getDocument() { return std::move(m_doc); }
+    /** @returns an error message if the doc could not be opened. */
+    QString getError() const { return m_errorMessage; }
+    /** @return true if the doc was upgraded from an older version */
+    bool wasUpgraded() const { return m_upgraded; }
+    /** @return true if the doc was modified by the validator */
+    bool wasModified() const { return m_modified; }
+    void setDocument(std::unique_ptr<KdenliveDoc> doc)
+    {
+        m_doc = std::move(doc);
+        m_succeeded = true;
+    }
+    void setError(const QString &error) { m_errorMessage = error; }
+    void setAborted() { m_aborted = true; }
+    void setUpgraded(bool upgraded) { m_upgraded = upgraded; }
+    void setModified(bool modified) { m_modified = modified; }
+
+private:
+    std::unique_ptr<KdenliveDoc> m_doc;
+    QString m_errorMessage = QString();
+    QString m_notification = QString();
+    bool m_upgraded = false;
+    bool m_modified = false;
+    bool m_succeeded = false;
+    bool m_aborted = false;
 };

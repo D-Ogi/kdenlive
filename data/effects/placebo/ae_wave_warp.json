@@ -1,0 +1,86 @@
+{
+  "matchName": "ADBE Wave Warp",
+  "effectId": "ae.wave_warp",
+  "displayName": "AE Wave Warp",
+  "description": "GPU wave distortion. 9 wave types with direction, phase, pinning, and antialiasing controls.",
+  "author": "D-Ogi",
+  "category": "Distort",
+  "status": "implemented",
+  "shader": "//!PARAM wave_type\n//!DESC Wave Type\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 8.0\n0.0\n\n//!PARAM wave_height\n//!DESC Wave Height\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 500.0\n10.0\n\n//!PARAM wave_width\n//!DESC Wave Width\n//!TYPE DYNAMIC float\n//!MINIMUM 1.0\n//!MAXIMUM 4000.0\n200.0\n\n//!PARAM direction\n//!DESC Direction\n//!TYPE DYNAMIC float\n//!MINIMUM -3600.0\n//!MAXIMUM 3600.0\n0.0\n\n//!PARAM wave_speed\n//!DESC Wave Speed\n//!TYPE DYNAMIC float\n//!MINIMUM -50.0\n//!MAXIMUM 50.0\n1.0\n\n//!PARAM pinning\n//!DESC Pinning\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 3.0\n0.0\n\n//!PARAM phase\n//!DESC Phase\n//!TYPE DYNAMIC float\n//!MINIMUM -3600.0\n//!MAXIMUM 3600.0\n0.0\n\n//!PARAM antialias\n//!DESC Antialiasing\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 2.0\n0.0\n\n//!HOOK MAIN\n//!BIND HOOKED\n//!DESC AE Wave Warp\n\n/* Hash for noise wave types */\nfloat wh(float x) {\n    return fract(sin(x * 127.1 + 311.7) * 43758.5453);\n}\n\n/* Wave function: returns -1..1 for a given phase in radians */\nfloat wavefn(float t, float wt) {\n    float PI = 3.14159265;\n    float TAU = 6.28318530;\n    if (wt < 0.5) {\n        /* Sine */\n        return sin(t);\n    } else if (wt < 1.5) {\n        /* Square */\n        return sign(sin(t));\n    } else if (wt < 2.5) {\n        /* Triangle */\n        float p = t / TAU;\n        return 4.0 * abs(p - floor(p + 0.75) + 0.25) - 1.0;\n    } else if (wt < 3.5) {\n        /* Sawtooth */\n        float p = t / TAU;\n        return 2.0 * (p - floor(p + 0.5));\n    } else if (wt < 4.5) {\n        /* Circle */\n        float p = mod(t, TAU) / TAU;\n        float x2 = (2.0 * p - 1.0);\n        float r = sqrt(max(1.0 - x2 * x2, 0.0));\n        return (p < 0.5) ? r : -r;\n    } else if (wt < 5.5) {\n        /* Semicircle */\n        float p = mod(t, TAU) / TAU;\n        float x2 = 2.0 * fract(p * 2.0) - 1.0;\n        return sqrt(max(1.0 - x2 * x2, 0.0)) * sign(sin(t));\n    } else if (wt < 6.5) {\n        /* Uncircle */\n        float p = mod(t, TAU) / TAU;\n        float x2 = 2.0 * fract(p * 2.0) - 1.0;\n        float c = 1.0 - sqrt(max(1.0 - x2 * x2, 0.0));\n        return c * sign(sin(t));\n    } else if (wt < 7.5) {\n        /* Noise */\n        float idx = floor(t / TAU);\n        float f = fract(t / TAU);\n        return mix(wh(idx) * 2.0 - 1.0, wh(idx + 1.0) * 2.0 - 1.0, step(0.5, f));\n    } else {\n        /* Smooth Noise */\n        float idx = floor(t / TAU);\n        float f = fract(t / TAU);\n        f = f * f * (3.0 - 2.0 * f);\n        return mix(wh(idx) * 2.0 - 1.0, wh(idx + 1.0) * 2.0 - 1.0, f);\n    }\n}\n\nvec4 hook() {\n    vec2 uv = HOOKED_pos;\n    vec2 px = uv * HOOKED_size;\n    float TAU = 6.28318530;\n    float rad = direction * 0.01745329;\n    /* Wave direction vector (perpendicular to wave fronts) */\n    vec2 dv = vec2(sin(rad), cos(rad));\n    /* Perpendicular: displacement direction */\n    vec2 pv = vec2(cos(rad), -sin(rad));\n    /* Position along wave fronts */\n    float proj = dot(px, dv);\n    /* Phase in radians */\n    float ww = max(wave_width, 1.0);\n    float ph = (proj / ww) * TAU + phase * 0.01745329;\n    /* Compute wave displacement */\n    float w = wavefn(ph, wave_type) * wave_height;\n    /* Pinning: attenuate displacement near edges */\n    if (pinning > 0.5) {\n        float pw = 0.05;\n        float att = 1.0;\n        if (pinning < 1.5) {\n            /* All Edges */\n            att = smoothstep(0.0, pw, uv.x) * smoothstep(0.0, pw, 1.0 - uv.x)\n                * smoothstep(0.0, pw, uv.y) * smoothstep(0.0, pw, 1.0 - uv.y);\n        } else if (pinning < 2.5) {\n            /* Left & Right */\n            att = smoothstep(0.0, pw, uv.x) * smoothstep(0.0, pw, 1.0 - uv.x);\n        } else {\n            /* Top & Bottom */\n            att = smoothstep(0.0, pw, uv.y) * smoothstep(0.0, pw, 1.0 - uv.y);\n        }\n        w *= att;\n    }\n    /* Displace in perpendicular direction */\n    vec2 displaced = uv + pv * w * HOOKED_pt;\n    /* Antialiasing: multi-sample */\n    int aa = int(antialias + 0.5);\n    if (aa < 1) {\n        /* Low: single sample */\n        displaced = clamp(displaced, vec2(0.0), vec2(1.0));\n        return HOOKED_tex(displaced);\n    }\n    /* Medium (1) = 3 samples, High (2) = 5 samples */\n    int ns = (aa < 2) ? 3 : 5;\n    float step_sz = 1.0 / float(ns);\n    vec4 acc = vec4(0.0);\n    for (int s = 0; s < 5; s++) {\n        if (s >= ns) break;\n        float off = (float(s) + 0.5) * step_sz - 0.5;\n        float ph2 = ((proj + off) / ww) * TAU + phase * 0.01745329;\n        float w2 = wavefn(ph2, wave_type) * wave_height;\n        if (pinning > 0.5) {\n            float pw2 = 0.05;\n            float att2 = 1.0;\n            if (pinning < 1.5) {\n                att2 = smoothstep(0.0, pw2, uv.x) * smoothstep(0.0, pw2, 1.0 - uv.x)\n                     * smoothstep(0.0, pw2, uv.y) * smoothstep(0.0, pw2, 1.0 - uv.y);\n            } else if (pinning < 2.5) {\n                att2 = smoothstep(0.0, pw2, uv.x) * smoothstep(0.0, pw2, 1.0 - uv.x);\n            } else {\n                att2 = smoothstep(0.0, pw2, uv.y) * smoothstep(0.0, pw2, 1.0 - uv.y);\n            }\n            w2 *= att2;\n        }\n        vec2 d2 = clamp(uv + pv * w2 * HOOKED_pt, vec2(0.0), vec2(1.0));\n        acc += HOOKED_tex(d2);\n    }\n    return acc / float(ns);\n}\n",
+  "params": [
+    {
+      "name": "wave_type",
+      "displayName": "Wave Type",
+      "type": "list",
+      "default": "0",
+      "paramlist": "0;1;2;3;4;5;6;7;8",
+      "paramlistdisplay": "Sine,Square,Triangle,Sawtooth,Circle,Semicircle,Uncircle,Noise,Smooth Noise"
+    },
+    {
+      "name": "wave_height",
+      "displayName": "Wave Height",
+      "type": "animated",
+      "min": 0,
+      "max": 500,
+      "default": 10,
+      "decimals": 0,
+      "suffix": ""
+    },
+    {
+      "name": "wave_width",
+      "displayName": "Wave Width",
+      "type": "animated",
+      "min": 1,
+      "max": 4000,
+      "default": 200,
+      "decimals": 0,
+      "suffix": ""
+    },
+    {
+      "name": "direction",
+      "displayName": "Direction",
+      "type": "animated",
+      "min": -3600,
+      "max": 3600,
+      "default": 0,
+      "decimals": 1,
+      "suffix": "\u00b0"
+    },
+    {
+      "name": "wave_speed",
+      "displayName": "Wave Speed",
+      "type": "animated",
+      "min": -50,
+      "max": 50,
+      "default": 1,
+      "decimals": 1,
+      "suffix": ""
+    },
+    {
+      "name": "pinning",
+      "displayName": "Pinning",
+      "type": "list",
+      "default": "0",
+      "paramlist": "0;1;2;3",
+      "paramlistdisplay": "Off,All Edges,Left & Right,Top & Bottom"
+    },
+    {
+      "name": "phase",
+      "displayName": "Phase",
+      "type": "animated",
+      "min": -3600,
+      "max": 3600,
+      "default": 0,
+      "decimals": 0,
+      "suffix": "\u00b0"
+    },
+    {
+      "name": "antialias",
+      "displayName": "Antialiasing",
+      "type": "list",
+      "default": "0",
+      "paramlist": "0;1;2",
+      "paramlistdisplay": "Low,Medium,High"
+    }
+  ]
+}

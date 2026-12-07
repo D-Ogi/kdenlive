@@ -3,8 +3,11 @@
     SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 */
 
-import QtQuick 2.15
-import QtQuick.Controls 2.15
+import QtQuick
+
+import org.kde.ki18n
+
+import org.kde.kdenlive as K
 
 Item {
     id: root
@@ -13,12 +16,11 @@ Item {
 
     // default size, but scalable by user
     height: 300; width: 400
-    property double timeScale: 1
+    required property K.MonitorProxy controller
+    property int viewType: K.SceneType.MonitorSceneSplit
     property int duration: 300
-    property int mouseRulerPos: 0
     property int splitterPos
     property rect framesize
-    property real baseUnit: fontMetrics.font.pixelSize * 0.8
     // percentage holds splitter pos relative to the scene percentage
     property double percentage
     property point profile: controller.profile
@@ -27,37 +29,14 @@ Item {
     property double offsety
     property double scalex
     property double scaley
-    property bool captureRightClick: false
-    // Zoombar properties
-    property double zoomStart: 0
-    property double zoomFactor: 1
-    property int zoomOffset: 0
-    property bool showZoomBar: false
     Component.onCompleted: {
-        // adjust monitor image size if audio thumb is displayed
-        controller.rulerHeight = root.zoomOffset
+        controller.rulerHeight = 0
     }
 
     signal qmlMoveSplit()
 
-    function updateClickCapture() {
-        root.captureRightClick = false
-    }
-
-    FontMetrics {
-        id: fontMetrics
-        font.family: "Arial"
-    }
-
     percentage: 0.5
     splitterPos: this.width / 2
-
-    onDurationChanged: {
-        clipMonitorRuler.updateRuler()
-    }
-    onWidthChanged: {
-        clipMonitorRuler.updateRuler()
-    }
 
     MouseArea {
         width: root.width; height: root.height
@@ -66,10 +45,9 @@ Item {
         cursorShape: Qt.SizeHorCursor
         acceptedButtons: Qt.LeftButton
         onWheel: wheel => {
-            controller.seek(wheel.angleDelta.x + wheel.angleDelta.y, wheel.modifiers)
+            root.controller.seek(wheel.angleDelta.x + wheel.angleDelta.y, wheel.modifiers)
         }
         onPressed: {
-            root.captureRightClick = true
             root.percentage = (mouseX - (root.width - (root.profile.x * root.scalex)) / 2) / (root.profile.x * root.scalex)
             root.splitterPos = mouseX
             root.qmlMoveSplit()
@@ -82,9 +60,6 @@ Item {
             }
             timer.restart()
             splitter.visible = true
-        }
-        onReleased: {
-            root.captureRightClick = false
         }
         //onEntered: { splitter.visible = true }
         onExited: { splitter.visible = false }
@@ -99,7 +74,7 @@ Item {
         color: "red"
         visible: false
         Text {
-            text: i18n("Effect")
+            text: KI18n.i18n("Effect")
             color: "red"
             anchors {
                 right: parent.left
@@ -109,14 +84,16 @@ Item {
             }
         }
     }
-    MonitorRuler {
+    K.MonitorRuler {
         id: clipMonitorRuler
         anchors {
             left: root.left
             right: root.right
             bottom: root.bottom
         }
-        height: controller.rulerHeight
+        height: root.controller.rulerHeight
+        monitorController: root.controller
+        duration: root.duration
     }
 
     Timer {

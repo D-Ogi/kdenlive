@@ -6,17 +6,11 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 
 #include "scenesplittask.h"
 #include "bin/bin.h"
-#include "bin/clipcreator.hpp"
-#include "bin/model/markerlistmodel.hpp"
 #include "bin/projectclip.h"
 #include "bin/projectfolder.h"
 #include "bin/projectitemmodel.h"
 #include "core.h"
-#include "doc/kdenlivedoc.h"
-#include "kdenlive_debug.h"
 #include "kdenlivesettings.h"
-#include "macros.hpp"
-#include "mainwindow.h"
 #include "ui_scenecutdialog_ui.h"
 
 #include <QJsonArray>
@@ -144,7 +138,7 @@ void SceneSplitTask::run()
                               source,
                               QStringLiteral("-filter:v"),
                               QStringLiteral("select='gt(scene,%1)',showinfo").arg(m_threshold),
-                              QStringLiteral("-vsync"),
+                              QStringLiteral("-fps_mode"),
                               QStringLiteral("vfr"),
                               QStringLiteral("-f"),
                               QStringLiteral("null"),

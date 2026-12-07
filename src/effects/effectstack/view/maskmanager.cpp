@@ -40,7 +40,6 @@
 
 #include <KIconEffect>
 #include <KMessageBox>
-#include <utility>
 
 MaskManager::MaskManager(QWidget *parent)
     : QWidget(parent)
@@ -132,14 +131,11 @@ MaskManager::MaskManager(QWidget *parent)
         Q_EMIT progressUpdate(progress, false);
         samProgress->setVisible(visible);
         buttonAbort->setVisible(visible);
-        // Forward progress to monitor QML for span visualization
-        pCore->getMonitor(Kdenlive::ClipMonitor)->getControllerProxy()->setMaskProgress(visible ? progress : -1);
     });
     connect(m_maskHelper, &AutomaskHelper::samJobFinished, this, [this]() {
         buttonPreview->setChecked(false);
         buttonEdit->setChecked(false);
         maskTools->setCurrentIndex(0);
-        pCore->getMonitor(Kdenlive::ClipMonitor)->getControllerProxy()->setMaskProgress(-1);
         disconnectMonitor();
     });
     connect(m_maskHelper, &AutomaskHelper::processCrashed, this, [this](QString errorMessage) {
@@ -148,8 +144,7 @@ MaskManager::MaskManager(QWidget *parent)
         buttonPreview->setChecked(false);
         buttonEdit->setChecked(false);
         maskTools->setCurrentIndex(0);
-        clipMon->getControllerProxy()->setMaskProgress(-1);
-        Q_EMIT pCore->processInvalidFilter(QString(), i18n("Mask plugin crashed"), errorMessage);
+        pCore->processInvalidFilter(QString(), i18n("Mask plugin crashed"), errorMessage);
         disconnectMonitor();
     });
     connect(buttonStop, &QPushButton::clicked, m_maskHelper, &AutomaskHelper::abortJob);
@@ -231,14 +226,9 @@ bool MaskManager::initMaskMode(bool autoAdd, bool editMode)
         connect(clipMon, &Monitor::moveMonitorControlPoint, this, &MaskManager::moveControlPoint, Qt::UniqueConnection);
         connect(clipMon, &Monitor::addMonitorControlPoint, this, &MaskManager::addControlPoint, Qt::UniqueConnection);
         connect(clipMon, &Monitor::addMonitorControlRect, this, &MaskManager::addControlRect, Qt::UniqueConnection);
-        connect(clipMon, &Monitor::addMonitorControlStroke, this, &MaskManager::addControlStroke, Qt::UniqueConnection);
-        connect(clipMon, &Monitor::maskUndoAction, this, &MaskManager::undoMaskAction, Qt::UniqueConnection);
-        connect(clipMon, &Monitor::maskRedoAction, this, &MaskManager::redoMaskAction, Qt::UniqueConnection);
         connect(clipMon, &Monitor::disablePreviewMask, this, &MaskManager::abortPreviewByMonitor, Qt::UniqueConnection);
         connect(pCore->getMonitor(Kdenlive::ClipMonitor)->getControllerProxy(), &MonitorProxy::positionChanged, m_maskHelper, &AutomaskHelper::monitorSeek,
                 Qt::UniqueConnection);
-        connect(pCore->getMonitor(Kdenlive::ClipMonitor)->getControllerProxy(), &MonitorProxy::maskOverlayModeChanged, m_maskHelper,
-                &AutomaskHelper::updateMaskParams, Qt::UniqueConnection);
         m_connected = true;
     }
     clipMon->abortPreviewMask();
@@ -324,7 +314,7 @@ void MaskManager::exportFrames(bool autoAdd, bool editMode)
             const QString maskFile = maskTree->currentItem()->data(0, MASKFILE).toString();
             clipMon->previewMask(binId, maskFile, zone.x(), zone.y(), MaskModeType::MaskInput);
         } else {
-            clipMon->loadQmlScene(MonitorSceneAutoMask);
+            clipMon->loadQmlScene(SceneType::MonitorSceneAutoMask);
             clipMon->getControllerProxy()->setMaskMode(MaskModeType::MaskInput);
         }
         m_maskHelper->launchSam(previewFolder, clipMon->getZoneStart(), m_owner, autoAdd, zone.x());
@@ -340,9 +330,15 @@ void MaskManager::exportFrames(bool autoAdd, bool editMode)
 
 void MaskManager::addControlPoint(int position, QSize frameSize, int xPos, int yPos, bool extend, bool exclude)
 {
+    if (position < m_zone.x()) {
+        qDebug() << "/// POSITION OUTSIDE ZONE!!!";
+    }
     position -= m_zone.x();
     if (!QFile::exists(m_maskFolder.absoluteFilePath(QStringLiteral("source-frames/%1.jpg").arg(position, 5, 10, QLatin1Char('0'))))) {
-        m_maskHelper->showMessage(i18n("Missing source frames"));
+        // Frame has not been extracted
+        qDebug() << "/// FILE FOR FRAME: " << position
+                 << " DOES NOT EXIST:" << m_maskFolder.absoluteFilePath(QStringLiteral("source-frames/%1.jpg").arg(position, 5, 10, QLatin1Char('0')));
+        Q_EMIT m_maskHelper->showMessage(i18n("Missing source frames"));
         return;
     }
     m_maskHelper->addMonitorControlPoint(position, frameSize, xPos, yPos, extend, exclude);
@@ -350,8 +346,14 @@ void MaskManager::addControlPoint(int position, QSize frameSize, int xPos, int y
 
 void MaskManager::moveControlPoint(int ix, int position, QSize frameSize, int xPos, int yPos)
 {
+    if (position < m_zone.x()) {
+        qDebug() << "/// POSITION OUTSIDE ZONE!!!";
+    }
     position -= m_zone.x();
     if (!QFile::exists(m_maskFolder.absoluteFilePath(QStringLiteral("source-frames/%1.jpg").arg(position, 5, 10, QLatin1Char('0'))))) {
+        // Frame has not been extracted
+        qDebug() << "/// FILE FOR FRAME: " << position
+                 << " DOES NOT EXIST:" << m_maskFolder.absoluteFilePath(QStringLiteral("%1.jpg").arg(position, 5, 10, QLatin1Char('0')));
         return;
     }
     m_maskHelper->moveMonitorControlPoint(ix, position, frameSize, xPos, yPos);
@@ -359,31 +361,17 @@ void MaskManager::moveControlPoint(int ix, int position, QSize frameSize, int xP
 
 void MaskManager::addControlRect(int position, QSize frameSize, const QRect rect, bool extend)
 {
+    if (position < m_zone.x()) {
+        qDebug() << "/// POSITION OUTSIDE ZONE!!!";
+    }
     position -= m_zone.x();
     if (!QFile::exists(m_maskFolder.absoluteFilePath(QStringLiteral("source-frames/%1.jpg").arg(position, 5, 10, QLatin1Char('0'))))) {
+        // Frame has not been extracted
+        qDebug() << "/// FILE FOR FRAME: " << position
+                 << " DOES NOT EXIST:" << m_maskFolder.absoluteFilePath(QStringLiteral("%1.jpg").arg(position, 5, 10, QLatin1Char('0')));
         return;
     }
     m_maskHelper->addMonitorControlRect(position, frameSize, rect, extend);
-}
-
-void MaskManager::addControlStroke(int position, QSize frameSize, const QList<QPoint> &points, bool isExclude)
-{
-    position -= m_zone.x();
-    if (!QFile::exists(m_maskFolder.absoluteFilePath(QStringLiteral("source-frames/%1.jpg").arg(position, 5, 10, QLatin1Char('0'))))) {
-        m_maskHelper->showMessage(i18n("Missing source frames"));
-        return;
-    }
-    m_maskHelper->addMonitorControlStroke(position, frameSize, points, isExclude);
-}
-
-void MaskManager::undoMaskAction()
-{
-    m_maskHelper->undoAction();
-}
-
-void MaskManager::redoMaskAction()
-{
-    m_maskHelper->redoAction();
 }
 
 std::shared_ptr<ProjectClip> MaskManager::getOwnerClip()
@@ -516,9 +504,9 @@ void MaskManager::loadMasks()
 
 void MaskManager::previewMask(bool show)
 {
+    Monitor *clipMon = pCore->getMonitor(Kdenlive::ClipMonitor);
+    Q_ASSERT(clipMon != nullptr);
     if (!m_connected) {
-        Monitor *clipMon = pCore->getMonitor(Kdenlive::ClipMonitor);
-        Q_ASSERT(clipMon != nullptr);
         connect(clipMon, &Monitor::generateMask, this, &MaskManager::generateMask, Qt::QueuedConnection);
         connect(clipMon, &Monitor::addMonitorControlPoint, this, &MaskManager::addControlPoint, Qt::UniqueConnection);
         connect(clipMon, &Monitor::disablePreviewMask, this, &MaskManager::abortPreviewByMonitor, Qt::UniqueConnection);
@@ -528,17 +516,21 @@ void MaskManager::previewMask(bool show)
     }
     if (show && maskTree->currentItem()) {
         auto clip = getOwnerClip();
-        QString binId = clip->binId();
-        const QString maskIncludePoints = maskTree->currentItem()->data(0, MASKINCLUDEPOINTS).toString();
-        const QString maskExcludePoints = maskTree->currentItem()->data(0, MASKEXCLUDEPOINTS).toString();
-        const QString maskBoxes = maskTree->currentItem()->data(0, MASKBOXES).toString();
+        const QString binId = clip->binId();
         int in = maskTree->currentItem()->data(0, MASKIN).toInt();
         int out = maskTree->currentItem()->data(0, MASKOUT).toInt();
         buttonPreview->setChecked(true);
         const QString maskFile = maskTree->currentItem()->data(0, MASKFILE).toString();
-        pCore->getMonitor(Kdenlive::ClipMonitor)->previewMask(binId, maskFile, in, out, MaskModeType::MaskPreview);
+        const QPoint zone(in, out);
+        if (clipMon->activeClipId() != binId) {
+            connect(clipMon, &Monitor::activeClipIdChanged, this,
+                    [clipMon, binId, maskFile, in, out]() { clipMon->previewMask(binId, maskFile, in, out, MaskModeType::MaskPreview); });
+            pCore->bin()->selectClipById(binId, in, zone);
+        } else {
+            clipMon->previewMask(binId, maskFile, in, out, MaskModeType::MaskPreview);
+        }
     } else {
-        pCore->getMonitor(Kdenlive::ClipMonitor)->abortPreviewMask();
+        disconnectMonitor();
     }
 }
 
@@ -581,6 +573,7 @@ void MaskManager::applyMask()
     int out = item->data(0, MASKOUT).toInt();
     m_filterOwner = m_owner;
 
+    qDebug() << "//// APPLYING MASK FILE TO: " << maskFile << " / ID: " << m_filterOwner.itemId;
     // Focus asset monitor
     if (m_filterOwner == m_owner) {
         Monitor *clipMon = pCore->getMonitor(m_filterOwner.type == KdenliveObjectType::BinClip ? Kdenlive::ClipMonitor : Kdenlive::ProjectMonitor);
@@ -597,7 +590,8 @@ void MaskManager::applyMask()
     if (stack) {
         stack->appendEffect(QStringLiteral("shape"), true, params);
     } else {
-        qWarning() << "MaskManager::applyMask: No effect stack found for" << m_filterOwner.itemId;
+        // Warning, something is not normal..
+        qDebug() << "//// ERROR NO EFFECT STACK\n";
     }
     if (buttonPreview->isChecked() || buttonEdit->isChecked()) {
         // Disable preview
@@ -651,6 +645,7 @@ void MaskManager::importMask()
             pCore->pushUndo(undo, redo, i18nc("@action", "Add clip"));
         }
     }
+    qDebug() << "/////////// final xml" << xml.toString();
 }
 
 void MaskManager::abortPreviewByMonitor()
@@ -663,24 +658,21 @@ void MaskManager::disconnectMonitor()
 {
     if (m_connected) {
         Monitor *clipMon = pCore->getMonitor(Kdenlive::ClipMonitor);
+        clipMon->abortPreviewMask();
         disconnect(clipMon, &Monitor::generateMask, this, &MaskManager::generateMask);
         disconnect(clipMon, &Monitor::moveMonitorControlPoint, this, &MaskManager::moveControlPoint);
         disconnect(clipMon, &Monitor::addMonitorControlPoint, this, &MaskManager::addControlPoint);
         disconnect(clipMon, &Monitor::addMonitorControlRect, this, &MaskManager::addControlRect);
-        disconnect(clipMon, &Monitor::addMonitorControlStroke, this, &MaskManager::addControlStroke);
-        disconnect(clipMon, &Monitor::maskUndoAction, this, &MaskManager::undoMaskAction);
-        disconnect(clipMon, &Monitor::maskRedoAction, this, &MaskManager::redoMaskAction);
         disconnect(clipMon, &Monitor::disablePreviewMask, this, &MaskManager::abortPreviewByMonitor);
         disconnect(pCore->getMonitor(Kdenlive::ClipMonitor)->getControllerProxy(), &MonitorProxy::positionChanged, m_maskHelper, &AutomaskHelper::monitorSeek);
-        disconnect(pCore->getMonitor(Kdenlive::ClipMonitor)->getControllerProxy(), &MonitorProxy::maskOverlayModeChanged, m_maskHelper,
-                   &AutomaskHelper::updateMaskParams);
         m_connected = false;
+        clipMon->refreshMonitor();
     }
 }
 
 bool MaskManager::isLocked() const
 {
-    return m_connected;
+    return m_connected || pCore->getMonitor(Kdenlive::ClipMonitor)->maskMode() == MaskModeType::MaskInput;
 }
 
 void MaskManager::prepareMenu(const QPoint &pos)

@@ -1,0 +1,75 @@
+<kdenlivetitle width="1920" height="1080" out="250" LC_NUMERIC="C">
+ <!-- Card background -->
+ <item z-index="1" type="QGraphicsRectItem">
+  <position x="460" y="280">
+   <transform zoom="100">1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content pencolor="0,0,0,0" rect="0,0,1000,520" penwidth="0" brushcolor="16,12,24,235"/>
+ </item>
+ <!-- Card border (subtle) -->
+ <item z-index="1" type="QGraphicsRectItem">
+  <position x="460" y="280">
+   <transform zoom="100">1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content pencolor="255,50,130,30" rect="0,0,1000,520" penwidth="1" brushcolor="0,0,0,0"/>
+ </item>
+ <!-- Top badge background -->
+ <item z-index="5" type="QGraphicsRectItem">
+  <position x="810" y="260">
+   <transform zoom="100">1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content pencolor="0,0,0,0" rect="0,0,300,44" penwidth="0" brushcolor="255,50,130,255"/>
+ </item>
+ <!-- Badge text "NEW DROP" -->
+ <item z-index="6" type="QGraphicsTextItem">
+  <position x="810" y="264">
+   <transform>1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content font-color="255,255,255,255" font-outline-color="0,0,0,0" font-pixel-size="20" font-italic="0" font-underline="0" font-weight="87" font="Arial" font-outline="0" letter-spacing="4" alignment="4" box-width="300" box-height="36">NEW DROP</content>
+ </item>
+ <!-- Preview placeholder area -->
+ <item z-index="2" type="QGraphicsRectItem">
+  <position x="510" y="330">
+   <transform zoom="100">1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content pencolor="100,80,140,80" rect="0,0,900,220" penwidth="1" brushcolor="40,30,55,255"/>
+ </item>
+ <!-- Placeholder hint text -->
+ <item z-index="3" type="QGraphicsTextItem">
+  <position x="510" y="415">
+   <transform>1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content font-color="100,80,140,130" font-outline-color="0,0,0,0" font-pixel-size="22" font-italic="0" font-underline="0" font-weight="50" font="Arial" font-outline="0" letter-spacing="4" alignment="4" box-width="900" box-height="40">PREVIEW IMAGE</content>
+ </item>
+ <!-- Content title -->
+ <item z-index="3" type="QGraphicsTextItem">
+  <position x="510" y="575">
+   <transform>1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content font-color="255,255,255,245" font-outline-color="0,0,0,0" font-pixel-size="44" font-italic="0" font-underline="0" font-weight="75" font="Arial" font-outline="0" letter-spacing="1" box-width="900" box-height="60">%s</content>
+ </item>
+ <!-- "AVAILABLE NOW" label -->
+ <item z-index="3" type="QGraphicsTextItem">
+  <position x="510" y="640">
+   <transform>1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content font-color="255,50,130,255" font-outline-color="0,0,0,0" font-pixel-size="22" font-italic="0" font-underline="0" font-weight="75" font="Arial" font-outline="0" letter-spacing="3">AVAILABLE NOW</content>
+ </item>
+ <!-- Divider -->
+ <item z-index="2" type="QGraphicsRectItem">
+  <position x="510" y="690">
+   <transform zoom="100">1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content pencolor="0,0,0,0" rect="0,0,900,1" penwidth="0" brushcolor="255,255,255,30"/>
+ </item>
+ <!-- Bottom CTA -->
+ <item z-index="3" type="QGraphicsTextItem">
+  <position x="510" y="705">
+   <transform>1,0,0,0,1,0,0,0,1</transform>
+  </position>
+  <content font-color="200,195,210,140" font-outline-color="0,0,0,0" font-pixel-size="20" font-italic="1" font-underline="0" font-weight="50" font="Arial" font-outline="0" letter-spacing="0">Link in bio</content>
+ </item>
+ <startviewport rect="0,0,1920,1080"/>
+ <endviewport rect="0,0,1920,1080"/>
+ <background color="0,0,0,0"/>
+</kdenlivetitle>

@@ -41,7 +41,7 @@ public:
     int contentHeight() const;
 
     /** Returns the type of monitor overlay required by this effect */
-    MonitorSceneType needsMonitorEffectScene() const;
+    SceneType::MonitorSceneType needsMonitorEffectScene() const;
 
     /** Returns true is the effect can use keyframes */
     bool keyframesAllowed() const;
@@ -77,8 +77,7 @@ protected:
     std::shared_ptr<AssetParameterModel> m_model;
     std::vector<AbstractParamWidget *> m_widgets;
     KeyframeContainer *m_mainKeyframeWidget{nullptr};
-    /** @brief Guard against recursive rebuildEffect → setModel → rebuildEffect */
-    bool m_isRebuilding{false};
+    AbstractParamWidget *m_mainCurveWidget{nullptr};
     QMenu *m_presetMenu;
     std::shared_ptr<QActionGroup> m_presetGroup;
 

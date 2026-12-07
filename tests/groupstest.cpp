@@ -11,20 +11,16 @@
 #pragma GCC diagnostic push
 #endif
 #include "bin/model/markerlistmodel.hpp"
-#include "bin/projectclip.h"
-#include "bin/projectfolder.h"
-#include "bin/projectitemmodel.h"
 #include "core.h"
 #include "doc/docundostack.hpp"
 #include "doc/kdenlivedoc.h"
-#include "fakeit.hpp"
 #include "project/projectmanager.h"
 #include "timeline2/model/clipmodel.hpp"
 #include "timeline2/model/groupsmodel.hpp"
-#include "timeline2/model/timelineitemmodel.hpp"
+#include "timeline2/model/timelinefunctions.hpp"
 #include "timeline2/model/timelinemodel.hpp"
 #include "timeline2/model/trackmodel.hpp"
-#include <iostream>
+
 #include <mlt++/MltProducer.h>
 #include <mlt++/MltProfile.h>
 #include <unordered_set>
@@ -1372,5 +1368,326 @@ TEST_CASE("Complex Functions", "[GroupsModel]")
         redo();
         test_tree2();
     }
+
+    /* Tree used by the removeFromGroup tests:
+               6 (Normal)
+             /    \
+        4 (AVSplit) 5 (Normal)
+          / \       / \
+         0   1     2   3
+    */
+    auto build_tree = [&]() {
+        for (int i = 0; i <= 6; i++) {
+            groups->createGroupItem(i);
+        }
+        KdenliveTests::resetNextId(7);
+        groups->setGroup(0, 4);
+        groups->setGroup(1, 4);
+        groups->setGroup(2, 5);
+        groups->setGroup(3, 5);
+        groups->setGroup(4, 6);
+        groups->setGroup(5, 6);
+        KdenliveTests::setGroupType(timeline, 4, GroupType::AVSplit);
+        KdenliveTests::setGroupType(timeline, 5, GroupType::Normal);
+        KdenliveTests::setGroupType(timeline, 6, GroupType::Normal);
+    };
+    auto test_initial_tree = [&]() {
+        REQUIRE(groups->getDirectAncestor(6) == -1);
+        REQUIRE(groups->getDirectChildren(6) == std::unordered_set<int>({4, 5}));
+        REQUIRE(groups->getDirectChildren(4) == std::unordered_set<int>({0, 1}));
+        REQUIRE(groups->getDirectChildren(5) == std::unordered_set<int>({2, 3}));
+        REQUIRE(groups->getType(4) == GroupType::AVSplit);
+        REQUIRE(groups->getType(5) == GroupType::Normal);
+        REQUIRE(groups->getType(6) == GroupType::Normal);
+        REQUIRE(groups->checkConsistency());
+    };
+
+    SECTION("removeFromGroup only detaches the item from its direct parent")
+    {
+        Fun undo = []() { return true; };
+        Fun redo = []() { return true; };
+        build_tree();
+        test_initial_tree();
+
+        REQUIRE(groups->removeFromGroup(0, undo, redo));
+        auto test_tree2 = [&]() {
+            REQUIRE(groups->getDirectAncestor(0) == -1);
+            REQUIRE(groups->isLeaf(0));
+            // The parent is left with a single child, the rest is untouched
+            REQUIRE(groups->getDirectChildren(4) == std::unordered_set<int>({1}));
+            REQUIRE(groups->getType(4) == GroupType::AVSplit);
+            REQUIRE(groups->getDirectChildren(6) == std::unordered_set<int>({4, 5}));
+            REQUIRE(groups->getDirectChildren(5) == std::unordered_set<int>({2, 3}));
+            REQUIRE(groups->checkConsistency(false));
+        };
+        test_tree2();
+
+        // Undo puts the item back in its direct parent, not in the root
+        REQUIRE(undo());
+        test_initial_tree();
+        REQUIRE(redo());
+        test_tree2();
+        REQUIRE(undo());
+        test_initial_tree();
+    }
+
+    SECTION("addToGroup puts an extracted item back")
+    {
+        Fun undo = []() { return true; };
+        Fun redo = []() { return true; };
+        build_tree();
+        REQUIRE(groups->removeFromGroup(0, undo, redo));
+        REQUIRE(groups->addToGroup(0, 4, undo, redo));
+        test_initial_tree();
+        // 2 is a leaf, not a group
+        REQUIRE_FALSE(groups->addToGroup(0, 2, undo, redo));
+        test_initial_tree();
+        REQUIRE(undo());
+        test_initial_tree();
+    }
+
+    SECTION("removeFromGroup with merge dissolves the groups left with a single child")
+    {
+        Fun undo = []() { return true; };
+        Fun redo = []() { return true; };
+        build_tree();
+
+        REQUIRE(groups->removeFromGroup(0, undo, redo, true));
+        auto test_tree2 = [&]() {
+            REQUIRE(groups->getDirectAncestor(0) == -1);
+            REQUIRE(groups->isLeaf(0));
+            // 4 had a single child left: it is dissolved and 1 moves up
+            REQUIRE(groups->getDirectAncestor(1) == 6);
+            REQUIRE(groups->getDirectChildren(6) == std::unordered_set<int>({1, 5}));
+            // Unrelated groups are kept
+            REQUIRE(groups->getDirectChildren(5) == std::unordered_set<int>({2, 3}));
+            REQUIRE(groups->getType(6) == GroupType::Normal);
+            REQUIRE(groups->checkConsistency());
+        };
+        test_tree2();
+
+        // Undo restores the exact hierarchy, including group types
+        REQUIRE(undo());
+        test_initial_tree();
+        REQUIRE(redo());
+        test_tree2();
+        REQUIRE(undo());
+        test_initial_tree();
+    }
+
+    SECTION("removeFromGroup with merge propagates up to the root")
+    {
+        Fun undo = []() { return true; };
+        Fun redo = []() { return true; };
+        build_tree();
+
+        REQUIRE(groups->removeFromGroup(0, undo, redo, true));
+        REQUIRE(groups->removeFromGroup(1, undo, redo, true));
+        auto test_tree2 = [&]() {
+            REQUIRE(groups->getDirectAncestor(0) == -1);
+            REQUIRE(groups->getDirectAncestor(1) == -1);
+            // The root was left with a single child: it is dissolved
+            REQUIRE(groups->getDirectAncestor(5) == -1);
+            REQUIRE(groups->getDirectChildren(5) == std::unordered_set<int>({2, 3}));
+            REQUIRE(groups->getRootId(2) == 5);
+            REQUIRE(groups->checkConsistency());
+        };
+        test_tree2();
+
+        REQUIRE(undo());
+        test_initial_tree();
+        REQUIRE(redo());
+        test_tree2();
+        REQUIRE(undo());
+        test_initial_tree();
+    }
+
+    SECTION("removeFromGroup with merge counts direct children, not leaves")
+    {
+        Fun undo = []() { return true; };
+        Fun redo = []() { return true; };
+        /*      4
+               / \
+              0   3
+                 / \
+                1   2
+        */
+        for (int i = 0; i <= 4; i++) {
+            groups->createGroupItem(i);
+        }
+        KdenliveTests::resetNextId(5);
+        groups->setGroup(1, 3);
+        groups->setGroup(2, 3);
+        groups->setGroup(0, 4);
+        groups->setGroup(3, 4);
+        REQUIRE(groups->checkConsistency());
+
+        // 4 keeps two leaves (1 and 2) but a single child (3): it must be dissolved
+        REQUIRE(groups->removeFromGroup(0, undo, redo, true));
+        REQUIRE(groups->getDirectAncestor(0) == -1);
+        REQUIRE(groups->getDirectAncestor(3) == -1);
+        REQUIRE(groups->getDirectChildren(3) == std::unordered_set<int>({1, 2}));
+        REQUIRE(groups->checkConsistency());
+
+        REQUIRE(undo());
+        REQUIRE(groups->getDirectChildren(4) == std::unordered_set<int>({0, 3}));
+        REQUIRE(groups->getDirectChildren(3) == std::unordered_set<int>({1, 2}));
+        REQUIRE(groups->checkConsistency());
+    }
+    pCore->projectManager()->closeCurrentDocument(false, false);
+}
+
+TEST_CASE("Grouping the audio part of an AV clip with another clip", "[GroupsModel]")
+{
+    auto binModel = pCore->projectItemModel();
+    std::shared_ptr<DocUndoStack> undoStack = std::make_shared<DocUndoStack>(nullptr);
+    KdenliveDoc document(undoStack);
+    pCore->projectManager()->testSetDocument(&document);
+    QDateTime documentDate = QDateTime::currentDateTime();
+    KdenliveTests::updateTimeline(false, QString(), QString(), documentDate, 0);
+    auto timeline = document.getTimeline(document.uuid());
+    pCore->projectManager()->testSetActiveTimeline(timeline);
+
+    int tidVideo = timeline->getTrackIndexFromPosition(2);
+    QString binId = KdenliveTests::createProducerWithSound(pCore->getProjectProfile(), binModel, 100);
+    QMap<int, QString> audioInfo;
+    audioInfo.insert(1, QStringLiteral("stream1"));
+    KdenliveTests::setAudioTargets(timeline, audioInfo);
+
+    // A video only clip (AV clip whose audio part was removed) and an AV clip from the same bin clip
+    int videoOnly;
+    REQUIRE(timeline->requestClipInsertion(binId, tidVideo, 100, videoOnly));
+    int removedAudio = timeline->getClipSplitPartner(videoOnly);
+    REQUIRE(timeline->requestClipUngroup(videoOnly));
+    REQUIRE(timeline->requestItemDeletion(removedAudio));
+    REQUIRE(timeline->getClipState(videoOnly).first == PlaylistState::VideoOnly);
+    REQUIRE(KdenliveTests::groupsModel(timeline)->getRootId(videoOnly) == videoOnly);
+    int avVideo;
+    REQUIRE(timeline->requestClipInsertion(binId, tidVideo, 300, avVideo));
+    int avAudio = timeline->getClipSplitPartner(avVideo);
+    REQUIRE(avAudio > -1);
+    int avGroup = KdenliveTests::groupsModel(timeline)->getRootId(avVideo);
+    REQUIRE(KdenliveTests::groupsModel(timeline)->getType(avGroup) == GroupType::AVSplit);
+    REQUIRE(timeline->checkConsistency());
+
+    // Grouping only the audio part (as with single selection) with the other clip must not create an AVSplit group
+    int gid = timeline->requestClipsGroup({avAudio, videoOnly});
+    REQUIRE(gid > -1);
+    auto check = [&]() {
+        REQUIRE(KdenliveTests::groupsModel(timeline)->getType(gid) == GroupType::Normal);
+        REQUIRE(KdenliveTests::groupsModel(timeline)->getDirectChildren(gid) == std::unordered_set<int>({avGroup, videoOnly}));
+        REQUIRE(KdenliveTests::groupsModel(timeline)->getType(avGroup) == GroupType::AVSplit);
+        REQUIRE(timeline->checkConsistency());
+    };
+    check();
+    undoStack->undo();
+    REQUIRE(KdenliveTests::groupsModel(timeline)->getRootId(videoOnly) == videoOnly);
+    REQUIRE(KdenliveTests::groupsModel(timeline)->getRootId(avAudio) == avGroup);
+    REQUIRE(timeline->checkConsistency());
+    undoStack->redo();
+    check();
+
+    pCore->projectManager()->closeCurrentDocument(false, false);
+}
+
+TEST_CASE("Undo a group cut while the cut parts are selected", "[GroupsModel]")
+{
+    auto binModel = pCore->projectItemModel();
+    std::shared_ptr<DocUndoStack> undoStack = std::make_shared<DocUndoStack>(nullptr);
+    KdenliveDoc document(undoStack);
+    pCore->projectManager()->testSetDocument(&document);
+    QDateTime documentDate = QDateTime::currentDateTime();
+    KdenliveTests::updateTimeline(false, QString(), QString(), documentDate, 0);
+    auto timeline = document.getTimeline(document.uuid());
+    pCore->projectManager()->testSetActiveTimeline(timeline);
+
+    int tid1 = timeline->getTrackIndexFromPosition(3);
+    int tid2 = timeline->getTrackIndexFromPosition(2);
+    QString binId = KdenliveTests::createProducer(pCore->getProjectProfile(), "red", binModel, 20, true);
+    int cid1;
+    int cid2;
+    REQUIRE(timeline->requestClipInsertion(binId, tid1, 10, cid1));
+    REQUIRE(timeline->requestClipInsertion(binId, tid2, 30, cid2));
+    REQUIRE(timeline->requestClipsGroup({cid1, cid2}) > -1);
+    REQUIRE(TimelineFunctions::requestClipCut(timeline, cid1, 40));
+    REQUIRE(TimelineFunctions::requestClipCut(timeline, cid1, 24));
+    // After the second cut, cid1 and the part of cid2 after 40 are both ungrouped: select them together
+    REQUIRE(timeline->requestSetSelection({cid1, timeline->getClipByPosition(tid2, 40)}));
+    undoStack->undo();
+    REQUIRE(timeline->checkConsistency());
+    REQUIRE(timeline->getGroupElements(cid1) == std::unordered_set<int>({cid1, cid2}));
+    undoStack->redo();
+    REQUIRE(timeline->checkConsistency());
+
+    pCore->projectManager()->closeCurrentDocument(false, false);
+}
+
+TEST_CASE("A disabled clip keeps the type of its track", "[GroupsModel]")
+{
+    auto binModel = pCore->projectItemModel();
+    std::shared_ptr<DocUndoStack> undoStack = std::make_shared<DocUndoStack>(nullptr);
+    KdenliveDoc document(undoStack);
+    pCore->projectManager()->testSetDocument(&document);
+    QDateTime documentDate = QDateTime::currentDateTime();
+    KdenliveTests::updateTimeline(false, QString(), QString(), documentDate, 0);
+    auto timeline = document.getTimeline(document.uuid());
+    pCore->projectManager()->testSetActiveTimeline(timeline);
+
+    int videoTrack = timeline->getTrackIndexFromPosition(2);
+    QString binId = KdenliveTests::createProducerWithSound(pCore->getProjectProfile(), binModel, 100);
+    QMap<int, QString> audioInfo;
+    audioInfo.insert(1, QStringLiteral("stream1"));
+    KdenliveTests::setAudioTargets(timeline, audioInfo);
+
+    int videoClip;
+    REQUIRE(timeline->requestClipInsertion(binId, videoTrack, 100, videoClip));
+    int audioClip = timeline->getClipSplitPartner(videoClip);
+    REQUIRE(audioClip > -1);
+    int audioTrack = timeline->getClipTrackId(audioClip);
+    REQUIRE(TimelineFunctions::setClipsEnabled(timeline, {videoClip, audioClip}, false));
+    REQUIRE(timeline->checkConsistency());
+
+    // Moving the disabled video part alone to an audio track would put both parts of the AV group on audio tracks
+    REQUIRE_FALSE(timeline->requestClipMove(videoClip, audioTrack, 300, false, true, true));
+    REQUIRE(timeline->getClipTrackId(videoClip) == videoTrack);
+    REQUIRE(timeline->getClipPosition(videoClip) == 100);
+    REQUIRE(timeline->checkConsistency());
+
+    pCore->projectManager()->closeCurrentDocument(false, false);
+}
+
+TEST_CASE("Single selection after a group selection", "[GroupsModel]")
+{
+    auto binModel = pCore->projectItemModel();
+    std::shared_ptr<DocUndoStack> undoStack = std::make_shared<DocUndoStack>(nullptr);
+    KdenliveDoc document(undoStack);
+    pCore->projectManager()->testSetDocument(&document);
+    QDateTime documentDate = QDateTime::currentDateTime();
+    KdenliveTests::updateTimeline(false, QString(), QString(), documentDate, 0);
+    auto timeline = document.getTimeline(document.uuid());
+    pCore->projectManager()->testSetActiveTimeline(timeline);
+
+    int tid1 = timeline->getTrackIndexFromPosition(3);
+    int tid2 = timeline->getTrackIndexFromPosition(2);
+    QString binId = KdenliveTests::createProducer(pCore->getProjectProfile(), "red", binModel, 20, true);
+    int cid1;
+    int cid2;
+    int cid3;
+    REQUIRE(timeline->requestClipInsertion(binId, tid1, 10, cid1));
+    REQUIRE(timeline->requestClipInsertion(binId, tid2, 10, cid2));
+    REQUIRE(timeline->requestClipInsertion(binId, tid1, 50, cid3));
+    REQUIRE(timeline->requestClipsGroup({cid1, cid2}) > -1);
+    // Click cid3, shift click cid1 (selection group), then shift alt click cid1
+    timeline->requestAddToSelection(cid3, true);
+    timeline->requestAddToSelection(cid1);
+    timeline->requestAddToSelection(cid1, false, true);
+    REQUIRE(timeline->getCurrentSelection() == std::unordered_set<int>({cid1, cid2, cid3}));
+    REQUIRE(timeline->checkConsistency());
+    // No selection group is left behind
+    REQUIRE(timeline->requestClearSelection());
+    REQUIRE(timeline->getGroupElements(cid3) == std::unordered_set<int>({cid3}));
+    REQUIRE(timeline->getGroupElements(cid1) == std::unordered_set<int>({cid1, cid2}));
+    REQUIRE(timeline->checkConsistency());
+
     pCore->projectManager()->closeCurrentDocument(false, false);
 }

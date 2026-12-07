@@ -4,7 +4,6 @@
 */
 
 #include "speeddialog.h"
-#include "core.h"
 #include "effects/effectsrepository.hpp"
 #include "ui_clipspeed_ui.h"
 #include "widgets/precisionspinbox.h"
@@ -17,13 +16,20 @@
 
 SpeedDialog::SpeedDialog(QWidget *parent, double speed, int duration, double minSpeed, double maxSpeed, bool reversed, bool pitch_compensate,
                          ClipType::ProducerType clipType)
+    : SpeedDialog(parent, speed, duration, minSpeed, maxSpeed, reversed, pitch_compensate,
+                  clipType == ClipType::Playlist || clipType == ClipType::Timeline, true)
+{
+}
+
+SpeedDialog::SpeedDialog(QWidget *parent, double speed, int duration, double minSpeed, double maxSpeed, bool reversed, bool pitch_compensate,
+                         bool isTimelineOrPlaylistClips, bool isSingleOrPartnerClip)
     : QDialog(parent)
     , ui(new Ui::ClipSpeed_UI)
     , m_durationDisplay(nullptr)
     , m_duration(duration)
 {
     ui->setupUi(this);
-    setWindowTitle(i18n("Clip Speed"));
+    setWindowTitle(i18n(isSingleOrPartnerClip ? "Clip Speed" : "Clips Speed"));
     ui->speedSlider->setMinimum(0);
     ui->speedSlider->setMaximum(100);
     ui->speedSlider->setTickInterval(10);
@@ -42,7 +48,7 @@ SpeedDialog::SpeedDialog(QWidget *parent, double speed, int duration, double min
     }
 
     // Info widget
-    if (clipType == ClipType::Playlist || clipType == ClipType::Timeline) {
+    if (isTimelineOrPlaylistClips) {
         ui->infoMessage->setText(i18n("Speed effect will render better when used on single high fps clips"));
         ui->infoMessage->show();
     } else {
@@ -51,6 +57,7 @@ SpeedDialog::SpeedDialog(QWidget *parent, double speed, int duration, double min
     ui->precisionSpin->setSuffix(QLatin1Char('%'));
     ui->precisionSpin->setRange(minSpeed, maxSpeed, 6);
     ui->precisionSpin->setValue(speed);
+    ui->precisionSpin->setSendEmptyValue(true);
     ui->precisionSpin->setFocus();
     ui->precisionSpin->selectAll();
     if (m_duration > 0) {
@@ -80,7 +87,12 @@ SpeedDialog::SpeedDialog(QWidget *parent, double speed, int duration, double min
 
     connect(ui->precisionSpin, &PrecisionSpinBox::valueChanged, this, [&, speed](double value) {
         QSignalBlocker bk(ui->speedSlider);
+        if (value == 0) {
+            // wait for more input
+            return;
+        }
         ui->speedSlider->setValue(int(qLn(value) * 12));
+        checkSpeed(value);
         if (m_durationDisplay) {
             QSignalBlocker bk2(m_durationDisplay);
             int dur = qRound(m_duration * std::fabs(speed / value));
@@ -107,9 +119,11 @@ void SpeedDialog::checkSpeed(double res)
     if (res < ui->precisionSpin->min() || res > ui->precisionSpin->max()) {
         ui->infoMessage->setText(res < ui->precisionSpin->min() ? i18n("Minimum speed is %1", ui->precisionSpin->min())
                                                                 : i18n("Maximum speed is %1", ui->precisionSpin->max()));
-        ui->infoMessage->setCloseButtonVisible(true);
+        ui->infoMessage->setCloseButtonVisible(false);
         ui->infoMessage->setMessageType(KMessageWidget::Warning);
         ui->infoMessage->animatedShow();
+    } else {
+        ui->infoMessage->hide();
     }
 }
 

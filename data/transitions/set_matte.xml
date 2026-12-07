@@ -1,0 +1,23 @@
+<?xml version="1.0"?>
+<!DOCTYPE kpartgui>
+<transition tag="set_matte" id="set_matte">
+    <name>Set Matte</name>
+    <description>Use a channel from another track as matte (alpha)</description>
+    <author>D-Ogi</author>
+    <parameter type="list" name="use_for_matte" default="5" paramlist="1;2;3;4;5;6;7;8;9">
+        <paramlistdisplay>Red,Green,Blue,Alpha,Luminance,Hue,Lightness,Saturation,Full</paramlistdisplay>
+        <name>Use For Matte</name>
+    </parameter>
+    <parameter type="bool" name="invert_matte" default="0">
+        <name>Invert Matte</name>
+    </parameter>
+    <parameter type="bool" name="stretch_matte" default="1">
+        <name>Stretch Matte to Fit</name>
+    </parameter>
+    <parameter type="bool" name="composite_with_original" default="0">
+        <name>Composite Matte with Original</name>
+    </parameter>
+    <parameter type="bool" name="premultiply_matte" default="0">
+        <name>Premultiply Matte Layer</name>
+    </parameter>
+</transition>

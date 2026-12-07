@@ -4,6 +4,7 @@
     SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 */
 #include "test_utils.hpp"
+#include "bin/projectfolder.h"
 #include "doc/documentchecker.h"
 #include "doc/kdenlivedoc.h"
 #include "src/assets/keyframes/model/keyframemodel.hpp"
@@ -90,8 +91,8 @@ QString KdenliveTests::createTextProducer(Mlt::Profile &prof, std::shared_ptr<Pr
     producer->set("length", length);
     producer->set_in_and_out(0, length - 1);
     producer->set("kdenlive:duration", length);
-    producer->set_string("kdenlive:clipname", clipname.toLocal8Bit().data());
-    producer->set_string("xmldata", xmldata.toLocal8Bit().data());
+    producer->set_string("kdenlive:clipname", clipname.toUtf8().data());
+    producer->set_string("xmldata", xmldata.toUtf8().data());
 
     QString binId = QString::number(binModel->getFreeClipId());
     auto binClip = ProjectClip::construct(binId, QIcon(), binModel, producer);
@@ -179,13 +180,20 @@ void KdenliveTests::destructGroupItem(std::shared_ptr<TimelineItemModel> timelin
 std::shared_ptr<KeyframeModel> KdenliveTests::cloneModel(std::shared_ptr<KeyframeModel> original)
 {
     std::shared_ptr<KeyframeModel> clone = std::make_shared<KeyframeModel>(original->m_model, original->m_index, original->m_undoStack);
-    clone->parseAnimProperty(original->getAnimProperty());
+    Fun undo = []() { return true; };
+    Fun redo = []() { return true; };
+    clone->parseAnimProperty(original->getAnimProperty(), -1, -1, undo, redo);
     return clone;
 }
 
 const std::shared_ptr<TrackModel> KdenliveTests::getTrackById_const(std::shared_ptr<TimelineItemModel> timeline, int tid)
 {
     return timeline->getTrackById_const(tid);
+}
+
+int KdenliveTests::isOnCut(const std::shared_ptr<TrackModel> &track, int cid)
+{
+    return track->isOnCut(cid);
 }
 
 QDomDocument KdenliveTests::getDocument(KdenliveDoc *openedDoc)
@@ -206,6 +214,20 @@ int KdenliveTests::downLinksSize(std::shared_ptr<TimelineItemModel> timeline)
 std::shared_ptr<ClipModel> KdenliveTests::getClipPtr(std::shared_ptr<TimelineItemModel> timeline, int clipId)
 {
     return timeline->getClipPtr(clipId);
+}
+
+bool KdenliveTests::requestRawClipResize(std::shared_ptr<TimelineItemModel> timeline, int clipId, int size, bool right, Fun &undo, Fun &redo)
+{
+    return timeline->getClipPtr(clipId)->requestResize(size, right, undo, redo, true, true);
+}
+
+void KdenliveTests::reloadShorterBinClip(const QString &binId, int length)
+{
+    std::shared_ptr<ProjectClip> binClip = pCore->projectItemModel()->getClipByBinID(binId);
+    REQUIRE(length < int(binClip->frameDuration()));
+    binClip->m_masterProducer->set("length", length);
+    binClip->m_masterProducer->set("out", length - 1);
+    binClip->replaceInTimeline();
 }
 
 bool KdenliveTests::addKeyframe(std::shared_ptr<KeyframeModel> model, GenTime pos, KeyframeType::KeyframeEnum type, QVariant value)

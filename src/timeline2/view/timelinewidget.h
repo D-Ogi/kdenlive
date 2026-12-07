@@ -9,6 +9,8 @@
 #include "timelinecontroller.h"
 #include <QQuickWidget>
 
+class KActionCollection;
+class QAction;
 class ThumbnailProvider;
 class QSortFilterProxyModel;
 class MonitorProxy;
@@ -24,7 +26,7 @@ public:
     TimelineWidget(const QUuid uuid, QWidget *parent = Q_NULLPTR);
     ~TimelineWidget() override;
     /** @brief Sets the model shown by this widget */
-    void setModel(const std::shared_ptr<TimelineItemModel> &model, MonitorProxy *proxy);
+    void setModel(const std::shared_ptr<TimelineItemModel> &model, MonitorProxy *proxy, bool previewEnabled = true);
     /** @brief Load the marker model (created after model is instantiated) */
     void loadMarkerModel();
 
@@ -33,17 +35,13 @@ public:
     Mlt::Tractor *tractor();
     TimelineController *controller();
     std::shared_ptr<TimelineItemModel> model();
-    void setTool(ToolType::ProjectTool tool);
-    ToolType::ProjectTool activeTool();
     QPair<int, int> getAvTracksCount() const;
     /** @brief calculate zoom level for a scale */
     int zoomForScale(double value) const;
     /** @brief Give keyboard focus to timeline qml */
     void focusTimeline();
-    /** @brief Initiate timeline clip context menu */
-    void setTimelineMenu(QMenu *clipMenu, QMenu *compositionMenu, QMenu *timelineMenu, QMenu *guideMenu, QMenu *timelineRulerMenu, QAction *editGuideAction,
-                         QMenu *headerMenu, QMenu *thumbsMenu, QMenu *subtitleClipMenu, QMenu *addClipMenu);
-    void updateShouldAddClip(bool shouldAddClip);
+    /** @brief Build instance-owned context menus once, before setModel, borrowing application actions. */
+    void populateActions(KActionCollection *actions);
     void updateAddClipMenuStatus();
     bool loading;
     void connectSubtitleModel(bool firstConnect);
@@ -53,6 +51,7 @@ public:
 protected:
     void mousePressEvent(QMouseEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
+    void hideEvent(QHideEvent *event) override;
 
 public Q_SLOTS:
     void slotChangeZoom(int value, bool zoomOnMouse);
@@ -89,7 +88,7 @@ private Q_SLOTS:
 
 private:
     TimelineController timelineController;
-    QMenu *m_timelineClipMenu;
+    QMenu *m_timelineClipMenu{nullptr};
     QMenu *m_timelineMixMenu;
     QMenu *m_timelineCompositionMenu;
     QMenu *m_timelineMenu;
@@ -113,14 +112,16 @@ private:
     /** @brief Returns an alphabetically sorted list of favorite effects or transitions */
     const QMap<QString, QString> sortedItems(const QStringList &items, bool isTransition);
     QPoint m_clickPos;
-    QPoint m_addClipPos;
-    int m_addClipFrame;
-    int m_addClipTrack;
-    bool m_shouldAddClip{false};
+    QMetaObject::Connection m_addMenuConnection;
     QUuid m_uuid;
-    std::shared_ptr<MediaCapture> m_audioRec;
 
 Q_SIGNALS:
     void focusProjectMonitor();
     void zoneMoved(const QPoint &zone);
+    void zoomIn(bool zoomOnMouse);
+    void zoomOut(bool zoomOnMouse);
+    /** @brief Whether undo is allowed during a drag interaction (false while dragging). */
+    void processingDrag(bool enableUndo);
+    void markerActivated(int frame);
+    void updateTimelineMousePos(int position, int duration);
 };

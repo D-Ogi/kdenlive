@@ -7,6 +7,7 @@
 #include "test_utils.hpp"
 // test specific headers
 #include "doc/kdenlivedoc.h"
+#include "transitions/transitionsrepository.hpp"
 #include <QUndoGroup>
 
 using namespace fakeit;
@@ -57,6 +58,38 @@ TEST_CASE("Basic creation/deletion of a track", "[TrackModel]")
     REQUIRE(timeline->getTrackPosition(id4) == 1);
     REQUIRE(timeline->getTrackPosition(id2) == 2);
     REQUIRE(timeline->getTrackPosition(id3) == 3);
+    RESET(timMock);
+
+    // Test move
+    REQUIRE(timeline->requestTrackMove(timeline, id4, true));
+    REQUIRE(timeline->checkConsistency());
+    REQUIRE(timeline->getTracksCount() == 4);
+    REQUIRE(timeline->getTrackPosition(id1) == 0);
+    REQUIRE(timeline->getTrackPosition(id2) == 1);
+    REQUIRE(timeline->getTrackPosition(id4) == 2);
+    REQUIRE(timeline->getTrackPosition(id3) == 3);
+    RESET(timMock);
+
+    undoStack->undo();
+    REQUIRE(timeline->checkConsistency());
+    REQUIRE(timeline->getTrackPosition(id1) == 0);
+    REQUIRE(timeline->getTrackPosition(id4) == 1);
+    REQUIRE(timeline->getTrackPosition(id2) == 2);
+    REQUIRE(timeline->getTrackPosition(id3) == 3);
+    undoStack->redo();
+    REQUIRE(timeline->checkConsistency());
+    REQUIRE(timeline->getTrackPosition(id1) == 0);
+    REQUIRE(timeline->getTrackPosition(id2) == 1);
+    REQUIRE(timeline->getTrackPosition(id4) == 2);
+    REQUIRE(timeline->getTrackPosition(id3) == 3);
+
+    // Move should fail on boundaries and unknown track ids
+    REQUIRE_FALSE(timeline->requestTrackMove(timeline, id3, true));
+    REQUIRE(timeline->checkConsistency());
+    REQUIRE_FALSE(timeline->requestTrackMove(timeline, id1, false));
+    REQUIRE(timeline->checkConsistency());
+    REQUIRE_FALSE(timeline->requestTrackMove(timeline, -1, true));
+    REQUIRE(timeline->checkConsistency());
     RESET(timMock);
 
     // Test deletion
@@ -187,6 +220,103 @@ TEST_CASE("Adding multiple A/V tracks", "[TrackModel]")
         // tracks before it)
         REQUIRE(timeline->getTrackIndexFromPosition(5) == v1);
     }
+    pCore->projectManager()->closeCurrentDocument(false, false);
+}
+
+TEST_CASE("Track move constraints and compositions", "[TrackModel]")
+{
+    auto binModel = pCore->projectItemModel();
+    binModel->clean();
+    std::shared_ptr<DocUndoStack> undoStack = std::make_shared<DocUndoStack>(nullptr);
+
+    KdenliveDoc document(undoStack);
+    pCore->projectManager()->testSetDocument(&document);
+    std::shared_ptr<TimelineItemModel> tim = KdenliveTests::createTimelineModel(document.uuid(), undoStack);
+    Mock<TimelineItemModel> timMock(*tim.get());
+    auto timeline = std::shared_ptr<TimelineItemModel>(&timMock.get(), [](...) {});
+    KdenliveTests::finishTimelineConstruct(timeline);
+    pCore->projectManager()->testSetActiveTimeline(timeline);
+
+    Fake(Method(timMock, adjustAssetRange));
+
+    int a1, a2, v1, v2;
+    REQUIRE(timeline->requestTrackInsertion(0, a1, QString(), true));
+    REQUIRE(timeline->requestTrackInsertion(1, a2, QString(), true));
+    REQUIRE(timeline->requestTrackInsertion(2, v1, QString(), false));
+    REQUIRE(timeline->requestTrackInsertion(3, v2, QString(), false));
+    REQUIRE(timeline->checkConsistency());
+    REQUIRE(timeline->isAudioTrack(a1));
+    REQUIRE(timeline->isAudioTrack(a2));
+    REQUIRE_FALSE(timeline->isAudioTrack(v1));
+    REQUIRE_FALSE(timeline->isAudioTrack(v2));
+
+    SECTION("Cannot move track across AV boundary")
+    {
+        // a2 and v1 are adjacent but different types, move should fail in both directions
+        REQUIRE(timeline->getTrackPosition(a2) == 1);
+        REQUIRE(timeline->getTrackPosition(v1) == 2);
+        REQUIRE_FALSE(timeline->requestTrackMove(timeline, a2, true));
+        REQUIRE_FALSE(timeline->requestTrackMove(timeline, v1, false));
+        REQUIRE(timeline->checkConsistency());
+        REQUIRE(timeline->getTrackPosition(a2) == 1);
+        REQUIRE(timeline->getTrackPosition(v1) == 2);
+    }
+
+    SECTION("Move with composition keeps composition attachment")
+    {
+        QString aCompo;
+        QVector<QPair<QString, QString>> transitions = TransitionsRepository::get()->getNames();
+        for (const auto &trans : std::as_const(transitions)) {
+            if (TransitionsRepository::get()->isComposition(trans.first)) {
+                aCompo = trans.first;
+                break;
+            }
+        }
+        REQUIRE(!aCompo.isEmpty());
+
+        int compo = CompositionModel::construct(timeline, aCompo, QString());
+        REQUIRE(timeline->requestCompositionMove(compo, v1, 10));
+        REQUIRE(timeline->requestItemResize(compo, 12, true) > -1);
+        REQUIRE(timeline->checkConsistency());
+        REQUIRE(timeline->getTrackCompositionsCount(v1) == 1);
+        REQUIRE(timeline->getTrackCompositionsCount(v2) == 0);
+        REQUIRE(timeline->getCompositionTrackId(compo) == v1);
+        REQUIRE(timeline->getCompositionPosition(compo) == 10);
+        REQUIRE(timeline->getCompositionPlaytime(compo) == 12);
+        REQUIRE(timeline->getTrackPosition(v1) == 2);
+        REQUIRE(timeline->getTrackPosition(v2) == 3);
+
+        REQUIRE(timeline->requestTrackMove(timeline, v1, true));
+        REQUIRE(timeline->checkConsistency());
+        REQUIRE(timeline->getTrackPosition(v1) == 3);
+        REQUIRE(timeline->getTrackPosition(v2) == 2);
+        REQUIRE(timeline->getTrackCompositionsCount(v1) == 1);
+        REQUIRE(timeline->getTrackCompositionsCount(v2) == 0);
+        REQUIRE(timeline->getCompositionTrackId(compo) == v1);
+        REQUIRE(timeline->getCompositionPosition(compo) == 10);
+        REQUIRE(timeline->getCompositionPlaytime(compo) == 12);
+
+        undoStack->undo();
+        REQUIRE(timeline->checkConsistency());
+        REQUIRE(timeline->getTrackPosition(v1) == 2);
+        REQUIRE(timeline->getTrackPosition(v2) == 3);
+        REQUIRE(timeline->getTrackCompositionsCount(v1) == 1);
+        REQUIRE(timeline->getTrackCompositionsCount(v2) == 0);
+        REQUIRE(timeline->getCompositionTrackId(compo) == v1);
+        REQUIRE(timeline->getCompositionPosition(compo) == 10);
+        REQUIRE(timeline->getCompositionPlaytime(compo) == 12);
+
+        undoStack->redo();
+        REQUIRE(timeline->checkConsistency());
+        REQUIRE(timeline->getTrackPosition(v1) == 3);
+        REQUIRE(timeline->getTrackPosition(v2) == 2);
+        REQUIRE(timeline->getTrackCompositionsCount(v1) == 1);
+        REQUIRE(timeline->getTrackCompositionsCount(v2) == 0);
+        REQUIRE(timeline->getCompositionTrackId(compo) == v1);
+        REQUIRE(timeline->getCompositionPosition(compo) == 10);
+        REQUIRE(timeline->getCompositionPlaytime(compo) == 12);
+    }
+
     pCore->projectManager()->closeCurrentDocument(false, false);
 }
 
@@ -391,7 +521,7 @@ TEST_CASE("Clip manipulation", "[ClipModel]")
         REQUIRE(timeline->getClipPosition(cid1) == pos);
         REQUIRE(timeline->getClipTrackId(cid2) == tid1);
         REQUIRE(timeline->getClipPosition(cid2) == pos2);
-        CHECK_MOVE(Once);
+        NO_OTHERS();
 
         REQUIRE_FALSE(timeline->requestClipMove(cid1, tid1, pos2 - 2));
         REQUIRE(timeline->checkConsistency());
@@ -401,7 +531,7 @@ TEST_CASE("Clip manipulation", "[ClipModel]")
         REQUIRE(timeline->getClipPosition(cid1) == pos);
         REQUIRE(timeline->getClipTrackId(cid2) == tid1);
         REQUIRE(timeline->getClipPosition(cid2) == pos2);
-        CHECK_MOVE(Once);
+        NO_OTHERS();
 
         REQUIRE(timeline->requestClipMove(cid1, tid1, 0));
         REQUIRE(timeline->checkConsistency());
@@ -415,6 +545,24 @@ TEST_CASE("Clip manipulation", "[ClipModel]")
     }
 
     int length = binModel->getClipByBinID(binId)->frameDuration();
+    SECTION("Clip lookup at timeline and clip boundaries")
+    {
+        REQUIRE(timeline->requestClipMove(cid1, tid1, 0));
+        REQUIRE(timeline->requestClipMove(cid2, tid1, length));
+        REQUIRE(timeline->requestClipMove(cid3, tid2, length));
+        for (int playlist : {-1, 0, 1}) {
+            CHECK(timeline->getClipByPosition(tid1, -1, playlist) == -1);
+            CHECK(timeline->getClipByPosition(tid1, -length, playlist) == -1);
+            CHECK(timeline->getClipByPosition(tid1, 0, playlist) == (playlist == 1 ? -1 : cid1));
+            CHECK(timeline->getClipByPosition(tid1, length - 1, playlist) == (playlist == 1 ? -1 : cid1));
+            CHECK(timeline->getClipByPosition(tid1, length, playlist) == (playlist == 1 ? -1 : cid2));
+            CHECK(timeline->getClipByPosition(tid1, 2 * length, playlist) == -1);
+            CHECK(timeline->getClipByPosition(tid2, 0, playlist) == -1);
+            CHECK(timeline->getClipByPosition(tid3, 0, playlist) == -1);
+        }
+        REQUIRE(timeline->checkConsistency());
+    }
+
     SECTION("Insert consecutive clips")
     {
         REQUIRE(timeline->requestClipMove(cid1, tid1, 0));
@@ -996,6 +1144,31 @@ TEST_CASE("Clip manipulation", "[ClipModel]")
         state(tid6);
     }
 
+    SECTION("Group move right is clamped to fill the blank before the next clip")
+    {
+        TrackModel::construct(timeline, -1, -1, QString(), true);
+        int tid5 = TrackModel::construct(timeline);
+        QString binId3 = KdenliveTests::createProducerWithSound(pCore->getProjectProfile(), binModel, 10);
+        int cid6 = -1, cid7 = -1, cid8 = -1;
+        // cid6 [0, 9], 1 frame blank, cid7 [11, 20], 3 frames blank, cid8 [24, 33]
+        REQUIRE(timeline->requestClipInsertion(binId3, tid5, 0, cid6, true, true, false));
+        REQUIRE(timeline->requestClipInsertion(binId3, tid5, 11, cid7, true, true, false));
+        REQUIRE(timeline->requestClipInsertion(binId3, tid5, 24, cid8, true, true, false));
+        auto moveRight = [&](int cid, int delta) { return timeline->requestGroupMove(cid, KdenliveTests::groupsModel(timeline)->getRootId(cid), 0, delta); };
+        auto checkPos = [&](int cid, int pos) {
+            REQUIRE(timeline->getClipPosition(cid) == pos);
+            REQUIRE(timeline->getClipPosition(timeline->getClipSplitPartner(cid)) == pos);
+        };
+        REQUIRE(moveRight(cid6, 5));
+        checkPos(cid6, 1);
+        REQUIRE(moveRight(cid7, 5));
+        checkPos(cid7, 14);
+        // cid7 now touches cid8
+        REQUIRE_FALSE(moveRight(cid7, 1));
+        checkPos(cid7, 14);
+        REQUIRE(timeline->checkConsistency());
+    }
+
     SECTION("Creation and movement of AV groups")
     {
         int tid6b = TrackModel::construct(timeline, -1, -1, QString(), true);
@@ -1105,6 +1278,36 @@ TEST_CASE("Clip manipulation", "[ClipModel]")
         undoStack->undo();
         undoStack->undo();
         state(1);
+    }
+
+    SECTION("Insert AV clips into tight spaces")
+    {
+        int tid6 = TrackModel::construct(timeline, -1, -1, QString(), true);
+        int tid5 = TrackModel::construct(timeline);
+        QString binId3 = KdenliveTests::createProducerWithSound(pCore->getProjectProfile(), binModel, 1);
+        QString binId4 = KdenliveTests::createProducerWithSound(pCore->getProjectProfile(), binModel, 10);
+        auto checkAV = [&](int cid, int tid, int partnerTid, int pos, int length) {
+            const int partner = timeline->getClipSplitPartner(cid);
+            REQUIRE(partner > -1);
+            for (auto [id, expectedTid] : {std::pair{cid, tid}, std::pair{partner, partnerTid}}) {
+                REQUIRE(timeline->getClipTrackId(id) == expectedTid);
+                REQUIRE(timeline->getClipPosition(id) == pos);
+                REQUIRE(timeline->getClipPlaytime(id) == length);
+            }
+        };
+        int cid6 = -1, cid7 = -1, cid8 = -1, cid9 = -1, cid10 = -1;
+        REQUIRE(timeline->requestClipInsertion(binId4, tid5, 0, cid6, true, true, false));
+        // One frame clip right after another clip
+        REQUIRE(timeline->requestClipInsertion(binId3, tid5, 10, cid7, true, true, false));
+        checkAV(cid7, tid5, tid6, 10, 1);
+        // Clip overlapping the next one by a single frame is moved back into the blank
+        REQUIRE(timeline->requestClipInsertion(binId4, tid5, 30, cid8, true, true, false));
+        REQUIRE(timeline->requestClipInsertion(binId4, tid5, 21, cid9, true, true, false));
+        checkAV(cid9, tid5, tid6, 20, 10);
+        // One frame clip dropped on the audio track, right after another clip
+        REQUIRE(timeline->requestClipInsertion(binId3, tid6, 11, cid10, true, true, false));
+        checkAV(cid10, tid6, tid5, 11, 1);
+        REQUIRE(timeline->checkConsistency());
     }
 
     SECTION("Clip clone")
@@ -1727,8 +1930,7 @@ TEST_CASE("Undo and Redo", "[ClipModel]")
         {
             std::function<bool(void)> undo = []() { return true; };
             std::function<bool(void)> redo = []() { return true; };
-            int size = l - 5;
-            REQUIRE(timeline->requestItemResize(cid6, size, true, true, undo, redo, false));
+            REQUIRE(timeline->requestItemResize(cid6, l - 5, true, true, undo, redo));
             pCore->pushUndo(undo, redo, QString());
         }
         auto state2 = [&]() {
@@ -1757,8 +1959,7 @@ TEST_CASE("Undo and Redo", "[ClipModel]")
         {
             std::function<bool(void)> undo = []() { return true; };
             std::function<bool(void)> redo = []() { return true; };
-            int size = l - 6;
-            REQUIRE(timeline->requestItemResize(cid6, size, false, true, undo, redo, false));
+            REQUIRE(timeline->requestItemResize(cid6, l - 6, false, true, undo, redo));
             pCore->pushUndo(undo, redo, QString());
         }
         auto state4 = [&]() {
@@ -1950,6 +2151,20 @@ TEST_CASE("Operations under locked tracks", "[Locked]")
     REQUIRE(timeline->requestTrackInsertion(-1, tid3));
 
     RESET(timMock);
+
+    SECTION("Deleting a locked track with a grouped clip is refused and keeps the group")
+    {
+        int tidA = -1;
+        REQUIRE(timeline->requestTrackInsertion(0, tidA, QString(), true));
+        int cid1 = -1;
+        REQUIRE(timeline->requestClipInsertion(binId3, tid1, 0, cid1, true, true, false));
+        REQUIRE(timeline->getGroupElements(cid1).size() == 2);
+        timeline->setTrackLockedState(tid1, true);
+        // The clip on the locked track cannot be deleted
+        REQUIRE_FALSE(timeline->requestTrackDeletion(tid1));
+        REQUIRE(timeline->checkConsistency());
+        REQUIRE(timeline->getGroupElements(cid1).size() == 2);
+    }
 
     SECTION("Locked track can't receive insertion")
     {
@@ -2158,6 +2373,373 @@ TEST_CASE("Operations under locked tracks", "[Locked]")
         REQUIRE(timeline->checkConsistency());
         REQUIRE(timeline->getClipsCount() == 0);
         REQUIRE(timeline->checkConsistency());
+    }
+
+    SECTION("Failed grouped deletion preserves earlier undo and redo")
+    {
+        int cid1 = -1;
+        int cid2 = -1;
+        int cid3 = -1;
+        int cid4 = -1;
+        REQUIRE(timeline->requestClipInsertion(binId, tid1, 10, cid1));
+        REQUIRE(timeline->requestClipInsertion(binId, tid1, 80, cid2));
+        REQUIRE(timeline->requestClipInsertion(binId, tid1, 101, cid3));
+        REQUIRE(timeline->requestClipInsertion(binId, tid2, 20, cid4));
+        auto originalState = [&]() {
+            REQUIRE(timeline->checkConsistency());
+            REQUIRE(timeline->getTrackClipsCount(tid1) == 3);
+            REQUIRE(timeline->getTrackClipsCount(tid2) == 1);
+            REQUIRE(timeline->getClipsCount() == 4);
+            REQUIRE(timeline->getClipPosition(cid1) == 10);
+            REQUIRE(timeline->getClipPosition(cid2) == 80);
+            REQUIRE(timeline->getClipPosition(cid3) == 101);
+            REQUIRE(timeline->getClipPosition(cid4) == 20);
+        };
+        REQUIRE(timeline->requestClipsGroup({cid2, cid4}) > -1);
+        timeline->setTrackLockedState(tid2, true);
+        const int lockedUndoIndex = undoStack->index();
+        int undoCalls = 0;
+        int redoCalls = 0;
+        Fun undo = [&]() {
+            ++undoCalls;
+            return true;
+        };
+        Fun redo = [&]() {
+            ++redoCalls;
+            return true;
+        };
+        REQUIRE(timeline->requestItemDeletion(cid3, undo, redo));
+        REQUIRE_FALSE(timeline->isClip(cid3));
+        REQUIRE_FALSE(timeline->requestItemDeletion(cid2, undo, redo));
+        REQUIRE(timeline->checkConsistency());
+        REQUIRE_FALSE(timeline->isClip(cid3));
+        REQUIRE(timeline->getTrackClipsCount(tid1) == 2);
+        REQUIRE(timeline->getTrackClipsCount(tid2) == 1);
+        REQUIRE(timeline->getGroupElements(cid2).size() == 2);
+        REQUIRE(timeline->getGroupElements(cid2).count(cid4) == 1);
+        REQUIRE(undoCalls == 0);
+        REQUIRE(redoCalls == 0);
+        REQUIRE(undo());
+        REQUIRE(undoCalls == 1);
+        originalState();
+        REQUIRE(redo());
+        REQUIRE(redoCalls == 1);
+        REQUIRE_FALSE(timeline->isClip(cid3));
+        REQUIRE(timeline->getTrackClipsCount(tid1) == 2);
+        REQUIRE(timeline->checkConsistency());
+        REQUIRE(undo());
+        REQUIRE(undoCalls == 2);
+        originalState();
+        REQUIRE(undoStack->index() == lockedUndoIndex);
+        undoStack->undo(); // Lock tid2
+        undoStack->undo(); // Group cid2 and cid4
+        originalState();
+    }
+
+    SECTION("Deleting a clip grouped with a composition on a locked track is refused")
+    {
+        int cid1 = -1;
+        REQUIRE(timeline->requestClipInsertion(binId, tid1, 2, cid1));
+        int compo = CompositionModel::construct(timeline, aCompo, QString());
+        REQUIRE(timeline->requestCompositionMove(compo, tid2, 2));
+        REQUIRE(timeline->requestClipsGroup({cid1, compo}) > -1);
+        timeline->setTrackLockedState(tid2, true);
+        // The deletion of the clip used to be reverted twice when the composition deletion failed
+        REQUIRE_FALSE(timeline->requestItemDeletion(cid1));
+        REQUIRE(timeline->checkConsistency());
+        REQUIRE(timeline->getClipsCount() == 1);
+        REQUIRE(timeline->getCompositionTrackId(compo) == tid2);
+    }
+
+    pCore->projectManager()->closeCurrentDocument(false, false);
+}
+
+TEST_CASE("Ungroup and delete a clip", "[ClipModel]")
+{
+    auto binModel = pCore->projectItemModel();
+    binModel->clean();
+    std::shared_ptr<DocUndoStack> undoStack = std::make_shared<DocUndoStack>(nullptr);
+
+    KdenliveDoc document(undoStack);
+    Mock<KdenliveDoc> docMock(document);
+    pCore->projectManager()->testSetDocument(&document);
+    std::shared_ptr<TimelineItemModel> tim = KdenliveTests::createTimelineModel(document.uuid(), undoStack);
+    Mock<TimelineItemModel> timMock(*tim.get());
+    auto timeline = std::shared_ptr<TimelineItemModel>(&timMock.get(), [](...) {});
+    KdenliveTests::finishTimelineConstruct(timeline);
+    pCore->projectManager()->testSetActiveTimeline(timeline);
+
+    Fake(Method(timMock, adjustAssetRange));
+
+    QString binId = KdenliveTests::createProducer(pCore->getProjectProfile(), "red", binModel);
+    QString binIdAV = KdenliveTests::createProducerWithSound(pCore->getProjectProfile(), binModel);
+
+    int tidA, tid1, tid2;
+    REQUIRE(timeline->requestTrackInsertion(-1, tidA, QString(), true));
+    REQUIRE(timeline->requestTrackInsertion(-1, tid1));
+    REQUIRE(timeline->requestTrackInsertion(-1, tid2));
+
+    Fun undo = []() { return true; };
+    Fun redo = []() { return true; };
+
+    GroupsModel *groups = KdenliveTests::groupsModel(timeline);
+    // For each item, the chain of its ancestors (from direct parent to root) with their types
+    auto hierarchy = [&](const std::vector<int> &ids) {
+        std::vector<std::vector<std::pair<int, GroupType>>> result;
+        for (int id : ids) {
+            std::vector<std::pair<int, GroupType>> chain;
+            for (int g = groups->getDirectAncestor(id); g != -1; g = groups->getDirectAncestor(g)) {
+                chain.emplace_back(g, groups->getType(g));
+            }
+            result.push_back(chain);
+        }
+        return result;
+    };
+
+    SECTION("Ungrouped clip is deleted, and the operation is undoable")
+    {
+        int cid = -1;
+        REQUIRE(timeline->requestClipInsertion(binId, tid1, 10, cid, true, true, false));
+        REQUIRE_FALSE(timeline->isInGroup(cid));
+
+        REQUIRE(timeline->requestClipExtractAndDeletion(cid, undo, redo));
+        REQUIRE(timeline->checkConsistency());
+        REQUIRE_FALSE(timeline->isClip(cid));
+        REQUIRE(timeline->getClipsCount() == 0);
+
+        REQUIRE(undo());
+        REQUIRE(timeline->checkConsistency());
+        REQUIRE(timeline->isClip(cid));
+        REQUIRE(timeline->getClipTrackId(cid) == tid1);
+        REQUIRE(timeline->getClipPosition(cid) == 10);
+
+        REQUIRE(redo());
+        REQUIRE(timeline->checkConsistency());
+        REQUIRE_FALSE(timeline->isClip(cid));
+    }
+
+    SECTION("Grouped A/V clip is ungrouped and deleted, its partner is kept")
+    {
+        int cid = -1;
+        REQUIRE(timeline->requestClipInsertion(binIdAV, tid1, 10, cid, true, true, false));
+        auto elements = timeline->getGroupElements(cid);
+        REQUIRE(elements.size() == 2);
+        elements.erase(cid);
+        int partner = *elements.begin();
+        REQUIRE(timeline->getClipTrackId(partner) == tidA);
+
+        REQUIRE(timeline->requestClipExtractAndDeletion(cid, undo, redo));
+        REQUIRE(timeline->checkConsistency());
+        REQUIRE_FALSE(timeline->isClip(cid));
+        REQUIRE(timeline->isClip(partner));
+        REQUIRE(timeline->getClipTrackId(partner) == tidA);
+        REQUIRE_FALSE(timeline->isInGroup(partner));
+
+        // Undo restores both the clip and the group
+        REQUIRE(undo());
+        REQUIRE(timeline->checkConsistency());
+        REQUIRE(timeline->isClip(cid));
+        REQUIRE(timeline->getClipTrackId(cid) == tid1);
+        REQUIRE(timeline->getGroupElements(cid) == std::unordered_set<int>({cid, partner}));
+
+        REQUIRE(redo());
+        REQUIRE(timeline->checkConsistency());
+        REQUIRE_FALSE(timeline->isClip(cid));
+        REQUIRE_FALSE(timeline->isInGroup(partner));
+    }
+
+    /* Builds an A/V pair grouped with another clip:
+              root (Normal)
+             /      \
+        av (AVSplit)  other
+          /  \
+        cid  partner
+    */
+    auto buildNestedGroups = [&](int &cid, int &partner, int &other) {
+        REQUIRE(timeline->requestClipInsertion(binIdAV, tid1, 10, cid, true, true, false));
+        REQUIRE(timeline->requestClipInsertion(binId, tid2, 50, other, true, true, false));
+        auto elements = timeline->getGroupElements(cid);
+        REQUIRE(elements.size() == 2);
+        elements.erase(cid);
+        partner = *elements.begin();
+        int root = timeline->requestClipsGroup({cid, other});
+        REQUIRE(root > -1);
+        REQUIRE(groups->getDirectChildren(root).size() == 2);
+        REQUIRE(groups->getDirectChildren(root).count(other) == 1);
+        REQUIRE(groups->getDirectAncestor(cid) != root);
+        REQUIRE(groups->getDirectAncestor(groups->getDirectAncestor(cid)) == root);
+        return root;
+    };
+    // After the deletion of cid, the A/V group only had one child left: partner moved up in the root, next to other
+    auto checkPluckedHierarchy = [&](int root, int partner, int other) {
+        REQUIRE(timeline->checkConsistency());
+        REQUIRE(groups->getDirectAncestor(root) == -1);
+        REQUIRE(groups->getDirectChildren(root) == std::unordered_set<int>({partner, other}));
+        REQUIRE(groups->getType(root) == GroupType::Normal);
+    };
+
+    SECTION("Clip in nested groups is plucked out of the hierarchy, other items stay grouped")
+    {
+        int cid, partner, other;
+        int root = buildNestedGroups(cid, partner, other);
+        auto initialHierarchy = hierarchy({cid, partner, other});
+
+        REQUIRE(timeline->requestClipExtractAndDeletion(cid, undo, redo));
+        REQUIRE_FALSE(timeline->isClip(cid));
+        checkPluckedHierarchy(root, partner, other);
+
+        // Undo restores the exact hierarchy
+        REQUIRE(undo());
+        REQUIRE(timeline->checkConsistency());
+        REQUIRE(timeline->isClip(cid));
+        REQUIRE(hierarchy({cid, partner, other}) == initialHierarchy);
+
+        REQUIRE(redo());
+        REQUIRE_FALSE(timeline->isClip(cid));
+        checkPluckedHierarchy(root, partner, other);
+    }
+
+    SECTION("Deleting a single selected clip in nested groups keeps the other items grouped")
+    {
+        int cid, partner, other;
+        int root = buildNestedGroups(cid, partner, other);
+        auto initialHierarchy = hierarchy({cid, partner, other});
+        timeline->requestAddToSelection(cid, true, true);
+        REQUIRE(timeline->singleSelectionMode());
+
+        REQUIRE(timeline->requestItemDeletion(cid));
+        REQUIRE_FALSE(timeline->isClip(cid));
+        REQUIRE(timeline->isClip(partner));
+        checkPluckedHierarchy(root, partner, other);
+
+        undoStack->undo();
+        REQUIRE(timeline->checkConsistency());
+        REQUIRE(timeline->isClip(cid));
+        REQUIRE(hierarchy({cid, partner, other}) == initialHierarchy);
+
+        undoStack->redo();
+        REQUIRE_FALSE(timeline->isClip(cid));
+        checkPluckedHierarchy(root, partner, other);
+    }
+
+    SECTION("Moving single selected clips in nested groups keeps the hierarchy")
+    {
+        int cid, partner, other;
+        int root = buildNestedGroups(cid, partner, other);
+        auto initialHierarchy = hierarchy({cid, partner, other});
+        timeline->requestAddToSelection(cid, true, true);
+        timeline->requestAddToSelection(other, false, true);
+        REQUIRE(timeline->singleSelectionMode());
+        REQUIRE(timeline->getCurrentSelection() == std::unordered_set<int>({cid, other}));
+
+        REQUIRE(timeline->requestGroupMove(cid, root, 0, 20));
+        auto checkMoved = [&]() {
+            REQUIRE(timeline->checkConsistency());
+            REQUIRE(timeline->getClipPosition(cid) == 30);
+            REQUIRE(timeline->getClipPosition(other) == 70);
+            REQUIRE(hierarchy({cid, partner, other}) == initialHierarchy);
+        };
+        checkMoved();
+
+        undoStack->undo();
+        REQUIRE(timeline->checkConsistency());
+        REQUIRE(timeline->getClipPosition(cid) == 10);
+        REQUIRE(timeline->getClipPosition(other) == 50);
+        REQUIRE(hierarchy({cid, partner, other}) == initialHierarchy);
+
+        undoStack->redo();
+        checkMoved();
+    }
+
+    SECTION("Moving all clips of nested groups in single selection keeps the hierarchy")
+    {
+        // All the groups are emptied during the move, they must be restored
+        int cid, partner, other;
+        int root = buildNestedGroups(cid, partner, other);
+        auto initialHierarchy = hierarchy({cid, partner, other});
+        timeline->requestAddToSelection(cid, true, true);
+        timeline->requestAddToSelection(partner, false, true);
+        timeline->requestAddToSelection(other, false, true);
+        REQUIRE(timeline->singleSelectionMode());
+
+        REQUIRE(timeline->requestGroupMove(cid, root, 0, 20));
+        auto checkMoved = [&]() {
+            REQUIRE(timeline->checkConsistency());
+            REQUIRE(timeline->getClipPosition(cid) == 30);
+            REQUIRE(timeline->getClipPosition(partner) == 30);
+            REQUIRE(timeline->getClipPosition(other) == 70);
+            REQUIRE(hierarchy({cid, partner, other}) == initialHierarchy);
+        };
+        checkMoved();
+
+        undoStack->undo();
+        REQUIRE(timeline->checkConsistency());
+        REQUIRE(timeline->getClipPosition(cid) == 10);
+        REQUIRE(timeline->getClipPosition(partner) == 10);
+        REQUIRE(timeline->getClipPosition(other) == 50);
+        REQUIRE(hierarchy({cid, partner, other}) == initialHierarchy);
+
+        undoStack->redo();
+        checkMoved();
+    }
+
+    SECTION("Failed move of single selected clips leaves the hierarchy untouched")
+    {
+        int cid, partner, other;
+        int root = buildNestedGroups(cid, partner, other);
+        auto initialHierarchy = hierarchy({cid, partner, other});
+        timeline->requestAddToSelection(cid, true, true);
+        timeline->requestAddToSelection(other, false, true);
+        timeline->setTrackLockedState(tid2, true);
+        int undoIndex = undoStack->index();
+
+        REQUIRE_FALSE(timeline->requestGroupMove(cid, root, 0, 20));
+        REQUIRE(timeline->checkConsistency());
+        REQUIRE(timeline->getClipPosition(cid) == 10);
+        REQUIRE(timeline->getClipPosition(other) == 50);
+        REQUIRE(hierarchy({cid, partner, other}) == initialHierarchy);
+        REQUIRE(undoStack->index() == undoIndex);
+        timeline->setTrackLockedState(tid2, false);
+    }
+
+    SECTION("Failure only reverts its own changes, the caller's previous operations are kept")
+    {
+        int cid = -1;
+        int other = -1;
+        REQUIRE(timeline->requestClipInsertion(binIdAV, tid1, 10, cid, true, true, false));
+        REQUIRE(timeline->requestClipInsertion(binId, tid2, 50, other, true, true, false));
+        auto groupBefore = timeline->getGroupElements(cid);
+        REQUIRE(groupBefore.size() == 2);
+
+        // An operation previously accumulated by the caller in the same undo/redo
+        REQUIRE(timeline->requestClipMove(other, tid2, 80, true, true, true, true, undo, redo) == TimelineModel::MoveSuccess);
+        REQUIRE(timeline->getClipPosition(other) == 80);
+
+        // Deletion is refused on a locked track, after the ungrouping already happened
+        timeline->setTrackLockedState(tid1, true);
+        REQUIRE_FALSE(timeline->requestClipExtractAndDeletion(cid, undo, redo));
+        REQUIRE(timeline->checkConsistency());
+        REQUIRE(timeline->isClip(cid));
+        REQUIRE(timeline->getClipTrackId(cid) == tid1);
+        REQUIRE(timeline->getClipPosition(cid) == 10);
+        // The ungrouping was reverted
+        REQUIRE(timeline->getGroupElements(cid) == groupBefore);
+        // The caller's move was not reverted
+        REQUIRE(timeline->getClipPosition(other) == 80);
+
+        // The caller can still roll back its own operations, exactly once
+        REQUIRE(undo());
+        REQUIRE(timeline->checkConsistency());
+        REQUIRE(timeline->getClipPosition(other) == 50);
+        REQUIRE(timeline->getClipPosition(cid) == 10);
+        REQUIRE(timeline->getGroupElements(cid) == groupBefore);
+
+        REQUIRE(redo());
+        REQUIRE(timeline->checkConsistency());
+        REQUIRE(timeline->getClipPosition(other) == 80);
+        REQUIRE(timeline->isClip(cid));
+        REQUIRE(timeline->getGroupElements(cid) == groupBefore);
+        timeline->setTrackLockedState(tid1, false);
     }
 
     pCore->projectManager()->closeCurrentDocument(false, false);

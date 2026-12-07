@@ -1,0 +1,32 @@
+{
+  "matchName": "ADBE Lumetri",
+  "effectId": "ae.lumetri",
+  "displayName": "AE Lumetri",
+  "description": "GPU exposure and blacks adjustment (After Effects Lumetri compatible)",
+  "author": "D-Ogi",
+  "category": "Color Correction",
+  "status": "implemented",
+  "shader": "//!PARAM exposure\n//!DESC Exposure\n//!TYPE DYNAMIC float\n//!MINIMUM -4.0\n//!MAXIMUM 4.0\n0.0\n\n//!PARAM blacks\n//!DESC Blacks\n//!TYPE DYNAMIC float\n//!MINIMUM -100.0\n//!MAXIMUM 100.0\n0.0\n\n//!HOOK MAIN\n//!BIND HOOKED\n//!DESC AE Lumetri\n\nvec4 hook() {\n    vec4 color = HOOKED_texOff(vec2(0.0));\n    color.rgb *= pow(2.0, exposure);\n    float lift = blacks / 100.0;\n    color.rgb += vec3(lift) * (1.0 - color.rgb);\n    return clamp(color, 0.0, 1.0);\n}\n",
+  "params": [
+    {
+      "name": "exposure",
+      "displayName": "Exposure",
+      "type": "animated",
+      "min": -4,
+      "max": 4,
+      "default": 0,
+      "decimals": 2,
+      "suffix": ""
+    },
+    {
+      "name": "blacks",
+      "displayName": "Blacks",
+      "type": "animated",
+      "min": -100,
+      "max": 100,
+      "default": 0,
+      "decimals": 1,
+      "suffix": ""
+    }
+  ]
+}

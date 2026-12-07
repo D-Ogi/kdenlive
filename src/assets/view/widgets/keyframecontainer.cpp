@@ -16,12 +16,9 @@
 #include "assets/view/widgets/keyframeimport.h"
 #include "assets/view/widgets/pointparamwidget.hpp"
 #include "core.h"
-#include "effects/effectsrepository.hpp"
-#include "expressionwidget.h"
 #include "kdenlivesettings.h"
 #include "lumaliftgainparam.hpp"
 #include "monitor/monitor.h"
-#include "utils/timecode.h"
 #include "widgets/choosecolorwidget.h"
 #include "widgets/doublewidget.h"
 #include "widgets/geometrywidget.h"
@@ -39,19 +36,14 @@
 #include <QClipboard>
 #include <QDialogButtonBox>
 #include <QFormLayout>
-#include <QGroupBox>
-#include <QHBoxLayout>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonValue>
-#include <QLabel>
 #include <QMenu>
 #include <QPointer>
-#include <QScreen>
 #include <QStackedWidget>
 #include <QStyle>
-#include <QTabBar>
 #include <QTabWidget>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -118,8 +110,7 @@ KeyframeContainer::KeyframeContainer(std::shared_ptr<AssetParameterModel> model,
     , m_model(model)
     , m_index(index)
     , m_parent(parent)
-    , m_monitorHelper(nullptr)
-    , m_neededScene(MonitorSceneType::MonitorSceneDefault)
+    , m_neededScene(SceneType::MonitorSceneDefault)
     , m_sourceFrameSize(frameSize.isValid() && !frameSize.isNull() ? frameSize : pCore->getCurrentFrameSize())
     , m_baseHeight(0)
     , m_addedHeight(0)
@@ -136,38 +127,21 @@ KeyframeContainer::KeyframeContainer(std::shared_ptr<AssetParameterModel> model,
     m_model->prepareKeyframes();
     m_keyframes = m_model->getKeyframeModel();
     m_keyframeview = new KeyframeView(m_keyframes, duration, m_isRelative, parent);
+    m_toggleViewAction = new KDualAction(parent);
+    m_toggleViewAction->setActiveIcon(QIcon::fromTheme(QStringLiteral("measure")));
+    m_toggleViewAction->setActiveText(i18n("Switch to timeline view"));
+    m_toggleViewAction->setInactiveIcon(QIcon::fromTheme(QStringLiteral("tool_curve")));
+    m_toggleViewAction->setInactiveText(i18n("Switch to curve editor view"));
+    m_toggleViewAction->setEnabled(false);
+    // use these two icons for now
 
-    // Three-way view selector: Timeline | Curve Editor | Expression
-    int size = QApplication::style()->pixelMetric(QStyle::PM_SmallIconSize);
-    m_viewSelector = new KSelectAction(QIcon::fromTheme(QStringLiteral("measure")), i18n("View mode"), parent);
-    m_timelineViewAction = new QAction(QIcon::fromTheme(QStringLiteral("measure")), i18n("Timeline View"), parent);
-    m_timelineViewAction->setCheckable(true);
-    m_timelineViewAction->setChecked(true);
-    m_curveViewAction = new QAction(QIcon::fromTheme(QStringLiteral("tool_curve")), i18n("Curve Editor"), parent);
-    m_curveViewAction->setCheckable(true);
-    m_curveViewAction->setEnabled(false); // enabled when first curve editor is added
-    m_expressionViewAction = new QAction(QIcon::fromTheme(QStringLiteral("code-context")), i18n("Expression Editor"), parent);
-    m_expressionViewAction->setCheckable(true);
-    m_viewSelector->addAction(m_timelineViewAction);
-    m_viewSelector->addAction(m_curveViewAction);
-    m_viewSelector->addAction(m_expressionViewAction);
-    m_viewSelector->setCurrentAction(m_timelineViewAction);
-    m_viewSelector->setToolBarMode(KSelectAction::MenuMode);
-    m_viewSelector->setToolTip(i18n("Switch between timeline, curve editor, and expression views"));
-    connect(m_viewSelector, &KSelectAction::actionTriggered, this, [this](QAction *action) {
-        if (action == m_timelineViewAction) {
-            setViewMode(TimelineView);
-        } else if (action == m_curveViewAction) {
-            setViewMode(CurveEditorView);
-        } else if (action == m_expressionViewAction) {
-            setViewMode(ExpressionView);
-        }
-    });
+    connect(m_toggleViewAction, &KDualAction::triggered, this, &KeyframeContainer::slotToggleView);
 
     m_viewswitch = new QToolButton(parent);
     m_viewswitch->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    int size = QApplication::style()->pixelMetric(QStyle::PM_SmallIconSize);
     m_viewswitch->setIconSize(QSize(size, size));
-    m_viewswitch->setDefaultAction(m_viewSelector);
+    m_viewswitch->setDefaultAction(m_toggleViewAction);
 
     m_addDeleteAction = new KDualAction(parent);
     m_addDeleteAction->setActiveIcon(QIcon::fromTheme(QStringLiteral("keyframe-add")));
@@ -202,6 +176,11 @@ KeyframeContainer::KeyframeContainer(std::shared_ptr<AssetParameterModel> model,
     m_pasteAction->setWhatsThis(xi18nc("@info:whatsthis", "Paste keyframes. Paste clipboard data as keyframes at current position."));
 
     m_applyAction = new QAction(QIcon::fromTheme(QStringLiteral("edit-paste")), i18n("Apply current position value to selected keyframes"), parent);
+
+    QAction *setAsPreviousType = new QAction(i18n("Use Same Type As Previous Keyframe"), this);
+    setAsPreviousType->setCheckable(true);
+    setAsPreviousType->setChecked(KdenliveSettings::usepreviouskeyframeinterp());
+    connect(setAsPreviousType, &QAction::triggered, this, [](bool enable) { KdenliveSettings::setUsepreviouskeyframeinterp(enable); });
 
     // Keyframe type widget
     m_selectType = new KSelectAction(QIcon::fromTheme(QStringLiteral("linear")), i18n("Keyframe interpolation"), parent);
@@ -239,9 +218,6 @@ KeyframeContainer::KeyframeContainer(std::shared_ptr<AssetParameterModel> model,
     m_toolbar->addAction(m_pasteAction);
     m_toolbar->addAction(m_selectType);
 
-    // Initial view mode check is deferred to checkInitialExpressionMode(),
-    // called from AssetParameterView after all addParameter() calls.
-
     QAction *seekKeyframe = new QAction(i18n("Seek to Keyframe on Select"), parent);
     seekKeyframe->setCheckable(true);
     seekKeyframe->setChecked(KdenliveSettings::keyframeseek());
@@ -263,41 +239,34 @@ KeyframeContainer::KeyframeContainer(std::shared_ptr<AssetParameterModel> model,
 
     // Default kf interpolation
     KSelectAction *kfType = new KSelectAction(i18n("Default Keyframe Type"), parent);
-    QAction *discrete2 = new QAction(QIcon::fromTheme(KeyframeModel::getIconByKeyframeType(KeyframeType::Discrete)),
-                                     KeyframeModel::getKeyframeTypes().value(KeyframeType::Discrete), parent);
-    discrete2->setData(int(KeyframeType::Discrete));
-    discrete2->setCheckable(true);
-    kfType->addAction(discrete2);
-    QAction *linear2 = new QAction(QIcon::fromTheme(KeyframeModel::getIconByKeyframeType(KeyframeType::Linear)),
-                                   KeyframeModel::getKeyframeTypes().value(KeyframeType::Linear), parent);
-    linear2->setData(int(KeyframeType::Linear));
-    linear2->setCheckable(true);
-    kfType->addAction(linear2);
-    QAction *curve2 = new QAction(QIcon::fromTheme(KeyframeModel::getIconByKeyframeType(KeyframeType::CurveSmooth)),
-                                  KeyframeModel::getKeyframeTypes().value(KeyframeType::CurveSmooth), parent);
-    curve2->setData(int(KeyframeType::CurveSmooth));
-    curve2->setCheckable(true);
-    kfType->addAction(curve2);
-    switch (KdenliveSettings::defaultkeyframeinterp()) {
-    case int(KeyframeType::Discrete):
-        kfType->setCurrentAction(discrete2);
-        break;
-    case int(KeyframeType::Curve):
-    case int(KeyframeType::CurveSmooth):
-        kfType->setCurrentAction(curve2);
-        break;
-    default:
-        kfType->setCurrentAction(linear2);
-        break;
+    QMap<KeyframeType::KeyframeEnum, QAction *> kfTypeHandles2;
+    for (auto it = cmap.cbegin(); it != cmap.cend(); it++) {
+        if (it.key() == KeyframeType::Curve) {
+            continue;
+        }
+        QAction *tmp = new QAction(QIcon::fromTheme(KeyframeModel::getIconByKeyframeType(it.key())), it.value(), parent);
+        tmp->setData(int(it.key()));
+        tmp->setCheckable(true);
+        kfTypeHandles2.insert(it.key(), tmp);
+        kfType->addAction(tmp);
+    }
+    auto currentType = static_cast<KeyframeType::KeyframeEnum>(KdenliveSettings::defaultkeyframeinterp());
+    if (currentType == KeyframeType::Curve) {
+        currentType = KeyframeType::CurveSmooth;
+    }
+    if (kfTypeHandles2.contains(currentType)) {
+        kfType->setCurrentAction(kfTypeHandles2[currentType]);
+    } else if (kfTypeHandles2.contains(KeyframeType::Linear)) {
+        kfType->setCurrentAction(kfTypeHandles2[KeyframeType::Linear]);
     }
     connect(kfType, &KSelectAction::actionTriggered, this, [&](QAction *ac) { KdenliveSettings::setDefaultkeyframeinterp(ac->data().toInt()); });
 
     // rotoscoping only supports linear keyframes
-    if (m_model->getAssetId() == QLatin1String("rotoscoping")) {
+    if (m_model->data(index, AssetParameterModel::TypeRole).value<ParamType>() == ParamType::Roto_spline) {
         m_selectType->setVisible(false);
         m_selectType->setCurrentAction(kfTypeHandles[KeyframeType::Linear]);
         kfType->setVisible(false);
-        kfType->setCurrentAction(linear2);
+        kfType->setCurrentAction(kfTypeHandles2[KeyframeType::Linear]);
     }
 
     // Auto keyframe limit
@@ -322,6 +291,7 @@ KeyframeContainer::KeyframeContainer(std::shared_ptr<AssetParameterModel> model,
     menuAction->addAction(paste);
     menuAction->addAction(m_applyAction);
     menuAction->addSeparator();
+    menuAction->addAction(setAsPreviousType);
     menuAction->addAction(kfType);
     menuAction->addAction(removeNext);
     menuAction->addAction(autoLimit);
@@ -469,15 +439,7 @@ KeyframeContainer::KeyframeContainer(std::shared_ptr<AssetParameterModel> model,
     Q_EMIT updateHeight();
 }
 
-KeyframeContainer::~KeyframeContainer()
-{
-    // Clean up QGroupBoxes parented to m_parent (not auto-deleted with this QObject).
-    // QPointer auto-nulls when Qt's parent-child mechanism deletes the widget first.
-    for (auto it = m_paramGroups.begin(); it != m_paramGroups.end(); ++it) {
-        delete it.value(); // QPointer: safe no-op if already null
-    }
-    m_paramGroups.clear();
-}
+KeyframeContainer::~KeyframeContainer() {}
 
 void KeyframeContainer::disconnectEffectStack()
 {
@@ -613,7 +575,7 @@ int KeyframeContainer::getPosition() const
 void KeyframeContainer::slotAtKeyframe(bool atKeyframe, bool singleKeyframe)
 {
     m_addDeleteAction->setActive(!atKeyframe);
-    m_centerAction->setEnabled(!atKeyframe && m_viewMode == TimelineView);
+    m_centerAction->setEnabled(!atKeyframe && getCurrentView() == 0);
 
     int pos = pCore->getMonitorPosition(m_model->monitorId);
     bool outside = !pCore->itemContainsPos(m_keyframes->getOwnerId(), pos);
@@ -698,44 +660,41 @@ void KeyframeContainer::resetKeyframes()
 void KeyframeContainer::initNeededSceneAndHelper()
 {
     // Loop over all parameters to determine the needed scene and helper
-    m_monitorHelper = nullptr;
-    m_neededScene = MonitorSceneType::MonitorSceneDefault;
+    m_monitorHelper.reset();
+    m_neededScene = SceneType::MonitorSceneDefault;
     for (int i = 0; i < m_model->rowCount(); ++i) {
         QModelIndex index = m_model->index(i, 0);
         auto type = m_model->data(index, AssetParameterModel::TypeRole).value<ParamType>();
         const QString assetId = m_model->getAssetId();
         if (assetId == QLatin1String("qtblend")) {
-            m_neededScene = MonitorSceneType::MonitorSceneRotatedGeometry;
-            m_monitorHelper = new RotatedRectHelper(pCore->getMonitor(m_model->monitorId), m_model, m_parent);
+            m_neededScene = SceneType::MonitorSceneRotatedGeometry;
+            m_monitorHelper.reset(new RotatedRectHelper(pCore->getMonitor(m_model->monitorId), m_model, m_parent));
             break;
         } else if (type == ParamType::Roto_spline) {
-            m_neededScene = MonitorSceneType::MonitorSceneRoto;
-            m_monitorHelper = new RotoHelper(pCore->getMonitor(m_model->monitorId), m_model, m_parent);
+            m_neededScene = SceneType::MonitorSceneRoto;
+            m_monitorHelper.reset(new RotoHelper(pCore->getMonitor(m_model->monitorId), m_model, m_parent));
             break;
         } else if (type == ParamType::AnimatedRect || type == ParamType::AnimatedFakeRect) {
-            m_neededScene = MonitorSceneType::MonitorSceneGeometry;
-            m_monitorHelper = new KeyframeMonitorHelper(pCore->getMonitor(m_model->monitorId), m_model, m_neededScene, m_parent);
+            m_neededScene = SceneType::MonitorSceneGeometry;
+            m_monitorHelper.reset(new KeyframeMonitorHelper(pCore->getMonitor(m_model->monitorId), m_model, m_neededScene, m_parent));
             break;
         } else if (assetId == QLatin1String("frei0r.c0rners")) {
-            m_neededScene = MonitorSceneType::MonitorSceneCorners;
-            m_monitorHelper = new CornersHelper(pCore->getMonitor(m_model->monitorId), m_model, m_parent);
+            m_neededScene = SceneType::MonitorSceneCorners;
+            m_monitorHelper.reset(new CornersHelper(pCore->getMonitor(m_model->monitorId), m_model, m_parent));
             break;
         } else if (assetId == QLatin1String("frei0r.alpha0ps_alphaspot") || assetId.contains(QLatin1String("frei0r.alphaspot"))) {
-            m_neededScene = MonitorSceneType::MonitorSceneGeometry;
-            m_monitorHelper = new RectHelper(pCore->getMonitor(m_model->monitorId), m_model, m_parent);
+            m_neededScene = SceneType::MonitorSceneGeometry;
+            m_monitorHelper.reset(new RectHelper(pCore->getMonitor(m_model->monitorId), m_model, m_parent));
             break;
         }
     }
     if (m_monitorHelper) {
-        connect(this, &KeyframeContainer::addIndex, m_monitorHelper, &KeyframeMonitorHelper::addIndex);
+        connect(this, &KeyframeContainer::addIndex, m_monitorHelper.get(), &KeyframeMonitorHelper::addIndex);
     }
 }
 
 void KeyframeContainer::addParameter(const QPersistentModelIndex &index)
 {
-    // Track all animated parameter indices for expression tabs
-    m_animatedIndices.append(QPersistentModelIndex(index));
-
     // Retrieve parameters from the model
     QString name = m_model->data(index, Qt::DisplayRole).toString();
     QString comment = m_model->data(index, AssetParameterModel::CommentRole).toString();
@@ -795,8 +754,8 @@ void KeyframeContainer::addParameter(const QPersistentModelIndex &index)
         Q_EMIT addIndex(index);
         // qtblend uses an opacity value in the (0-1) range, while older geometry effects use (0-100)
         m_geom.reset(new GeometryWidget(pCore->getMonitor(m_model->monitorId), range, rect, true, opacity, m_sourceFrameSize, false,
-                                        m_model->data(m_index, AssetParameterModel::OpacityRole).toBool(), m_parent, m_layout));
-        if (m_neededScene == MonitorSceneType::MonitorSceneRotatedGeometry) {
+                                        m_model->data(index, AssetParameterModel::OpacityRole).toBool(), m_parent, m_layout));
+        if (m_neededScene == SceneType::MonitorSceneRotatedGeometry) {
             m_geom->setRotatable(true);
         }
         connect(m_geom.get(), &GeometryWidget::valueChanged, this, [this, index](const QString &v, int ix, int frame) {
@@ -836,6 +795,7 @@ void KeyframeContainer::addParameter(const QPersistentModelIndex &index)
         labelWidget = new QLabel(name, m_parent);
         auto colorWidget = new ChooseColorWidget(m_parent, QColorUtils::stringToColor(value), alphaEnabled);
         colorWidget->setToolTip(comment);
+        connect(colorWidget, &ChooseColorWidget::disableCurrentFilter, this, &KeyframeContainer::disableCurrentFilter);
         connect(colorWidget, &ChooseColorWidget::modified, this, [this, index, alphaEnabled](const QColor &color) {
             Q_EMIT activateEffect();
             m_keyframes->updateKeyframe(GenTime(getPosition(), pCore->getCurrentFps()), QVariant(QColorUtils::colorToString(color, alphaEnabled)), -1, index);
@@ -874,11 +834,9 @@ void KeyframeContainer::addParameter(const QPersistentModelIndex &index)
         int decimals = m_model->data(index, AssetParameterModel::DecimalsRole).toInt();
         double factor = m_model->data(index, AssetParameterModel::FactorRole).toDouble();
         factor = qFuzzyIsNull(factor) ? 1 : factor;
-        // Show reset button only for grouped (shader) params
-        QString groupCheck = m_model->data(index, AssetParameterModel::GroupRole).toString();
         auto doubleWidget = new DoubleWidget(name, value, min, max, factor, defaultValue, comment, -1, suffix, decimals,
                                              m_model->data(index, AssetParameterModel::OddRole).toBool(),
-                                             m_model->data(index, AssetParameterModel::CompactRole).toBool(), m_parent, !groupCheck.isEmpty());
+                                             m_model->data(index, AssetParameterModel::CompactRole).toBool(), m_parent);
         connect(doubleWidget, &DoubleWidget::valueChanged, this, [this, index](double v) {
             Q_EMIT activateEffect();
             m_keyframes->updateKeyframe(GenTime(getPosition(), pCore->getCurrentFps()), QVariant(v), -1, index);
@@ -896,135 +854,10 @@ void KeyframeContainer::addParameter(const QPersistentModelIndex &index)
     }
     if (paramWidget) {
         m_parameters[index] = paramWidget;
-
-        // Check if this parameter belongs to a group
-        QString groupName = m_model->data(index, AssetParameterModel::GroupRole).toString();
-        QFormLayout *targetLayout = m_layout;
-
-        if (!groupName.isEmpty()) {
-            // Get or create a collapsible QGroupBox for this group
-            // QPointer: also recreate if the previous one was destroyed
-            if (!m_paramGroups.contains(groupName) || m_paramGroups[groupName].isNull()) {
-                auto *groupBox = new QGroupBox(groupName, m_parent);
-                groupBox->setCheckable(true);
-                groupBox->setChecked(true);
-                auto *groupLayout = new QFormLayout(groupBox);
-                groupLayout->setContentsMargins(4, 4, 4, 4);
-                groupLayout->setSpacing(2);
-                m_layout->addRow(groupBox);
-                m_paramGroups[groupName] = groupBox;
-
-                // Toggle visibility of contents when checked/unchecked
-                connect(groupBox, &QGroupBox::toggled, groupBox, [groupBox](bool checked) {
-                    // Show/hide all child widgets except the groupbox title
-                    const auto children = groupBox->findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly);
-                    for (auto *child : children) {
-                        child->setVisible(checked);
-                    }
-                    // Force layout recalculation so the container shrinks
-                    groupBox->updateGeometry();
-                    if (groupBox->parentWidget()) {
-                        groupBox->parentWidget()->updateGeometry();
-                    }
-                });
-            }
-            targetLayout = qobject_cast<QFormLayout *>(m_paramGroups[groupName]->layout());
-        }
-
-        if (targetLayout) {
-            bool isShaderParam = paramName.startsWith(QLatin1String("shader_param."));
-            if (labelWidget && (isShaderParam || !groupName.isEmpty())) {
-                // For shader params: wrap label + fx button in a container
-                auto *labelContainer = new QWidget(m_parent);
-                auto *labelLayout = new QHBoxLayout(labelContainer);
-                labelLayout->setContentsMargins(0, 0, 0, 0);
-                labelLayout->setSpacing(2);
-                labelLayout->addWidget(labelWidget);
-
-                // "fx" toggle button → opens expression editor as popup
-                auto *fxButton = new QToolButton(labelContainer);
-                fxButton->setText(QStringLiteral("fx"));
-                fxButton->setToolTip(i18n("Expression editor"));
-                fxButton->setAutoRaise(true);
-                fxButton->setFixedSize(20, 20);
-                QFont fxFont = fxButton->font();
-                fxFont.setBold(true);
-                fxFont.setPointSize(7);
-                fxButton->setFont(fxFont);
-                labelLayout->addWidget(fxButton);
-                labelLayout->addStretch();
-
-                targetLayout->addRow(labelContainer, paramWidget);
-
-                // Expression popup: opens ExpressionWidget in a floating window
-                // Use QPointer to guard against stale model during rebuild
-                QString paramNameStr = m_model->data(index, AssetParameterModel::NameRole).toString();
-                QString displayNameStr = m_model->data(index, Qt::DisplayRole).toString();
-                QPointer<AssetParameterModel> modelGuard = m_model.get();
-                auto model = m_model;
-                connect(fxButton, &QToolButton::clicked, this, [model, modelGuard, paramNameStr, displayNameStr, fxButton]() {
-                    if (!modelGuard) {
-                        return; // Model was destroyed during rebuild
-                    }
-                    auto *popup = new QWidget(fxButton, Qt::Popup | Qt::FramelessWindowHint);
-                    popup->setAttribute(Qt::WA_DeleteOnClose);
-                    popup->setMinimumWidth(380);
-                    auto *popupLayout = new QVBoxLayout(popup);
-                    popupLayout->setContentsMargins(6, 6, 6, 6);
-
-                    auto *titleLabel = new QLabel(QStringLiteral("<b>%1</b> — Expression").arg(displayNameStr), popup);
-                    popupLayout->addWidget(titleLabel);
-
-                    auto *exprWidget = new ExpressionWidget(model, paramNameStr, popup);
-                    popupLayout->addWidget(exprWidget);
-
-                    // Update fx button highlight when expression changes
-                    QPointer<QToolButton> fxGuard = fxButton;
-                    connect(exprWidget, &ExpressionWidget::expressionChanged, fxButton, [fxGuard](const QString &expr) {
-                        if (!fxGuard) return;
-                        if (expr.isEmpty()) {
-                            fxGuard->setStyleSheet(QString());
-                        } else {
-                            fxGuard->setStyleSheet(QStringLiteral("QToolButton { color: #ff6600; font-weight: bold; }"));
-                        }
-                    });
-
-                    // Position popup below the fx button, clamped to screen
-                    popup->adjustSize();
-                    QPoint pos = fxButton->mapToGlobal(QPoint(0, fxButton->height()));
-                    QScreen *screen = fxButton->screen();
-                    if (screen) {
-                        QRect avail = screen->availableGeometry();
-                        QSize sz = popup->sizeHint();
-                        if (pos.x() + sz.width() > avail.right()) {
-                            pos.setX(avail.right() - sz.width());
-                        }
-                        if (pos.y() + sz.height() > avail.bottom()) {
-                            // Show above the button instead
-                            pos.setY(fxButton->mapToGlobal(QPoint(0, 0)).y() - sz.height());
-                        }
-                        if (pos.x() < avail.left()) {
-                            pos.setX(avail.left());
-                        }
-                        if (pos.y() < avail.top()) {
-                            pos.setY(avail.top());
-                        }
-                    }
-                    popup->move(pos);
-                    popup->show();
-                    popup->setFocus();
-                });
-
-                // Highlight fx button if expression already exists
-                QString existingExpr = m_model->data(index, AssetParameterModel::ExpressionRole).toString();
-                if (!existingExpr.isEmpty()) {
-                    fxButton->setStyleSheet(QStringLiteral("QToolButton { color: #ff6600; font-weight: bold; }"));
-                }
-            } else if (labelWidget) {
-                targetLayout->addRow(labelWidget, paramWidget);
-            } else {
-                targetLayout->addRow(paramWidget);
-            }
+        if (labelWidget) {
+            m_layout->addRow(labelWidget, paramWidget);
+        } else {
+            m_layout->addRow(paramWidget);
         }
         m_addedHeight += paramWidget->minimumHeight() + m_layout->horizontalSpacing();
         m_fixedHeight = m_baseHeight + m_addedHeight;
@@ -1058,14 +891,14 @@ void KeyframeContainer::connectMonitor(bool active)
 {
     if (m_monitorHelper) {
         if (m_model->isActive()) {
-            connect(m_monitorHelper, &KeyframeMonitorHelper::updateKeyframeData, this, &KeyframeContainer::slotUpdateKeyframesFromMonitor,
+            connect(m_monitorHelper.get(), &KeyframeMonitorHelper::updateKeyframeData, this, &KeyframeContainer::slotUpdateKeyframesFromMonitor,
                     Qt::UniqueConnection);
             if (m_monitorHelper->connectMonitor(active)) {
                 slotRefreshParams();
             }
         } else {
             m_monitorHelper->connectMonitor(false);
-            disconnect(m_monitorHelper, &KeyframeMonitorHelper::updateKeyframeData, this, &KeyframeContainer::slotUpdateKeyframesFromMonitor);
+            disconnect(m_monitorHelper.get(), &KeyframeMonitorHelper::updateKeyframeData, this, &KeyframeContainer::slotUpdateKeyframesFromMonitor);
         }
     }
 
@@ -1130,12 +963,12 @@ void KeyframeContainer::slotUpdateKeyframesFromMonitor(const QPersistentModelInd
     }
     int framePos = getPosition();
     GenTime pos(framePos, pCore->getCurrentFps());
-    if (!m_keyframes->singleKeyframe() && KdenliveSettings::autoKeyframe() && m_neededScene == MonitorSceneType::MonitorSceneRoto) {
+    if (KdenliveSettings::autoKeyframe() && m_neededScene != SceneType::MonitorSceneDefault) {
         if (!m_keyframes->hasKeyframe(framePos)) {
-            // Auto add keyframe only if there already is more than 1 keyframe
+            // Auto add keyframe
             m_keyframes->addKeyframe(pos, KeyframeType::Linear);
         } else if (m_monitorHelper && m_monitorHelper->isPlaying()) {
-            // Don't try to modify a keyframe when playing in roto monitor
+            // Don't try to modify a keyframe when playing in monitor
             return;
         }
     }
@@ -1157,7 +990,7 @@ void KeyframeContainer::slotUpdateKeyframesFromMonitor(const QPersistentModelInd
     }
 }
 
-MonitorSceneType KeyframeContainer::requiredScene() const
+SceneType::MonitorSceneType KeyframeContainer::requiredScene() const
 {
     qDebug() << "// // // RESULTING REQUIRED SCENE: " << m_neededScene;
     return m_neededScene;
@@ -1165,7 +998,7 @@ MonitorSceneType KeyframeContainer::requiredScene() const
 
 bool KeyframeContainer::keyframesVisible() const
 {
-    return m_editorviewcontainer->isVisible() || (m_expressionContainer && m_expressionContainer->isVisible());
+    return m_editorviewcontainer->isVisible();
 }
 
 void KeyframeContainer::showKeyframes(bool enable)
@@ -1174,18 +1007,7 @@ void KeyframeContainer::showKeyframes(bool enable)
         return;
     }
     m_toolbar->setVisible(enable);
-    if (enable) {
-        // Restore correct view visibility based on current mode
-        m_editorviewcontainer->setVisible(m_viewMode != ExpressionView);
-        if (m_expressionContainer) {
-            m_expressionContainer->setVisible(m_viewMode == ExpressionView);
-        }
-    } else {
-        m_editorviewcontainer->setVisible(false);
-        if (m_expressionContainer) {
-            m_expressionContainer->setVisible(false);
-        }
-    }
+    m_editorviewcontainer->setVisible(enable);
     m_time->setVisible(enable);
     m_viewswitch->setVisible(enable);
     m_fixedHeight = m_addedHeight + (enable ? m_baseHeight : 0);
@@ -1308,6 +1130,10 @@ void KeyframeContainer::slotPasteKeyframeFromClipBoard()
 void KeyframeContainer::slotCopySelectedKeyframes()
 {
     const QVector<int> results = m_keyframeview->selectedKeyframesIndexes();
+    if (results.isEmpty()) {
+        slotCopyValueAtCursorPos();
+        return;
+    }
     QJsonDocument effectDoc = m_model->toJson(results, false);
     if (effectDoc.isEmpty()) {
         pCore->displayMessage(i18n("Cannot copy current parameter values"), InformationMessage);
@@ -1346,7 +1172,7 @@ void KeyframeContainer::slotImportKeyframes()
     for (const auto &w : m_parameters) {
         indexes << w.first;
     }
-    if (m_neededScene == MonitorSceneRoto) {
+    if (m_neededScene == SceneType::MonitorSceneRoto) {
         indexes << m_monitorHelper->getIndexes();
     }
     QPointer<KeyframeImport> import = new KeyframeImport(values, m_model, indexes, m_model->data(m_index, AssetParameterModel::ParentInRole).toInt(),
@@ -1354,7 +1180,9 @@ void KeyframeContainer::slotImportKeyframes()
     connect(import, &KeyframeImport::updateQmlView, this, [this](QPersistentModelIndex ix, const QString animData) {
         auto kfModel = m_keyframes->getKeyModel(ix);
         if (kfModel) {
-            kfModel->parseAnimProperty(animData);
+            Fun undo = []() { return true; };
+            Fun redo = []() { return true; };
+            kfModel->parseAnimProperty(animData, -1, -1, undo, redo);
         }
     });
     import->updateView();
@@ -1516,88 +1344,45 @@ void KeyframeContainer::slotSeekToPos(int pos)
     Q_EMIT seekToPos(pos + (canHaveZone ? in : 0));
 }
 
-KeyframeContainer::ViewMode KeyframeContainer::currentViewMode() const
+int KeyframeContainer::getCurrentView()
 {
-    return m_viewMode;
+    // 0 for KeyframeView, 1 for KeyframeCurveEditor
+    return m_editorviewcontainer->currentIndex();
 }
 
-void KeyframeContainer::setViewMode(ViewMode mode)
+void KeyframeContainer::slotToggleView()
 {
-    if (mode == m_viewMode) {
-        return;
-    }
-    m_viewMode = mode;
+    int cur = m_editorviewcontainer->currentIndex();
     int height = m_editorviewcontainer->height();
-
-    switch (mode) {
-    case TimelineView:
-        m_editorviewcontainer->setCurrentIndex(0);
-        m_editorviewcontainer->setVisible(true);
-        m_keyframeview->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
-        m_curveeditorcontainer->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
-        height = m_keyframeview->height();
-        m_centerAction->setEnabled(!m_keyframes->hasKeyframe(getPosition()));
-        if (m_expressionContainer) {
-            m_expressionContainer->setVisible(false);
-        }
-        m_viewSelector->setCurrentAction(m_timelineViewAction);
-        Q_EMIT onKeyframeView();
-        break;
-    case CurveEditorView:
+    switch (cur) {
+    case 0:
         m_editorviewcontainer->setCurrentIndex(1);
-        m_editorviewcontainer->setVisible(true);
         m_curveeditorcontainer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-        if (m_curveContainerHeight <= 0 && !m_curveeditorview.isEmpty()) {
+        // m_keyframeview->setSint offset = pCore->getItemIn(m_keyframes->getOwnerId());lotaddizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
+        if (m_curveContainerHeight <= 0) { // initialize curve editor widget base height
             m_curveContainerHeight = m_curveeditorview.last()->height() + m_curveeditorcontainer->height();
         }
         height = m_curveContainerHeight;
         m_curveeditorcontainer->setFixedHeight(height);
         m_centerAction->setEnabled(false);
-        if (m_expressionContainer) {
-            m_expressionContainer->setVisible(false);
-        }
-        m_viewSelector->setCurrentAction(m_curveViewAction);
         Q_EMIT onCurveEditorView();
         break;
-    case ExpressionView:
-        m_editorviewcontainer->setVisible(false);
-        if (!m_expressionContainer) {
-            m_expressionContainer = new QTabWidget(m_parent);
-            for (const auto &idx : m_animatedIndices) {
-                QString paramName = m_model->data(idx, AssetParameterModel::NameRole).toString();
-                QString displayName = m_model->data(idx, Qt::DisplayRole).toString();
-                auto type = m_model->data(idx, AssetParameterModel::TypeRole).value<ParamType>();
-                if (type == ParamType::AnimatedRect || type == ParamType::AnimatedFakeRect) {
-                    // Per-component tabs for rect parameters
-                    QStringList compNames = {i18n("X"), i18n("Y"), i18n("Width"), i18n("Height")};
-                    if (m_model->data(idx, AssetParameterModel::OpacityRole).toBool()) {
-                        compNames << i18n("Opacity");
-                    }
-                    for (int c = 0; c < compNames.size(); c++) {
-                        auto *ew = new ExpressionWidget(m_model, paramName, m_expressionContainer, c);
-                        m_expressionWidgets.append(ew);
-                        m_expressionContainer->addTab(ew, compNames[c]);
-                    }
-                } else {
-                    // Scalar parameter — single tab
-                    auto *ew = new ExpressionWidget(m_model, paramName, m_expressionContainer);
-                    m_expressionWidgets.append(ew);
-                    m_expressionContainer->addTab(ew, displayName);
-                }
-            }
-            m_expressionContainer->tabBar()->setVisible(m_expressionContainer->count() > 1);
-            m_layout->addRow(m_expressionContainer);
-        }
-        m_expressionContainer->setVisible(true);
-        m_viewSelector->setCurrentAction(m_expressionViewAction);
+    case 1:
+        m_editorviewcontainer->setCurrentIndex(0);
+        m_keyframeview->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
+        m_curveeditorcontainer->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
+        height = m_keyframeview->height();
+        m_centerAction->setEnabled(!m_keyframes->hasKeyframe(getPosition()));
+        Q_EMIT onKeyframeView();
+        break;
+    case -1:
+    default:
+        qDebug() << ":::: VIEW WIDGET NOT INITIALIZED CORRECTLY";
         break;
     }
-
-    if (mode != ExpressionView) {
-        m_editorviewcontainer->setFixedHeight(height);
-        m_baseHeight = height + m_toolbar->sizeHint().height();
-        m_fixedHeight = m_addedHeight + m_baseHeight;
-    }
+    m_editorviewcontainer->setFixedHeight(height);
+    m_baseHeight = height + m_toolbar->sizeHint().height();
+    m_fixedHeight = m_addedHeight + m_baseHeight;
     Q_EMIT updateHeight();
 }
 void KeyframeContainer::sendStandardCommand(int command)
@@ -1617,8 +1402,8 @@ void KeyframeContainer::sendStandardCommand(int command)
 
 void KeyframeContainer::addCurveEditor(const QPersistentModelIndex &index, QString name, int rectindex)
 {
-    if (!m_curveViewAction->isEnabled()) {
-        m_curveViewAction->setEnabled(true);
+    if (!m_toggleViewAction->isEnabled()) {
+        m_toggleViewAction->setEnabled(true);
     }
     if (name.isEmpty()) {
         name = m_model->data(index, Qt::DisplayRole).toString();
@@ -1646,15 +1431,4 @@ void KeyframeContainer::addCurveEditor(const QPersistentModelIndex &index, QStri
     connect(m_curveeditorview.last(), &KeyframeCurveEditor::seekToPos, this, &KeyframeContainer::slotSeekToPos);
     // NO slotCenterKeyframe
     m_curveeditorcontainer->addTab(m_curveeditorview.last(), name);
-}
-
-void KeyframeContainer::checkInitialExpressionMode()
-{
-    for (const auto &idx : m_animatedIndices) {
-        QString pn = m_model->data(idx, AssetParameterModel::NameRole).toString();
-        if (m_model->hasExpression(pn) || m_model->hasRectComponentExpression(pn)) {
-            setViewMode(ExpressionView);
-            return;
-        }
-    }
 }

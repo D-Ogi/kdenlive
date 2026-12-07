@@ -7,7 +7,6 @@
 
 #include "scopewidget.h"
 #include "core.h"
-#include "kdenlive_debug.h"
 #include <QtConcurrent/QtConcurrentRun>
 
 ScopeWidget::ScopeWidget(QWidget *parent)
@@ -25,6 +24,11 @@ void ScopeWidget::onNewFrame(const SharedFrame &frame)
 {
     m_queue.push(frame);
     requestRefresh();
+}
+
+void ScopeWidget::clear()
+{
+    m_queue.clear();
 }
 
 void ScopeWidget::requestRefresh()

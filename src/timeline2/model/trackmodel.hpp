@@ -56,6 +56,7 @@ public:
     friend struct TimelineFunctions;
     friend class TimelineItemModel;
     friend class TimelineModel;
+    friend class KdenliveTests;
     friend class OtioExport;
 
 private:
@@ -117,6 +118,12 @@ public:
     /** @brief Create a composition between 2 same track clips */
     bool requestClipMix(const QString &mixId, std::pair<int, int> clipIds, std::pair<int, int> mixDurations, bool updateView, bool finalMove, Fun &undo,
                         Fun &redo, bool groupMove);
+    /** @brief Resize an existing mix, preserving its absolute edit point.
+     * @param mixDurations Frames before and after the edit point, respectively.
+     * Adjusts the participants' inner edges and the transition as one undoable operation.
+     * Returns false without adding undo/redo operations if the exact requested geometry cannot be applied.
+     */
+    bool requestResizeMix(int secondClipId, std::pair<int, int> mixDurations, Fun &undo, Fun &redo);
     /** @brief Get clip ids and in/out position for mixes in this clip */
     std::pair<MixInfo, MixInfo> getMixInfo(int cid) const;
     /** @brief Delete a mix composition */
@@ -314,6 +321,10 @@ protected:
      * This is used when some properties of the clip have changed, and we need this to refresh it */
     void replugClip(int clipId);
     void temporaryReplugClip(int cid);
+    /** @brief Write the clip's current in/out to its playlist entry.
+     *  Needed after the in/out of the clip's cut was set directly (slip): the playlist keeps its own copy
+     *  of in/out per entry, and replace_with_blank() (every move, mix, speed change) restores the cut from that copy. */
+    void syncClipInOut(int clipId, int position, int in, int out);
     void temporaryUnplugClip(int clipId);
 
     int trackDuration() const;

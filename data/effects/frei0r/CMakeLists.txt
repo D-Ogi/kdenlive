@@ -3,6 +3,7 @@
 
 INSTALL (FILES 
 
+frei0r_3dperspective.xml
 frei0r_aech0r.xml
 frei0r_alpha0ps.xml
 frei0r_alphagrad.xml
@@ -10,6 +11,7 @@ frei0r_alphaspot.xml
 frei0r_alpha0ps_alpha0ps.xml
 frei0r_alpha0ps_alphagrad.xml
 frei0r_alpha0ps_alphaspot.xml
+frei0r_autothresh0ld.xml
 frei0r_B.xml
 frei0r_balanc0r.xml
 frei0r_baltan.xml
@@ -26,14 +28,17 @@ frei0r_bigsh0t_stabilize_360.xml
 frei0r_bigsh0t_transform_360.xml
 frei0r_bluescreen0r.xml
 frei0r_brightness.xml
+frei0r_bw0r.xml
 frei0r_c0rners.xml
 frei0r_cairogradient.xml
 frei0r_cairoimagegrid.xml
+frei0r_camerashake.xml
 frei0r_cartoon.xml
 frei0r_cluster.xml
 frei0r_colgate.xml
 frei0r_coloradj_rgb.xml
 frei0r_colordistance.xml
+frei0r_colorenhance.xml
 frei0r_colorize.xml
 frei0r_colortap.xml
 frei0r_contrast0r.xml
@@ -52,13 +57,16 @@ frei0r_equaliz0r.xml
 frei0r_facebl0r.xml
 frei0r_facedetect.xml
 frei0r_filmgrain.xml
+frei0r_flarefx.xml
 frei0r_flippo.xml
 frei0r_G.xml
 frei0r_glitch0r.xml
 frei0r_glow.xml
+frei0r_harris0r.xml
 frei0r_heatmap0r.xml
 frei0r_hqdn3d.xml
 frei0r_hueshift0r.xml
+frei0r_invert0r.xml
 frei0r_iirblur.xml
 frei0r_kaleid0sc0pe.xml
 frei0r_keyspillm0pup.xml
@@ -72,13 +80,17 @@ frei0r_measure_pr0file.xml
 frei0r_mask0mate.xml
 frei0r_medians.xml
 frei0r_mirr0r.xml
+frei0r_motiondiff0r.xml
+frei0r_ndvi.xml
 frei0r_nervous.xml
 frei0r_ntsc.xml
 frei0r_normaliz0r.xml
 frei0r_nosync0r.xml
 frei0r_pixeliz0r.xml
+frei0r_pixels0rt.xml
 frei0r_pixs0r.xml
 frei0r_posterize.xml
+frei0r_premultiply.xml
 frei0r_pr0be.xml
 frei0r_pr0file.xml
 frei0r_primaries.xml
@@ -90,12 +102,17 @@ frei0r_saturat0r.xml
 frei0r_scale0tilt.xml
 frei0r_scanline0r.xml
 frei0r_select0r.xml
+frei0r_shadert0y.xml
+frei0r_shake0scillate.xml
 frei0r_sharpness.xml
 frei0r_sigmoidaltransfer.xml
+frei0r_slitscan0r.xml
 frei0r_sobel.xml
 frei0r_softglow.xml
 frei0r_sopsat.xml
+frei0r_spillsupress.xml
 frei0r_squareblur.xml
+frei0r_squigglevision.xml
 frei0r_tehroxx0r.xml
 frei0r_three_point_balance.xml
 frei0r_threelay0r.xml
@@ -107,5 +124,6 @@ frei0r_twolay0r.xml
 frei0r_vectorscope.xml
 frei0r_vertigo.xml
 frei0r_vignette.xml
+frei0r_whirlpinch0r.xml
 mask_start_frei0r_alphaspot.xml
 DESTINATION ${KDE_INSTALL_DATADIR}${DATA_INSTALL_PREFIX}/effects)

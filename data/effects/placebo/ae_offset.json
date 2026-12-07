@@ -1,0 +1,42 @@
+{
+  "matchName": "ADBE Offset",
+  "effectId": "ae.offset",
+  "displayName": "AE Offset",
+  "description": "GPU image offset with wrap-around. Shifts the image position and wraps pixels that go off one edge to the opposite side.",
+  "author": "D-Ogi",
+  "category": "Distort",
+  "status": "implemented",
+  "shader": "//!PARAM shift_x\n//!DESC Shift Center To X\n//!TYPE DYNAMIC float\n//!MINIMUM -4000.0\n//!MAXIMUM 4000.0\n0.0\n\n//!PARAM shift_y\n//!DESC Shift Center To Y\n//!TYPE DYNAMIC float\n//!MINIMUM -4000.0\n//!MAXIMUM 4000.0\n0.0\n\n//!PARAM blend_orig\n//!DESC Blend With Original\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 100.0\n0.0\n\n//!HOOK MAIN\n//!BIND HOOKED\n//!DESC AE Offset\n\nvec4 hook() {\n    /* AE Offset: \"Shift Center To\" moves the center point of the image.\n     * The shift is in pixels. Pixels that go off one edge wrap around\n     * to the opposite side (toroidal wrap). */\n    vec2 shift = vec2(shift_x, shift_y) / HOOKED_size;\n    vec2 uv = HOOKED_pos - shift;\n    uv = fract(uv);\n    vec4 shifted = HOOKED_tex(uv);\n\n    float b = blend_orig / 100.0;\n    if (b < 0.001) return shifted;\n\n    vec4 orig = HOOKED_texOff(vec2(0.0));\n    return mix(shifted, orig, b);\n}\n",
+  "params": [
+    {
+      "name": "shift_x",
+      "displayName": "Shift Center To X",
+      "type": "animated",
+      "min": -4000,
+      "max": 4000,
+      "default": 0,
+      "decimals": 0,
+      "suffix": "px"
+    },
+    {
+      "name": "shift_y",
+      "displayName": "Shift Center To Y",
+      "type": "animated",
+      "min": -4000,
+      "max": 4000,
+      "default": 0,
+      "decimals": 0,
+      "suffix": "px"
+    },
+    {
+      "name": "blend_orig",
+      "displayName": "Blend With Original",
+      "type": "animated",
+      "min": 0,
+      "max": 100,
+      "default": 0,
+      "decimals": 1,
+      "suffix": "%"
+    }
+  ]
+}

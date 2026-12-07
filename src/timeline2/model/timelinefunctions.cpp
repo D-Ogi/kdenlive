@@ -19,7 +19,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "doc/kdenlivedoc.h"
 #include "effects/effectstack/model/effectstackmodel.hpp"
 #include "groupsmodel.hpp"
-#include "lib/audio/audioStreamInfo.h"
+#include "kdenlivesettings.h"
 #include "mainwindow.h"
 #include "monitor/monitor.h"
 #include "project/projectmanager.h"
@@ -34,6 +34,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <QApplication>
 #include <QDebug>
 #include <QInputDialog>
+#include <QScopedValueRollback>
 #include <QSemaphore>
 #include <unordered_map>
 
@@ -116,6 +117,18 @@ bool TimelineFunctions::requestMultipleClipsInsertion(const std::shared_ptr<Time
 {
     std::function<bool(void)> undo = []() { return true; };
     std::function<bool(void)> redo = []() { return true; };
+    if (logUndo) {
+        QString binIdsString;
+        for (const QString &binId : binIds) {
+            binIdsString += (binId + ";");
+        }
+        QVariantList result = timeline->clipAudioStreamInfo(binIdsString, trackId, true, undo, redo); // This will prompt track creation if needed and log undo/redo for it
+        if(result[0].toInt() == -1) {
+            // User cancelled track creation or failed
+            undo();
+            return false;
+        }
+    }
     for (const QString &binId : binIds) {
         int clipId;
         if (timeline->requestClipInsertion(binId, trackId, position, clipId, logUndo, refreshView, false, undo, redo)) {
@@ -152,6 +165,46 @@ bool TimelineFunctions::processClipCut(const std::shared_ptr<TimelineItemModel> 
     }
     bool hasEndMix = timeline->getTrackById_const(trackId)->hasEndMix(clipId);
     bool hasStartMix = timeline->getTrackById_const(trackId)->hasStartMix(clipId);
+    // Temporarily block refresh, but restore the original value when exiting the function
+    QScopedValueRollback<bool> blockRefresh(timeline->m_blockRefresh, true);
+    const auto mixData = timeline->getTrackById_const(trackId)->getMixInfo(clipId);
+    // Keep a start mix on the left fragment and an end mix on the right fragment.
+    for (bool startMix : {true, false}) {
+        if (startMix ? (!hasStartMix || position >= mixData.first.firstClipInOut.second) : (!hasEndMix || position <= mixData.second.secondClipInOut.first)) {
+            continue;
+        }
+        const MixInfo &mix = startMix ? mixData.first : mixData.second;
+        const int mixIn = startMix ? mix.secondClipInOut.first : position;
+        const int mixOut = startMix ? position : mix.firstClipInOut.second;
+        const int oldCut = timeline->m_allClips[mix.secondClipId]->getMixCutPosition();
+        const int oldCutPosition = mix.firstClipInOut.second - oldCut;
+        // Splitting may put the old edit point outside the retained fragment. Keep
+        // at least one frame of that fragment, and of the partner clip which may
+        // start or end with the mix, if the mix is subsequently removed.
+        const int minCut = startMix ? qMax(mixIn, mix.firstClipInOut.first + 1) : mixIn + 1;
+        const int maxCut = startMix ? mixOut - 1 : qMin(mixOut, mix.secondClipInOut.second - 1);
+        if (minCut > maxCut) {
+            return false;
+        }
+        const int cutPosition = qBound(minCut, oldCutPosition, maxCut);
+        if (cutPosition != oldCutPosition) {
+            auto updateCut = [timeline, trackId, secondId = mix.secondClipId](int cut) {
+                auto track = timeline->getTrackById_const(trackId);
+                track->setMixDuration(secondId, timeline->m_allClips[secondId]->getMixDuration(), cut);
+                const QModelIndex ix = timeline->makeClipIndexFromID(secondId);
+                Q_EMIT timeline->dataChanged(ix, ix, {TimelineModel::MixCutRole});
+                return true;
+            };
+            Fun adjust = [updateCut, cut = mix.firstClipInOut.second - cutPosition]() { return updateCut(cut); };
+            Fun restore = [updateCut, oldCut]() { return updateCut(oldCut); };
+            adjust();
+            UPDATE_UNDO_REDO_NOLOCK(adjust, restore, undo, redo);
+        }
+        // Resizing itself preserves the edit point and only changes the overlap.
+        if (!timeline->getTrackById_const(trackId)->requestResizeMix(mix.secondClipId, {cutPosition - mixIn, mixOut - cutPosition}, undo, redo)) {
+            return false;
+        }
+    }
     int subplaylist = timeline->m_allClips[clipId]->getSubPlaylistIndex();
     PlaylistState::ClipState state = timeline->m_allClips[clipId]->clipState();
     // Check if clip has an end Mix
@@ -160,11 +213,13 @@ bool TimelineFunctions::processClipCut(const std::shared_ptr<TimelineItemModel> 
         qDebug() << "// CLONING CLIP FAILED";
         return false;
     }
-    timeline->m_blockRefresh = true;
 
     int updatedDuration = position - start;
     // Resize original clip
     res = timeline->m_allClips[clipId]->requestResize(updatedDuration, true, undo, redo, true, hasEndMix || hasStartMix);
+    if (!res) {
+        return false;
+    }
 
     if (hasEndMix) {
         // Assign end mix to new clone clip
@@ -178,15 +233,15 @@ bool TimelineFunctions::processClipCut(const std::shared_ptr<TimelineItemModel> 
         };
         PUSH_LAMBDA(local_undo, undo);
         // Assign end mix to new clone clip
-        if (!hasStartMix && subplaylist != 1) {
+        if (!hasStartMix && subplaylist != 0) {
             Fun local_redo2 = [timeline, trackId, clipId, start]() {
-                // If the clip has no start mix, move to playlist 1
-                return timeline->getTrackById_const(trackId)->switchPlaylist(clipId, start, 0, 1);
+                // If the clip has no start mix, move to playlist 0
+                return timeline->getTrackById_const(trackId)->switchPlaylist(clipId, start, 1, 0);
             };
             // Restore initial subplaylist on undo
             Fun local_undo2 = [timeline, trackId, clipId, start]() {
-                // If the clip has no start mix, move back to playlist 0
-                return timeline->getTrackById_const(trackId)->switchPlaylist(clipId, start, 1, 0);
+                // If the clip has no start mix, move back to playlist 1
+                return timeline->getTrackById_const(trackId)->switchPlaylist(clipId, start, 0, 1);
             };
             res = res && local_redo2();
             if (res) {
@@ -220,7 +275,6 @@ bool TimelineFunctions::processClipCut(const std::shared_ptr<TimelineItemModel> 
         updateDuration();
         PUSH_LAMBDA(updateDuration, redo);
     }
-    timeline->m_blockRefresh = false;
     return res;
 }
 
@@ -269,7 +323,15 @@ bool TimelineFunctions::requestClipCut(const std::shared_ptr<TimelineItemModel> 
         int mainOut = mainIn + timeline->getItemPlaytime(clipId);
         if (position > mainIn && position < mainOut) {
             trackToSelect = timeline->getItemTrackId(clipId);
-            if (timeline->getSubtitleModel() != nullptr) subLayerToSelect = timeline->getSubtitleLayer(clipId);
+        }
+    } else if (timeline->isSubTitle(clipId)) {
+        int mainIn = timeline->getItemPosition(clipId);
+        int mainOut = mainIn + timeline->getItemPlaytime(clipId);
+        if (position > mainIn && position < mainOut) {
+            trackToSelect = timeline->getItemTrackId(clipId);
+        }
+        if (timeline->getSubtitleModel() != nullptr) {
+            subLayerToSelect = timeline->getSubtitleLayer(clipId);
         }
     }
     // We need to call clearSelection before attempting the split or the group split will be corrupted by the selection group (no undo support)
@@ -306,7 +368,18 @@ bool TimelineFunctions::requestClipCut(const std::shared_ptr<TimelineItemModel> 
         return true;
     }
 
+    // Cutting one grouped mix participant trims its partner to the cut, so the
+    // partner is skipped below. Processing the outgoing clip first keeps the mix
+    // to the right of the cut; processing the incoming clip first keeps it to the
+    // left. Sort by start position to prefer the former over unordered-set order.
+    // Equal starts use clip IDs for determinism, not necessarily mix order.
+    std::sort(clipsToCut.begin(), clipsToCut.end(),
+              [timeline](int a, int b) { return std::make_pair(timeline->getItemPosition(a), a) < std::make_pair(timeline->getItemPosition(b), b); });
     for (int cid : std::as_const(clipsToCut)) {
+        // Shortening a mix may already have trimmed this partner to the cut.
+        if (timeline->getItemPosition(cid) >= position || timeline->getItemPosition(cid) + timeline->getItemPlaytime(cid) <= position) {
+            continue;
+        }
         count++;
         int newId = -1;
         bool res = processClipCut(timeline, cid, position, newId, undo, redo);
@@ -334,6 +407,12 @@ bool TimelineFunctions::requestClipCut(const std::shared_ptr<TimelineItemModel> 
             return false;
         }
     }
+    if (count > 0) {
+        // Like the split above, undoing or redoing it must not happen inside a selection group
+        Fun unselect = [timeline]() { return timeline->requestClearSelection(); };
+        PUSH_FRONT_LAMBDA(unselect, undo);
+        PUSH_FRONT_LAMBDA(unselect, redo);
+    }
     if (count > 0 && trackToSelect > -1) {
         int newClip = timeline->getClipByPosition(trackToSelect, position, subLayerToSelect);
         if (newClip > -1) {
@@ -358,7 +437,7 @@ bool TimelineFunctions::requestClipCutAll(std::shared_ptr<TimelineItemModel> tim
     unsigned count = 0;
     auto subModel = timeline->getSubtitleModel();
     if (subModel && !subModel->isLocked()) {
-        for (int layer = 0; layer < subModel->getMaxLayer(); layer++) {
+        for (int layer = 0; layer <= subModel->getMaxLayer(); layer++) {
             int clipId = timeline->getClipByPosition(-2, position, layer);
             if (clipId > -1) {
                 // Found subtitle clip at position in track, cut it. Update undo/redo as we go.
@@ -607,6 +686,8 @@ std::pair<int, int> TimelineFunctions::requestSpacerStartOperation(const std::sh
 bool TimelineFunctions::requestSpacerEndOperation(const std::shared_ptr<TimelineItemModel> &timeline, int itemId, int startPosition, int endPosition,
                                                   int affectedTrack, int moveGuidesPosition, Fun &undo, Fun &redo, bool pushUndo)
 {
+    Fun spacer_undo = []() { return true; };
+    Fun spacer_redo = []() { return true; };
     // Move guides if needed
     if (moveGuidesPosition > -1) {
         moveGuidesPosition = qMin(moveGuidesPosition, startPosition);
@@ -614,7 +695,7 @@ bool TimelineFunctions::requestSpacerEndOperation(const std::shared_ptr<Timeline
         GenTime toPos(endPosition - startPosition, pCore->getCurrentFps());
         QList<CommentedTime> guides = timeline->getGuideModel()->getMarkersInRange(moveGuidesPosition, -1);
         if (!guides.isEmpty()) {
-            timeline->getGuideModel()->moveMarkers(guides, fromPos, fromPos + toPos, undo, redo);
+            timeline->getGuideModel()->moveMarkers(guides, fromPos, fromPos + toPos, spacer_undo, spacer_redo);
         }
     }
 
@@ -645,12 +726,12 @@ bool TimelineFunctions::requestSpacerEndOperation(const std::shared_ptr<Timeline
             while (it != timeline->m_allTracks.cend()) {
                 int target_track = (*it)->getId();
                 if (!timeline->getTrackById_const(target_track)->isLocked()) {
-                    liftOk = liftOk && TimelineFunctions::liftZone(timeline, target_track, QPoint(endPosition, startPosition), undo, redo);
+                    liftOk = liftOk && TimelineFunctions::liftZone(timeline, target_track, QPoint(endPosition, startPosition), spacer_undo, spacer_redo);
                 }
                 ++it;
             }
         } else if (timeline->isTrack(affectedTrack)) {
-            liftOk = TimelineFunctions::liftZone(timeline, affectedTrack, QPoint(endPosition, startPosition), undo, redo);
+            liftOk = TimelineFunctions::liftZone(timeline, affectedTrack, QPoint(endPosition, startPosition), spacer_undo, spacer_redo);
         }
         // The lift operation destroys selection group, so regroup now
         if (clips.size() > 1) {
@@ -660,7 +741,7 @@ bool TimelineFunctions::requestSpacerEndOperation(const std::shared_ptr<Timeline
     }
     if (liftOk && (mainGroup > -1 || clips.size() == 1)) {
         if (clips.size() > 1) {
-            final = timeline->requestGroupMove(itemId, mainGroup, 0, endPosition - startPosition, true, true, undo, redo);
+            final = timeline->requestGroupMove(itemId, mainGroup, 0, endPosition - startPosition, true, true, spacer_undo, spacer_redo);
             for (auto i : clips) {
                 if (timeline->isClip(i)) {
                     timeline->m_allClips[i]->cleanFakeState();
@@ -671,14 +752,14 @@ bool TimelineFunctions::requestSpacerEndOperation(const std::shared_ptr<Timeline
         } else {
             // only 1 clip to be moved
             if (isClip) {
-                final = timeline->requestClipMove(itemId, track, endPosition, true, true, true, true, undo, redo) == TimelineModel::MoveSuccess;
+                final = timeline->requestClipMove(itemId, track, endPosition, true, true, true, true, spacer_undo, spacer_redo) == TimelineModel::MoveSuccess;
                 timeline->m_allClips[itemId]->setFakePosition(-1);
             } else if (timeline->isComposition(itemId)) {
-                final = timeline->requestCompositionMove(itemId, track, -1, endPosition, true, true, undo, redo);
+                final = timeline->requestCompositionMove(itemId, track, -1, endPosition, true, true, spacer_undo, spacer_redo);
                 timeline->m_allCompositions[itemId]->setFakePosition(-1);
             } else {
                 int layer = timeline->getSubtitleLayer(itemId);
-                final = timeline->requestSubtitleMove(itemId, layer, endPosition, true, true, true, true, undo, redo);
+                final = timeline->requestSubtitleMove(itemId, layer, endPosition, true, true, true, true, spacer_undo, spacer_redo);
             }
         }
     }
@@ -687,6 +768,7 @@ bool TimelineFunctions::requestSpacerEndOperation(const std::shared_ptr<Timeline
         timeline->getSubtitleModel()->cleanupSubtitleFakePos();
     }
     if (final) {
+        UPDATE_UNDO_REDO_NOLOCK(spacer_redo, spacer_undo, undo, redo);
         if (pushUndo) {
             if (startPosition < endPosition) {
                 pCore->pushUndo(undo, redo, i18n("Insert space"));
@@ -694,38 +776,53 @@ bool TimelineFunctions::requestSpacerEndOperation(const std::shared_ptr<Timeline
                 pCore->pushUndo(undo, redo, i18n("Remove space"));
             }
         }
-        // Regroup temporarily ungrouped items
-        QMapIterator<int, int> i(spacerUngroupedItems);
-        Fun local_undo = []() { return true; };
-        Fun local_redo = []() { return true; };
-        std::unordered_set<int> newlyGrouped;
-        while (i.hasNext()) {
-            i.next();
-            if (timeline->isItem(i.value())) {
-                if (newlyGrouped.count(i.value()) > 0) {
-                    Q_ASSERT(timeline->m_groups->isInGroup(i.value()));
-                    timeline->m_groups->setInGroupOf(i.key(), i.value(), local_undo, local_redo);
-                } else {
-                    std::unordered_set<int> items = {i.key(), i.value()};
-                    timeline->m_groups->groupItems(items, local_undo, local_redo);
-                    newlyGrouped.insert(i.value());
-                }
+        restoreSpacerUngroupedItems(timeline);
+        return true;
+    }
+    spacer_undo();
+    restoreSpacerUngroupedItems(timeline);
+    return false;
+}
+
+void TimelineFunctions::restoreSpacerUngroupedItems(const std::shared_ptr<TimelineItemModel> &timeline)
+{
+    QMapIterator<int, int> i(spacerUngroupedItems);
+    Fun local_undo = []() { return true; };
+    Fun local_redo = []() { return true; };
+    std::unordered_set<int> newlyGrouped;
+    while (i.hasNext()) {
+        i.next();
+        if (timeline->isItem(i.value())) {
+            if (newlyGrouped.count(i.value()) > 0) {
+                Q_ASSERT(timeline->m_groups->isInGroup(i.value()));
+                timeline->m_groups->setInGroupOf(i.key(), i.value(), local_undo, local_redo);
             } else {
-                // i.value() is either a group (detectable via timeline->isGroup) or an empty group
-                if (timeline->isGroup(i.key())) {
-                    std::unordered_set<int> items = {i.key(), i.value()};
-                    timeline->m_groups->groupItems(items, local_undo, local_redo);
-                } else {
-                    timeline->m_groups->setGroup(i.key(), i.value());
-                }
+                std::unordered_set<int> items = {i.key(), i.value()};
+                timeline->m_groups->groupItems(items, local_undo, local_redo);
+                newlyGrouped.insert(i.value());
+            }
+        } else {
+            // i.value() is either a group (detectable via timeline->isGroup) or an empty group
+            if (timeline->isGroup(i.key())) {
+                std::unordered_set<int> items = {i.key(), i.value()};
+                timeline->m_groups->groupItems(items, local_undo, local_redo);
+            } else {
+                timeline->m_groups->setGroup(i.key(), i.value());
             }
         }
-        spacerUngroupedItems.clear();
-        return true;
-    } else {
-        undo();
     }
-    return false;
+    spacerUngroupedItems.clear();
+}
+
+void TimelineFunctions::cancelSpacerOperation(const std::shared_ptr<TimelineItemModel> &timeline)
+{
+    if (spacerMinPosition > -1) {
+        timeline->m_snaps->removePoint(spacerMinPosition);
+    }
+    spacerMinPosition = -1;
+    spacerMaxPosition = -1;
+    timeline->requestClearSelection();
+    restoreSpacerUngroupedItems(timeline);
 }
 
 bool TimelineFunctions::breakAffectedGroups(const std::shared_ptr<TimelineItemModel> &timeline, const QVector<int> &tracks, QPoint zone, Fun &undo, Fun &redo)
@@ -865,6 +962,23 @@ bool TimelineFunctions::insertZone(const std::shared_ptr<TimelineItemModel> &tim
             } else {
                 binClipId = QStringLiteral("%1/%2/%3").arg(binId).arg(zone.x()).arg(zone.y() - 1);
             }
+            if (!useTargets) {
+                // Save current audio track list before potential track creation
+                const QList<int> audioTracksBefore = timeline->getTracksIds(true);
+                // prompt user to insert audio stream if needed.
+                QVariantList streamInfo = timeline->clipAudioStreamInfo(binClipId, trackIds.first(), true, undo, redo);
+                if(streamInfo[0].toInt() == -1) {
+                    // User cancelled track creation
+                    return false;
+                }
+                // Any audio tracks created by the prompt are not yet in affectedTracks, add them now so that they are considered for insertion.
+                const QList<int> audioTracksAfter = timeline->getTracksIds(true);
+                for (int tid : audioTracksAfter) {
+                    if (!audioTracksBefore.contains(tid) && !affectedTracks.contains(tid)) {
+                        affectedTracks << tid;
+                    }
+                }
+            }
             result = timeline->requestClipInsertion(binClipId, trackIds.first(), insertFrame, newId, true, true, useTargets, undo, redo, affectedTracks);
         }
     }
@@ -896,7 +1010,9 @@ bool TimelineFunctions::liftZone(const std::shared_ptr<TimelineItemModel> &timel
             } else {
                 // Remove the clip now, so that the mix is deleted before checking items in range
                 timeline->requestClipUngroup(startClipId, undo, redo);
-                timeline->requestItemDeletion(startClipId, undo, redo);
+                if (!timeline->requestItemDeletion(startClipId, undo, redo)) {
+                    return false;
+                }
             }
         }
     }
@@ -921,7 +1037,9 @@ bool TimelineFunctions::liftZone(const std::shared_ptr<TimelineItemModel> &timel
             } else {
                 // Remove the clip now, so that the mix is deleted before checking items in range
                 timeline->requestClipUngroup(endClipId, undo, redo);
-                timeline->requestItemDeletion(endClipId, undo, redo);
+                if (!timeline->requestItemDeletion(endClipId, undo, redo)) {
+                    return false;
+                }
             }
         }
     }
@@ -930,7 +1048,9 @@ bool TimelineFunctions::liftZone(const std::shared_ptr<TimelineItemModel> &timel
         if (timeline->isInGroup(clipId)) {
             timeline->requestClipUngroup(clipId, undo, redo, true);
         }
-        timeline->requestItemDeletion(clipId, undo, redo);
+        if (!timeline->requestItemDeletion(clipId, undo, redo)) {
+            return false;
+        }
     }
     return true;
 }
@@ -1099,75 +1219,58 @@ void TimelineFunctions::showCompositionKeyframes(const std::shared_ptr<TimelineI
     Q_EMIT timeline->dataChanged(modelIndex, modelIndex, {TimelineModel::ShowKeyframesRole});
 }
 
-bool TimelineFunctions::switchEnableState(const std::shared_ptr<TimelineItemModel> &timeline, std::unordered_set<int> selection)
+bool TimelineFunctions::setClipsEnabled(const std::shared_ptr<TimelineItemModel> &timeline, const std::unordered_set<int> &selection, bool enabled)
 {
     Fun undo = []() { return true; };
     Fun redo = []() { return true; };
-    bool result = false;
-    bool disable = true;
+    bool changed = false;
     for (int clipId : selection) {
         if (!timeline->isClip(clipId)) {
             continue;
         }
-        PlaylistState::ClipState oldState = timeline->getClipPtr(clipId)->clipState();
-        PlaylistState::ClipState state = PlaylistState::Disabled;
-        disable = true;
-        if (oldState == PlaylistState::Disabled) {
-            state = timeline->getTrackById_const(timeline->getClipTrackId(clipId))->trackType();
-            disable = false;
+        const bool wasEnabled = timeline->getClipPtr(clipId)->clipState() != PlaylistState::Disabled;
+        if (wasEnabled == enabled) {
+            continue;
         }
-        result = changeClipState(timeline, clipId, state, undo, redo);
-        if (!result) {
-            break;
+        const auto targetState = enabled ? timeline->getTrackById_const(timeline->getClipTrackId(clipId))->trackType() : PlaylistState::Disabled;
+        if (!changeClipState(timeline, clipId, targetState, undo, redo)) {
+            undo();
+            return false;
         }
+        changed = true;
     }
-    // Update action name since clip will be switched
-    int id = *selection.begin();
-    Fun local_redo = []() { return true; };
-    Fun local_undo = []() { return true; };
-    if (timeline->isClip(id)) {
-        bool disabled = timeline->m_allClips[id]->clipState() == PlaylistState::Disabled;
-        QAction *action = pCore->window()->actionCollection()->action(QStringLiteral("clip_switch"));
-        local_redo = [disabled, action]() {
-            action->setText(disabled ? i18n("Enable clip") : i18n("Disable clip"));
-            return true;
-        };
-        local_undo = [disabled, action]() {
-            action->setText(disabled ? i18n("Disable clip") : i18n("Enable clip"));
-            return true;
-        };
+    if (changed) {
+        pCore->pushUndo(undo, redo, enabled ? i18n("Enable clips") : i18n("Disable clips"));
     }
-    if (result) {
-        local_redo();
-        UPDATE_UNDO_REDO_NOLOCK(local_redo, local_undo, undo, redo);
-        pCore->pushUndo(undo, redo, disable ? i18n("Disable clip") : i18n("Enable clip"));
-    }
-    return result;
+    return changed;
 }
 
 bool TimelineFunctions::changeClipState(const std::shared_ptr<TimelineItemModel> &timeline, int clipId, PlaylistState::ClipState status, Fun &undo, Fun &redo)
 {
     int track = timeline->getClipTrackId(clipId);
-    int start = -1;
-    bool invalidate = false;
-    if (track > -1) {
-        if (!timeline->getTrackById_const(track)->isAudioTrack()) {
-            invalidate = true;
-        }
-        start = timeline->getItemPosition(clipId);
-    }
     Fun local_undo = []() { return true; };
     Fun local_redo = []() { return true; };
     // For the state change to work, we need to unplant/replant the clip
     bool result = true;
-    if (track > -1) {
-        result = timeline->getTrackById(track)->requestClipDeletion(clipId, true, invalidate, local_undo, local_redo, false, false);
-    }
     result = timeline->m_allClips[clipId]->setClipState(status, local_undo, local_redo);
-    if (result && track > -1) {
-        result = timeline->getTrackById(track)->requestClipInsertion(clipId, start, true, true, local_undo, local_redo, false, false);
+    if (!result) {
+        bool undone = local_undo();
+        Q_ASSERT(undone);
+        pCore->displayMessage(i18n("Cannot change clip state"), ErrorMessage);
+    } else {
+        Fun replug_clip = []() { return true; };
+        if (track > -1) {
+            replug_clip = [timeline, track, clipId]() {
+                timeline->getTrackById(track)->replugClip(clipId);
+                return true;
+            };
+        }
+        replug_clip();
+        PUSH_LAMBDA(replug_clip, local_undo);
+        PUSH_LAMBDA(replug_clip, local_redo);
+
+        UPDATE_UNDO_REDO_NOLOCK(local_redo, local_undo, undo, redo);
     }
-    UPDATE_UNDO_REDO_NOLOCK(local_redo, local_undo, undo, redo);
     return result;
 }
 
@@ -1298,6 +1401,11 @@ void TimelineFunctions::setCompositionATrack(const std::shared_ptr<TimelineItemM
 {
     std::function<bool(void)> undo = []() { return true; };
     std::function<bool(void)> redo = []() { return true; };
+    setCompositionATrack(timeline, cid, aTrack, undo, redo, true);
+}
+
+bool TimelineFunctions::setCompositionATrack(const std::shared_ptr<TimelineItemModel> &timeline, int cid, int aTrack, Fun &undo, Fun &redo, bool pushUndo)
+{
     std::shared_ptr<CompositionModel> compo = timeline->getCompositionPtr(cid);
     int previousATrack = compo->getATrack();
     int previousAutoTrack = static_cast<int>(compo->getForcedTrack() == -1);
@@ -1335,11 +1443,15 @@ void TimelineFunctions::setCompositionATrack(const std::shared_ptr<TimelineItemM
     if (local_redo()) {
         PUSH_LAMBDA(local_undo, undo);
         PUSH_LAMBDA(local_redo, redo);
+        if (pushUndo) {
+            pCore->pushUndo(undo, redo, i18n("Change Composition Track"));
+        }
+        return true;
     }
-    pCore->pushUndo(undo, redo, i18n("Change Composition Track"));
+    return false;
 }
 
-QStringList TimelineFunctions::enableMultitrackView(const std::shared_ptr<TimelineItemModel> &timeline, bool enable, bool refresh)
+QStringList TimelineFunctions::enableMultitrackView(const std::shared_ptr<TimelineItemModel> &timeline, bool enable, bool refresh, const QSize &monitorSize)
 {
     QStringList trackNames;
     std::vector<int> videoTracks;
@@ -1377,6 +1489,24 @@ QStringList TimelineFunctions::enableMultitrackView(const std::shared_ptr<Timeli
     if (enable) {
         int count = 0;
 
+        const int trackCount = int(videoTracks.size());
+        const QSize profileSize = pCore->getCurrentFrameSize();
+        const double profileAspect = profileSize.width() > 0 && profileSize.height() > 0 ? double(profileSize.width()) / profileSize.height() : (16.0 / 9.0);
+        const double viewAspect = monitorSize.width() > 0 && monitorSize.height() > 0 ? double(monitorSize.width()) / monitorSize.height() : profileAspect;
+        // Keep the current grid at the project's native aspect ratio, then
+        // add columns as the monitor becomes wider (and rows as it gets taller).
+        const double aspectScale = std::sqrt(viewAspect / profileAspect);
+        int gridColumns = 1;
+        if (trackCount > 0) {
+            gridColumns = qBound(1, int(std::ceil(std::sqrt(double(trackCount)) * aspectScale)), trackCount);
+        }
+        const int gridRows = qMax(1, (trackCount + gridColumns - 1) / gridColumns);
+        const double layoutWidth = monitorSize.width() > 0 ? monitorSize.width() : profileSize.width();
+
+        const double layoutHeight = monitorSize.height() > 0 ? monitorSize.height() : profileSize.height();
+
+        const double cameraDAR = profileAspect;
+
         for (int tid : videoTracks) {
             int b_track = timeline->getTrackMltIndex(tid);
             Mlt::Transition transition(timeline->m_tractor->get_profile(), "qtblend");
@@ -1385,108 +1515,42 @@ QStringList TimelineFunctions::enableMultitrackView(const std::shared_ptr<Timeli
             transition.set("b_track", b_track);
             // 200 is an arbitrary number so we can easily remove these transition later
             transition.set("internal_added", 200);
+            transition.set("distort", 1);
             QString geometry;
             trackNames << timeline->getTrackFullName(tid);
-            switch (count) {
-            case 0:
-                switch (videoTracks.size()) {
-                case 1:
-                    geometry = QStringLiteral("0 0 100% 100% 100%");
-                    break;
-                case 2:
-                    geometry = QStringLiteral("0 0 50% 100% 100%");
-                    break;
-                case 3:
-                case 4:
-                    geometry = QStringLiteral("0 0 50% 50% 100%");
-                    break;
-                case 5:
-                case 6:
-                    geometry = QStringLiteral("0 0 33.3% 50% 100%");
-                    break;
-                default:
-                    geometry = QStringLiteral("0 0 33.3% 33.3% 100%");
-                    break;
-                }
-                break;
-            case 1:
-                switch (videoTracks.size()) {
-                case 2:
-                    geometry = QStringLiteral("50% 0 50% 100% 100%");
-                    break;
-                case 3:
-                case 4:
-                    geometry = QStringLiteral("50% 0 50% 50% 100%");
-                    break;
-                case 5:
-                case 6:
-                    geometry = QStringLiteral("33.3% 0 33.3% 50% 100%");
-                    break;
-                default:
-                    geometry = QStringLiteral("33.3% 0 33.3% 33.3% 100%");
-                    break;
-                }
-                break;
-            case 2:
-                switch (videoTracks.size()) {
-                case 3:
-                case 4:
-                    geometry = QStringLiteral("0 50% 50% 50% 100%");
-                    break;
-                case 5:
-                case 6:
-                    geometry = QStringLiteral("66.6% 0 33.3% 50% 100%");
-                    break;
-                default:
-                    geometry = QStringLiteral("66.6% 0 33.3% 33.3% 100%");
-                    break;
-                }
-                break;
-            case 3:
-                switch (videoTracks.size()) {
-                case 4:
-                    geometry = QStringLiteral("50% 50% 50% 50% 100%");
-                    break;
-                case 5:
-                case 6:
-                    geometry = QStringLiteral("0 50% 33.3% 50% 100%");
-                    break;
-                default:
-                    geometry = QStringLiteral("0 33.3% 33.3% 33.3% 100%");
-                    break;
-                }
-                break;
-            case 4:
-                switch (videoTracks.size()) {
-                case 5:
-                case 6:
-                    geometry = QStringLiteral("33.3% 50% 33.3% 50% 100%");
-                    break;
-                default:
-                    geometry = QStringLiteral("33.3% 33.3% 33.3% 33.3% 100%");
-                    break;
-                }
-                break;
-            case 5:
-                switch (videoTracks.size()) {
-                case 6:
-                    geometry = QStringLiteral("66.6% 50% 33.3% 50% 100%");
-                    break;
-                default:
-                    geometry = QStringLiteral("66.6% 33.3% 33.3% 33.3% 100%");
-                    break;
-                }
-                break;
-            case 6:
-                geometry = QStringLiteral("0 66.6% 33.3% 33.3% 100%");
-                break;
-            case 7:
-                geometry = QStringLiteral("33.3% 66.6% 33.3% 33.3% 100%");
-                break;
-            default:
-                geometry = QStringLiteral("66.6% 66.6% 33.3% 33.3% 100%");
-                break;
+
+            const int row = count / gridColumns;
+            const int column = count % gridColumns;
+
+            const int itemsInRow = qMin(gridColumns, trackCount - row * gridColumns);
+
+            const double cellWidth = 100.0 / itemsInRow;
+            const double cellHeight = 100.0 / gridRows;
+
+            const double cellX = column * cellWidth;
+            const double cellY = row * cellHeight;
+
+            // Convert the cell dimensions into actual viewport pixels.
+            const double cellPixelWidth = cellWidth / 100.0 * layoutWidth;
+
+            const double cellPixelHeight = cellHeight / 100.0 * layoutHeight;
+
+            // Constrain the camera container to its desired aspect ratio.
+            double tileWidth = cellWidth;
+            double tileHeight = cellHeight;
+
+            if (cellPixelWidth / cellPixelHeight > cameraDAR) {
+                tileWidth = cellPixelHeight * cameraDAR / layoutWidth * 100.0;
+            } else {
+                tileHeight = cellPixelWidth / cameraDAR / layoutHeight * 100.0;
             }
+
+            // Center the camera container inside its grid cell.
+            const double x = cellX + (cellWidth - tileWidth) / 2.0;
+            const double y = cellY + (cellHeight - tileHeight) / 2.0;
+
+            geometry = QStringLiteral("%1% %2% %3% %4% 100%").arg(x, 0, 'f', 4).arg(y, 0, 'f', 4).arg(tileWidth, 0, 'f', 4).arg(tileHeight, 0, 'f', 4);
+
             count++;
             // Add transition to track:
             transition.set("rect", geometry.toUtf8().constData());
@@ -1894,23 +1958,18 @@ QString TimelineFunctions::copyClips(const std::shared_ptr<TimelineItemModel> &t
         }
     });
 
-    qDebug() << "==============\n GROUP ROOTS: ";
-    for (int gp : groupRoots) {
-        qDebug() << "GROUP: " << gp;
-    }
-    qDebug() << "\n=======";
     grp.appendChild(copiedItems.createTextNode(timeline->m_groups->toJson(groupRoots)));
 
-    qDebug() << " / // / PASTED DOC: \n\n" << copiedItems.toString() << "\n\n------------";
     return copiedItems.toString();
 }
 
-bool TimelineFunctions::pasteClips(const std::shared_ptr<TimelineItemModel> &timeline, const QString &pasteString, int trackId, int position)
+bool TimelineFunctions::pasteClips(const std::shared_ptr<TimelineItemModel> &timeline, const QString &pasteString, int trackId, int position,
+                                   QString historyText, bool select)
 {
     std::function<bool(void)> undo = []() { return true; };
     std::function<bool(void)> redo = []() { return true; };
-    if (TimelineFunctions::pasteClips(timeline, pasteString, trackId, position, undo, redo)) {
-        pCore->pushUndo(undo, redo, i18n("Paste clips"));
+    if (TimelineFunctions::pasteClips(timeline, pasteString, trackId, position, undo, redo, 0, -1, select)) {
+        pCore->pushUndo(undo, redo, historyText.isEmpty() ? i18n("Paste clips") : historyText);
         return true;
     }
     return false;
@@ -1989,7 +2048,7 @@ bool TimelineFunctions::pasteClipsWithUndo(const std::shared_ptr<TimelineItemMod
 }
 
 bool TimelineFunctions::pasteClips(const std::shared_ptr<TimelineItemModel> &timeline, const QString &pasteString, int trackId, int position, Fun &undo,
-                                   Fun &redo, int inPos, int duration)
+                                   Fun &redo, int inPos, int duration, bool select)
 {
     timeline->requestClearSelection();
     if (!semaphore.tryAcquire(1)) {
@@ -2166,8 +2225,9 @@ bool TimelineFunctions::pasteClips(const std::shared_ptr<TimelineItemModel> &tim
     }
     std::function<void(const QString &)> callBack = [timeline, copiedItems, position, inPos, duration](const QString &binId) {
         waitingBinIds.removeAll(binId);
+        // The clip is deleted again if its file could not be loaded
         auto clip = pCore->projectItemModel()->getClipByBinID(binId);
-        if (clip->clipType() == ClipType::Timeline) {
+        if (clip && clip->clipType() == ClipType::Timeline) {
             sequencesToInit[binId] = clip->getSequenceUuid();
         }
         if (waitingBinIds.isEmpty()) {
@@ -2252,7 +2312,7 @@ bool TimelineFunctions::pasteClips(const std::shared_ptr<TimelineItemModel> &tim
             if (proxy.length() < 4) {
                 return;
             }
-            const QString resource = Xml::getXmlProperty(producer, QStringLiteral("kdenlive:originalurl"));
+            const QString resource = QDir::cleanPath(Xml::getXmlProperty(producer, QStringLiteral("kdenlive:originalurl")));
             if (!resource.isEmpty()) {
                 Xml::setXmlProperty(producer, QStringLiteral("resource"), resource);
                 Xml::setXmlProperty(producer, QStringLiteral("kdenlive:proxy"), QStringLiteral("-"));
@@ -2314,7 +2374,7 @@ bool TimelineFunctions::pasteClips(const std::shared_ptr<TimelineItemModel> &tim
 
                 if (Xml::hasXmlProperty(currentProd, QStringLiteral("warp_resource"))) {
                     // This is a timewarp producer, change it into a normal one
-                    const QString resource = Xml::getXmlProperty(currentProd, QStringLiteral("warp_resource"));
+                    const QString resource = QDir::cleanPath(Xml::getXmlProperty(currentProd, QStringLiteral("warp_resource")));
                     Xml::setXmlProperty(currentProd, QStringLiteral("resource"), resource);
                     Xml::setXmlProperty(currentProd, QStringLiteral("mlt_service"), QStringLiteral("avformat"));
                     // Reset AV settings as it might be a timeline producer
@@ -2524,7 +2584,7 @@ bool TimelineFunctions::pasteClips(const std::shared_ptr<TimelineItemModel> &tim
 
     if (!clipsImported) {
         // Clips from same document, directly proceed to pasting
-        bool result = TimelineFunctions::pasteTimelineClips(timeline, copiedItems, position, undo, redo, false, inPos, duration);
+        bool result = TimelineFunctions::pasteTimelineClips(timeline, copiedItems, position, undo, redo, false, inPos, duration, select);
         if (result && updatedPosition > 0) {
             pCore->seekMonitor(Kdenlive::ProjectMonitor, updatedPosition);
         }
@@ -2543,7 +2603,7 @@ bool TimelineFunctions::pasteTimelineClips(const std::shared_ptr<TimelineItemMod
 }
 
 bool TimelineFunctions::pasteTimelineClips(const std::shared_ptr<TimelineItemModel> &timeline, QDomDocument copiedItems, int position, Fun &timeline_undo,
-                                           Fun &timeline_redo, bool pushToStack, int inPos, int duration)
+                                           Fun &timeline_redo, bool pushToStack, int inPos, int duration, bool select)
 {
     // Wait until all bin clips are inserted
     QDomNodeList clips = copiedItems.documentElement().elementsByTagName(QStringLiteral("clip"));
@@ -2557,6 +2617,8 @@ bool TimelineFunctions::pasteTimelineClips(const std::shared_ptr<TimelineItemMod
         ratio = copiedItems.documentElement().attribute(QStringLiteral("fps-ratio")).toDouble();
         offset *= ratio;
     }
+
+    std::unordered_set<int> pastedItems;
 
     QDomElement documentMixes = copiedItems.createElement(QStringLiteral("mixes"));
     for (int i = 0; i < clips.count(); i++) {
@@ -2661,12 +2723,12 @@ bool TimelineFunctions::pasteTimelineClips(const std::shared_ptr<TimelineItemMod
         if (targetPlaylist > 0) {
             timeline->m_allClips[newId]->setSubPlaylistIndex(targetPlaylist, curTrackId);
         }
+        pastedItems.insert(newId);
         correspondingIds[targetId] = newId;
         std::shared_ptr<EffectStackModel> destStack = timeline->getClipEffectStackModel(newId);
         destStack->fromXml(prod.firstChildElement(QStringLiteral("effects")), timeline_undo, timeline_redo);
         if (newIn != in) {
-            int newSize = out - newIn + 1;
-            res = res && timeline->requestItemResize(newId, newSize, false, true, timeline_undo, timeline_redo);
+            res = res && timeline->requestItemResize(newId, out - newIn + 1, false, true, timeline_undo, timeline_redo);
             if (res) {
                 std::shared_ptr<EffectStackModel> sourceStack = timeline->getClipEffectStackModel(newId);
                 sourceStack->cleanFadeEffects(true, timeline_undo, timeline_redo);
@@ -2674,8 +2736,7 @@ bool TimelineFunctions::pasteTimelineClips(const std::shared_ptr<TimelineItemMod
             // TODO manage mixes
         }
         if (newOut != out) {
-            int newSize = newOut - newIn;
-            res = res && timeline->requestItemResize(newId, newSize, true, true, timeline_undo, timeline_redo);
+            res = res && timeline->requestItemResize(newId, newOut - newIn, true, true, timeline_undo, timeline_redo);
             if (res) {
                 std::shared_ptr<EffectStackModel> sourceStack = timeline->getClipEffectStackModel(newId);
                 sourceStack->cleanFadeEffects(false, timeline_undo, timeline_redo);
@@ -2777,11 +2838,12 @@ bool TimelineFunctions::pasteTimelineClips(const std::shared_ptr<TimelineItemMod
             res = res && timeline->requestCompositionCreation(originalId, out - in + 1, std::move(transProps), newId, timeline_undo, timeline_redo);
             if (newPos != pos) {
                 // transition start resized
-                timeline->requestItemResize(newId, compoDuration, false, true, timeline_undo, timeline_redo, false);
+                timeline->requestItemResize(newId, compoDuration, false, true, timeline_undo, timeline_redo);
             }
             if (compoDuration != compoDuration2) {
-                timeline->requestItemResize(newId, compoDuration2, true, true, timeline_undo, timeline_redo, false);
+                timeline->requestItemResize(newId, compoDuration2, true, true, timeline_undo, timeline_redo);
             }
+            pastedItems.insert(newId);
             res = res && timeline->requestCompositionMove(newId, curTrackId, aTrackPos, position + newPos, true, true, timeline_undo, timeline_redo);
         }
     }
@@ -2821,6 +2883,10 @@ bool TimelineFunctions::pasteTimelineClips(const std::shared_ptr<TimelineItemMod
         qDebug() << "after Selection " << timeline->m_currentSelection.size();
         return true;
     };
+    if (select) {
+        // Select all items if requested
+        timeline->requestSetSelection(pastedItems);
+    }
     PUSH_FRONT_LAMBDA(unselect, timeline_undo);
     PUSH_FRONT_LAMBDA(unselect, timeline_redo);
     // UPDATE_UNDO_REDO_NOLOCK(timeline_redo, timeline_undo, undo, redo);
@@ -2926,18 +2992,20 @@ bool TimelineFunctions::requestDeleteBlankAt(const std::shared_ptr<TimelineItemM
     std::pair<int, int> spacerOp = requestSpacerStartOperation(timeline, affectAllTracks ? -1 : trackId, position);
     int cid = spacerOp.first;
     if (cid == -1 || spacerOp.second == -1) {
+        cancelSpacerOperation(timeline);
         return false;
     }
     int start = timeline->getItemPosition(cid);
     int spaceStart = start - spacerOp.second;
     if (spaceStart >= start) {
+        cancelSpacerOperation(timeline);
         return false;
     }
     // Start undoable command
     std::function<bool(void)> undo = []() { return true; };
     std::function<bool(void)> redo = []() { return true; };
-    requestSpacerEndOperation(timeline, cid, start, spaceStart, affectAllTracks ? -1 : trackId, KdenliveSettings::lockedGuides() ? -1 : position, undo, redo);
-    return true;
+    return requestSpacerEndOperation(timeline, cid, start, spaceStart, affectAllTracks ? -1 : trackId, KdenliveSettings::lockedGuides() ? -1 : position, undo,
+                                     redo);
 }
 
 bool TimelineFunctions::requestDeleteAllBlanksFrom(const std::shared_ptr<TimelineItemModel> &timeline, int trackId, int position)
@@ -2975,7 +3043,7 @@ bool TimelineFunctions::requestDeleteAllBlanksFrom(const std::shared_ptr<Timelin
                     UPDATE_UNDO_REDO_NOLOCK(local_redo, local_undo, undo, redo);
                 }
             } else {
-                timeline->m_snaps->removePoint(spacerMinPosition);
+                cancelSpacerOperation(timeline);
                 if (timeline->getSubtitleModel()->isBlankAt(-1, blankStart)) {
                     blankStart = timeline->getSubtitleModel()->getBlankEnd(-1, blankStart) + 1;
                     if (blankStart == 1) {
@@ -3023,7 +3091,7 @@ bool TimelineFunctions::requestDeleteAllBlanksFrom(const std::shared_ptr<Timelin
                     UPDATE_UNDO_REDO_NOLOCK(local_redo, local_undo, undo, redo);
                 }
             } else {
-                timeline->m_snaps->removePoint(spacerMinPosition);
+                cancelSpacerOperation(timeline);
                 if (timeline->getTrackById_const(trackId)->isBlankAt(blankStart)) {
                     blankStart = timeline->getTrackById_const(trackId)->getBlankEnd(blankStart) + 1;
                 } else {
@@ -3069,10 +3137,111 @@ bool TimelineFunctions::requestDeleteAllClipsFrom(const std::shared_ptr<Timeline
     if (items.size() == 0) {
         return false;
     }
+    // Deleting a grouped item deletes its whole group, so only delete one item per group
+    std::unordered_map<int, int> itemByRoot;
     for (int id : items) {
-        timeline->requestItemDeletion(id, undo, redo);
+        itemByRoot.emplace(timeline->m_groups->getRootId(id), id);
+    }
+    for (const auto &[root, id] : itemByRoot) {
+        if (!timeline->requestItemDeletion(id, undo, redo)) {
+            bool undone = undo();
+            Q_ASSERT(undone);
+            return false;
+        }
     }
     pCore->pushUndo(undo, redo, i18n("Delete clips on track"));
+    return true;
+}
+
+bool TimelineFunctions::addMarkersAtGaps(const std::shared_ptr<TimelineItemModel> &timeline)
+{
+    // Collect all clip intervals from all video tracks
+    std::vector<std::pair<int, int>> intervals;
+    QList<int> videoTrackIds = timeline->getTracksIds(false);
+
+    for (int trackId : videoTrackIds) {
+        auto track = timeline->getTrackById_const(trackId);
+        std::unordered_set<int> clipSet = track->getClipsInRange(0, -1);
+        for (int cid : clipSet) {
+            int start = timeline->getClipPosition(cid);
+            int end = timeline->getClipEnd(cid);
+            intervals.push_back({start, end});
+        }
+    }
+
+    if (intervals.empty()) {
+        pCore->displayBinMessage(i18n("No clips found in timeline"), KMessageWidget::Information);
+        return false;
+    }
+
+    // Sort by start position
+    std::sort(intervals.begin(), intervals.end());
+
+    // Merge overlapping intervals (union of all video track coverage)
+    std::vector<std::pair<int, int>> merged;
+    merged.push_back(intervals[0]);
+    for (size_t i = 1; i < intervals.size(); i++) {
+        if (intervals[i].first <= merged.back().second) {
+            merged.back().second = std::max(merged.back().second, intervals[i].second);
+        } else {
+            merged.push_back(intervals[i]);
+        }
+    }
+
+    // Find gaps between merged intervals
+    std::vector<std::pair<int, int>> gaps;
+    for (size_t i = 0; i + 1 < merged.size(); i++) {
+        int gapStart = merged[i].second;
+        int gapEnd = merged[i + 1].first;
+        if (gapEnd > gapStart) {
+            gaps.push_back({gapStart, gapEnd});
+        }
+    }
+
+    if (gaps.empty()) {
+        pCore->displayBinMessage(i18n("No gaps found in timeline"), KMessageWidget::Information);
+        return false;
+    }
+
+    // Add a guide marker at each gap start
+    auto guideModel = timeline->getGuideModel();
+    for (auto &gap : gaps) {
+        GenTime gapStart(gap.first, pCore->getCurrentFps());
+        GenTime gapDuration(gap.second - gap.first, pCore->getCurrentFps());
+        guideModel->addRangeMarker(gapStart, gapDuration, i18n("Gap"), KdenliveSettings::default_marker_type());
+    }
+    return true;
+}
+
+bool TimelineFunctions::addMarkersAtGapsOnTrack(const std::shared_ptr<TimelineItemModel> &timeline, int trackId)
+{
+    auto track = timeline->getTrackById_const(trackId);
+    if (!track || timeline->isAudioTrack(trackId)) {
+        return false;
+    }
+    std::unordered_set<int> clipSet = track->getClipsInRange(0, -1);
+    std::vector<int> clips(clipSet.begin(), clipSet.end());
+    std::sort(clips.begin(), clips.end(), [&](int a, int b) {
+        return timeline->getClipPosition(a) < timeline->getClipPosition(b);
+    });
+    std::vector<std::pair<int,int>> gaps;
+    for (int i = 0; i < (int)clips.size() - 1; i++) {
+        int clipEnd = timeline->getClipEnd(clips[i]);
+        int nextStart = timeline->getClipPosition(clips[i + 1]);
+        if (nextStart > clipEnd) {
+            gaps.push_back({clipEnd, nextStart});
+        }
+    }
+    if (gaps.empty()) {
+        pCore->displayBinMessage(i18n("No gaps found on selected track"), KMessageWidget::Information);
+        return false;
+    }
+    auto guideModel = timeline->getGuideModel();
+    for (auto &gap : gaps) {
+        GenTime gapStart(gap.first, pCore->getCurrentFps());
+        GenTime gapDuration(gap.second - gap.first, pCore->getCurrentFps());
+        guideModel->addRangeMarker(gapStart, gapDuration, i18n("Gap"), KdenliveSettings::default_marker_type());
+    }
     return true;
 }
 
@@ -3106,11 +3275,16 @@ QDomDocument TimelineFunctions::extractClip(const std::shared_ptr<TimelineItemMo
     QMap<QString, int> producerMap;
     QMap<QString, double> producerSpeed;
     QMap<QString, int> producerSpeedResource;
+    // Audio stream used by each producer, several producers can share the same bin clip with a different stream
+    QMap<QString, int> producerAudioStream;
     QDomNodeList producers = sourceDoc.elementsByTagName(QLatin1String("producer"));
     for (int i = 0; i < producers.count(); ++i) {
         QDomElement currentProd = producers.item(i).toElement();
         bool ok;
         int clipId = Xml::getXmlProperty(currentProd, QLatin1String("kdenlive:id")).toInt(&ok);
+        if (Xml::hasXmlProperty(currentProd, QLatin1String("audio_index"))) {
+            producerAudioStream.insert(currentProd.attribute(QLatin1String("id")), Xml::getXmlProperty(currentProd, QLatin1String("audio_index")).toInt());
+        }
         if (!ok) {
             // Check if this is a black bg track
             if (Xml::hasXmlProperty(currentProd, QLatin1String("kdenlive:playlistid"))) {
@@ -3118,7 +3292,7 @@ QDomDocument TimelineFunctions::extractClip(const std::shared_ptr<TimelineItemMo
                 blackBg = currentProd.attribute(QStringLiteral("id"));
                 continue;
             }
-            const QString resource = Xml::getXmlProperty(currentProd, QLatin1String("resource"));
+            const QString resource = QDir::cleanPath(Xml::getXmlProperty(currentProd, QLatin1String("resource")));
             qDebug() << "===== CLIP NOT FOUND: " << resource;
             if (producerSpeedResource.contains(resource)) {
                 clipId = producerSpeedResource.value(resource);
@@ -3155,9 +3329,9 @@ QDomDocument TimelineFunctions::extractClip(const std::shared_ptr<TimelineItemMo
             // Speed producer
             double speed = Xml::getXmlProperty(currentProd, QStringLiteral("warp_speed")).toDouble();
             Xml::setXmlProperty(currentProd, QStringLiteral("mlt_service"), QStringLiteral("avformat"));
-            producerSpeedResource.insert(Xml::getXmlProperty(currentProd, QLatin1String("resource")), clipId);
+            producerSpeedResource.insert(QDir::cleanPath(Xml::getXmlProperty(currentProd, QLatin1String("resource"))), clipId);
             qDebug() << "===== CLIP SPEED RESOURCE: " << Xml::getXmlProperty(currentProd, QLatin1String("resource")) << " = " << clipId;
-            QString resource = Xml::getXmlProperty(currentProd, QStringLiteral("warp_resource"));
+            QString resource = QDir::cleanPath(Xml::getXmlProperty(currentProd, QStringLiteral("warp_resource")));
             Xml::setXmlProperty(currentProd, QStringLiteral("resource"), resource);
             producerSpeed.insert(currentProd.attribute(QLatin1String("id")), speed);
         }
@@ -3187,8 +3361,11 @@ QDomDocument TimelineFunctions::extractClip(const std::shared_ptr<TimelineItemMo
         QDomElement currentProd = chains.item(i).toElement();
         bool ok;
         int clipId = Xml::getXmlProperty(currentProd, QLatin1String("kdenlive:id")).toInt(&ok);
+        if (Xml::hasXmlProperty(currentProd, QLatin1String("audio_index"))) {
+            producerAudioStream.insert(currentProd.attribute(QLatin1String("id")), Xml::getXmlProperty(currentProd, QLatin1String("audio_index")).toInt());
+        }
         if (!ok) {
-            const QString resource = Xml::getXmlProperty(currentProd, QLatin1String("resource"));
+            const QString resource = QDir::cleanPath(Xml::getXmlProperty(currentProd, QLatin1String("resource")));
             qDebug() << "===== CLIP NOT FOUND: " << resource;
             if (producerSpeedResource.contains(resource)) {
                 clipId = producerSpeedResource.value(resource);
@@ -3225,9 +3402,9 @@ QDomDocument TimelineFunctions::extractClip(const std::shared_ptr<TimelineItemMo
             // Speed producer
             double speed = Xml::getXmlProperty(currentProd, QStringLiteral("warp_speed")).toDouble();
             Xml::setXmlProperty(currentProd, QStringLiteral("mlt_service"), QStringLiteral("avformat"));
-            producerSpeedResource.insert(Xml::getXmlProperty(currentProd, QLatin1String("resource")), clipId);
+            producerSpeedResource.insert(QDir::cleanPath(Xml::getXmlProperty(currentProd, QLatin1String("resource"))), clipId);
             qDebug() << "===== CLIP SPEED RESOURCE: " << Xml::getXmlProperty(currentProd, QLatin1String("resource")) << " = " << clipId;
-            QString resource = Xml::getXmlProperty(currentProd, QStringLiteral("warp_resource"));
+            QString resource = QDir::cleanPath(Xml::getXmlProperty(currentProd, QStringLiteral("warp_resource")));
             Xml::setXmlProperty(currentProd, QStringLiteral("resource"), resource);
             producerSpeed.insert(currentProd.attribute(QLatin1String("id")), speed);
         }
@@ -3309,6 +3486,9 @@ QDomDocument TimelineFunctions::extractClip(const std::shared_ptr<TimelineItemMo
                 clipElement.setAttribute(QStringLiteral("state"), audioTrack ? 2 : 1);
                 if (audioTrack) {
                     clipElement.setAttribute(QLatin1String("audioTrack"), 1);
+                    if (producerAudioStream.contains(originalProducer)) {
+                        clipElement.setAttribute(QStringLiteral("audioStream"), producerAudioStream.value(originalProducer));
+                    }
                     int mirror = audioTrack + videoTracks - track - 1;
                     if (track <= videoTracks) {
                         clipElement.setAttribute(QLatin1String("mirrorTrack"), mirror);
@@ -3389,7 +3569,6 @@ QDomDocument TimelineFunctions::extractClip(const std::shared_ptr<TimelineItemMo
             }
         }
     }
-    qDebug() << "=== GOT CONVERTED DOCUMENT\n\n" << destDoc.toString();
     return destDoc;
 }
 

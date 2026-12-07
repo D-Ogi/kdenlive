@@ -12,8 +12,8 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "bin/projectclip.h"
 #include "bin/projectitemmodel.h"
 #include "core.h"
-#include "doc/docundostack.hpp"
 #include "doc/kdenlivedoc.h"
+#include "filefilter.h"
 #include "glaxnimatelauncher.h"
 #include "kdenlive_debug.h"
 #include "kdenlivesettings.h"
@@ -22,11 +22,9 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "titletemplatedialog.h"
 #include "ui_colorclip_ui.h"
 #include "ui_qtextclip_ui.h"
-#include "utils/devices.hpp"
 #include "utils/qcolorutils.h"
 #include "widgets/timecodedisplay.h"
 #include "xml/xml.hpp"
-#include "filefilter.h"
 
 #include <KDirOperator>
 #include <KFileWidget>
@@ -67,6 +65,10 @@ void ClipCreationDialog::createColorClip(KdenliveDoc *doc, const QString &parent
     int duration = suggestedDuration > 0 ? qMin(suggestedDuration, defaultDuration) : defaultDuration;
     dia_ui.clip_duration->setValue(duration);
     dia_ui.clip_color->setColor(KdenliveSettings::colorclipcolor());
+    dia->setTabOrder(dia_ui.clip_name, dia_ui.clip_color);
+    dia->setTabOrder(dia_ui.clip_color, dia_ui.clip_duration);
+    dia->setTabOrder(dia_ui.clip_duration, dia_ui.buttonBox->button(QDialogButtonBox::Ok));
+    dia->setTabOrder(dia_ui.buttonBox->button(QDialogButtonBox::Ok), dia_ui.buttonBox->button(QDialogButtonBox::Cancel));
 
     if (dia->exec() == QDialog::Accepted) {
         QString color = dia_ui.clip_color->color().name();
@@ -178,7 +180,10 @@ void ClipCreationDialog::createAnimationClip(KdenliveDoc *doc, const QString &pa
             .arg(pCore->getCurrentFrameSize().width())
             .arg(pCore->getCurrentFrameSize().height());*/
     QFile file(fileName);
-    file.open(QIODevice::WriteOnly | QIODevice::Text);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        qWarning() << "Failed to create animation file:" << fileName << file.errorString();
+        return;
+    }
     QTextStream out(&file);
     out << templateRawr;
     file.close();
@@ -195,7 +200,7 @@ void ClipCreationDialog::createAnimationClip(KdenliveDoc *doc, const QString &pa
         properties.insert(QStringLiteral("kdenlive:folderid"), parentId);
     }
     properties.insert(QStringLiteral("mlt_service"), QStringLiteral("glaxnimate"));
-    properties.insert(QStringLiteral("resource"), fileName);
+    properties.insert(QStringLiteral("resource"), QDir::cleanPath(fileName));
     Xml::addXmlProperties(prod, properties);
     QString clipId = QString::number(id);
     pCore->projectItemModel()->requestAddBinClip(clipId, xml.documentElement(), parentId, i18n("Create Animation clip"), readyCallBack);
@@ -205,6 +210,8 @@ const QString ClipCreationDialog::createPlaylistClip(const QString &name, std::p
                                                      std::shared_ptr<ProjectItemModel> model, const std::function<void(const QString &)> &readyCallBack,
                                                      int suggestedDuration)
 {
+    Q_UNUSED(suggestedDuration);
+
     return ClipCreator::createPlaylistClip(name, tracks, parentFolder, model, readyCallBack);
 }
 
@@ -302,6 +309,8 @@ void ClipCreationDialog::createQTextClip(const QString &parentId, Bin *bin, Proj
 void ClipCreationDialog::createSlideshowClip(KdenliveDoc *doc, const QString &parentId, std::shared_ptr<ProjectItemModel> model,
                                              const std::function<void(const QString &)> &readyCallBack, int suggestedDuration)
 {
+    Q_UNUSED(suggestedDuration);
+
     QScopedPointer<SlideshowClip> dia(
         new SlideshowClip(doc->timecode(), KRecentDirs::dir(QStringLiteral(":KdenliveSlideShowFolder")), nullptr, QApplication::activeWindow()));
 
@@ -439,6 +448,8 @@ for (const QUrl & file :  list) {
 void ClipCreationDialog::createClipsCommand(KdenliveDoc *doc, const QString &parentFolder, const std::shared_ptr<ProjectItemModel> &model,
                                             const std::function<void(const QString &)> &readyCallBack, int suggestedDuration)
 {
+    Q_UNUSED(suggestedDuration);
+
     qDebug() << "/////////// starting to add bin clips";
     QList<QUrl> list;
     QCheckBox *b = new QCheckBox(i18n("Import image sequence"));
@@ -477,7 +488,7 @@ void ClipCreationDialog::createClipsCommand(KdenliveDoc *doc, const QString &par
     dlg->setLayout(layout);
 
     auto dialogFilter = FileFilter::Builder().defaultCategories().toKFilter();
-    fileWidget->setFilters(dialogFilter);
+    fileWidget->setFilters(dialogFilter, dialogFilter.first());
     fileWidget->setMode(KFile::Files | KFile::ExistingOnly | KFile::LocalOnly | KFile::Directory);
     KSharedConfig::Ptr conf = KSharedConfig::openConfig();
     dlg->winId(); // Make sure window gets created before getting the handle
@@ -521,7 +532,7 @@ void ClipCreationDialog::createClipsCommand(KdenliveDoc *doc, const QString &par
                         properties[QStringLiteral("luma_duration")] =
                             QString::number(doc->getFramePos(doc->timecode().getTimecodeFromFrames(int(ceil(doc->timecode().fps())))));
                         int frame_duration = doc->getFramePos(duration) * count;
-                        ClipCreator::createSlideshowClip(pattern, frame_duration, fileName, parentFolder, properties, model);
+                        ClipCreator::createSlideshowClip(pattern, frame_duration, fileName, parentFolder, properties, model, readyCallBack);
                         return;
                     }
                 }
@@ -535,7 +546,7 @@ void ClipCreationDialog::createClipsCommand(KdenliveDoc *doc, const QString &par
     }
     Fun undo = []() { return true; };
     Fun redo = []() { return true; };
-    const QString id = ClipCreator::createClipsFromList(list, true, parentFolder, model, undo, redo);
+    const QString id = ClipCreator::createClipsFromList(list, true, parentFolder, model, undo, redo, readyCallBack);
 
     // We reset the state of the "don't ask again" for the question about removable devices
     KMessageBox::enableMessage(QStringLiteral("removable"));

@@ -7,12 +7,15 @@
 #include "assets/assetlist/view/assetlistwidget.hpp"
 #include "core.h"
 #include "kdenlivesettings.h"
-#include "profiles/profilemodel.hpp"
+#include "utils/qstringutils.h"
 #include "xml/xml.hpp"
 
 #include <QApplication>
 #include <QDir>
 #include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QStandardPaths>
 #include <QTextStream>
 
@@ -28,6 +31,7 @@ EffectsRepository::EffectsRepository()
     : AbstractAssetsRepository<AssetListType::AssetType>()
 {
     init();
+    loadAeJsonEffects();
     // Check that our favorite effects are valid
     QStringList invalidEffect;
     const QStringList effects = KdenliveSettings::favorite_effects();
@@ -108,7 +112,6 @@ void EffectsRepository::parseCustomAssetFile(const QString &file_name, std::unor
                 if (currentId.isEmpty()) {
                     currentId = currentEffect.attribute(QStringLiteral("tag"), QString());
                 }
-                qWarning() << "AEP DEBUG: checking effect" << currentId << "exists=" << exists(currentId);
                 if (!exists(currentId) && customAssets.count(currentId) == 0) {
                     qWarning() << "unsupported effect in group" << currentId << ":" << file_name;
                     return;
@@ -285,10 +288,8 @@ QString EffectsRepository::getCustomPath(const QString &id)
 
 QPair<QString, QString> EffectsRepository::reloadCustom(const QString &path)
 {
-    qWarning() << "AEP DEBUG: reloadCustom called with path" << path;
     std::unordered_map<QString, Info> customAssets;
     parseCustomAssetFile(path, customAssets);
-    qWarning() << "AEP DEBUG: parseCustomAssetFile returned" << customAssets.size() << "assets";
     QPair<QString, QString> result;
     // TODO: handle files with several effects
     for (const auto &custom : customAssets) {
@@ -447,10 +448,13 @@ void EffectsRepository::deleteEffect(const QString &id)
     }
     QDir dir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/effects/"));
     QFile file(dir.absoluteFilePath(id + QStringLiteral(".xml")));
+    if (!file.exists()) {
+        file.setFileName(dir.absoluteFilePath(QStringUtils::getCleanFileName(id) + QStringLiteral(".xml")));
+    }
     if (file.exists()) {
         file.remove();
-        m_assets.erase(id);
     }
+    m_assets.erase(id);
 }
 
 bool EffectsRepository::isAudioEffect(const QString &assetId) const
@@ -470,6 +474,196 @@ bool EffectsRepository::isTextEffect(const QString &assetId) const
         }
     }
     return false;
+}
+
+QStringList EffectsRepository::loadAeJsonEffects()
+{
+    QStringList loadedIds;
+    const QString mltTag = QStringLiteral("placebo.shader");
+    if (!exists(mltTag)) {
+        qDebug() << "AE JSON: placebo.shader MLT service not available, skipping ae_*.json loading";
+        return loadedIds;
+    }
+
+    const QStringList dirs = assetDirs();
+    int loaded = 0;
+    for (const QString &dir : dirs) {
+        QDir current_dir(dir);
+        // Also scan subdirectories (e.g. effects/placebo/)
+        QStringList subDirs = current_dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+        QStringList searchDirs;
+        searchDirs << dir;
+        for (const QString &sub : std::as_const(subDirs)) {
+            searchDirs << current_dir.absoluteFilePath(sub);
+        }
+
+        for (const QString &searchDir : std::as_const(searchDirs)) {
+            QDir sdir(searchDir);
+            // ae_*: After Effects ports shipped with the fork; gen_*: shaders converted by mcp-kdenlive (Shadertoy)
+            const QStringList jsonFiles = sdir.entryList({QStringLiteral("ae_*.json"), QStringLiteral("gen_*.json")}, QDir::Files);
+            for (const QString &file : jsonFiles) {
+                const QString path = sdir.absoluteFilePath(file);
+                QFile f(path);
+                if (!f.open(QIODevice::ReadOnly)) {
+                    qWarning() << "AE JSON: cannot open" << path;
+                    continue;
+                }
+                QJsonParseError err;
+                QJsonDocument doc = QJsonDocument::fromJson(f.readAll(), &err);
+                f.close();
+                if (doc.isNull()) {
+                    qWarning() << "AE JSON: parse error in" << path << err.errorString();
+                    continue;
+                }
+                QJsonObject obj = doc.object();
+
+                // Skip non-implemented effects
+                const QString status = obj.value(QStringLiteral("status")).toString();
+                if (status != QLatin1String("implemented")) {
+                    continue;
+                }
+
+                const QString effectId = obj.value(QStringLiteral("effectId")).toString();
+                const QString displayName = obj.value(QStringLiteral("displayName")).toString();
+                const QString description = obj.value(QStringLiteral("description")).toString();
+                const QString author = obj.value(QStringLiteral("author")).toString();
+                const QString shaderText = obj.value(QStringLiteral("shader")).toString();
+
+                if (effectId.isEmpty() || shaderText.isEmpty()) {
+                    qWarning() << "AE JSON: missing effectId or shader in" << path;
+                    continue;
+                }
+
+                // Build QDomDocument in memory
+                QDomDocument xmlDoc;
+                QDomElement effect = xmlDoc.createElement(QStringLiteral("effect"));
+                effect.setAttribute(QStringLiteral("tag"), mltTag);
+                effect.setAttribute(QStringLiteral("id"), effectId);
+                xmlDoc.appendChild(effect);
+
+                // <name>
+                QDomElement nameEl = xmlDoc.createElement(QStringLiteral("name"));
+                nameEl.appendChild(xmlDoc.createTextNode(displayName));
+                effect.appendChild(nameEl);
+
+                // <description>
+                QDomElement descEl = xmlDoc.createElement(QStringLiteral("description"));
+                descEl.appendChild(xmlDoc.createTextNode(description));
+                effect.appendChild(descEl);
+
+                // <author>
+                QDomElement authorEl = xmlDoc.createElement(QStringLiteral("author"));
+                authorEl.appendChild(xmlDoc.createTextNode(author));
+                effect.appendChild(authorEl);
+
+                // shader_path (fixed, empty)
+                QDomElement shaderPathParam = xmlDoc.createElement(QStringLiteral("parameter"));
+                shaderPathParam.setAttribute(QStringLiteral("type"), QStringLiteral("fixed"));
+                shaderPathParam.setAttribute(QStringLiteral("name"), QStringLiteral("shader_path"));
+                shaderPathParam.setAttribute(QStringLiteral("default"), QString());
+                effect.appendChild(shaderPathParam);
+
+                // shader_text (fixed, contains shader code)
+                QDomElement shaderTextParam = xmlDoc.createElement(QStringLiteral("parameter"));
+                shaderTextParam.setAttribute(QStringLiteral("type"), QStringLiteral("fixed"));
+                shaderTextParam.setAttribute(QStringLiteral("name"), QStringLiteral("shader_text"));
+                shaderTextParam.setAttribute(QStringLiteral("default"), shaderText);
+                effect.appendChild(shaderTextParam);
+
+                // User-visible parameters
+                const QJsonArray params = obj.value(QStringLiteral("params")).toArray();
+                for (const QJsonValue &pv : params) {
+                    const QJsonObject p = pv.toObject();
+                    const QString pName = p.value(QStringLiteral("name")).toString();
+                    const QString pType = p.value(QStringLiteral("type")).toString();
+                    const QString pDisplayName = p.value(QStringLiteral("displayName")).toString();
+
+                    QDomElement param = xmlDoc.createElement(QStringLiteral("parameter"));
+                    param.setAttribute(QStringLiteral("type"), pType);
+                    param.setAttribute(QStringLiteral("name"), QStringLiteral("shader_param.") + pName);
+
+                    if (pType == QLatin1String("color")) {
+                        // Color picker: JSON default is [R, G, B] (0-255) → "0xRRGGBBff"
+                        param.setAttribute(QStringLiteral("type"), QStringLiteral("color"));
+                        const QJsonArray defArr = p.value(QStringLiteral("default")).toArray();
+                        int cr = defArr.size() > 0 ? defArr[0].toInt() : 0;
+                        int cg = defArr.size() > 1 ? defArr[1].toInt() : 0;
+                        int cb = defArr.size() > 2 ? defArr[2].toInt() : 0;
+                        param.setAttribute(
+                            QStringLiteral("default"),
+                            QStringLiteral("0x%1%2%3ff").arg(cr, 2, 16, QLatin1Char('0')).arg(cg, 2, 16, QLatin1Char('0')).arg(cb, 2, 16, QLatin1Char('0')));
+                        if (p.value(QStringLiteral("alpha")).toBool()) {
+                            param.setAttribute(QStringLiteral("alpha"), QStringLiteral("1"));
+                        }
+                    } else if (pType == QLatin1String("curve")) {
+                        // Curve widget: generates bezier_spline parameter + hidden point params for shader
+                        // JSON format: { "type": "curve", "name": "curve_rgb", "displayName": "RGB Curve",
+                        //                "default": "0;0#0;0#0.1;0.1|0.9;0.9#1;1#1;1", "depends": "channel" }
+                        // bezier_spline format: h1_x;h1_y#p_x;p_y#h2_x;h2_y|... (handle_left # point # handle_right)
+                        param.setAttribute(QStringLiteral("type"), QStringLiteral("bezier_spline"));
+                        const QString defCurve = p.value(QStringLiteral("default")).toString();
+                        param.setAttribute(QStringLiteral("default"), defCurve.isEmpty() ? QStringLiteral("0;0#0;0#0.1;0.1|0.9;0.9#1;1#1;1") : defCurve);
+                        const QString depends = p.value(QStringLiteral("depends")).toString();
+                        if (!depends.isEmpty()) {
+                            param.setAttribute(QStringLiteral("depends"), QStringLiteral("shader_param.") + depends);
+                        }
+                        // Note: The shader receives the curve as a string in shader_param.{name}
+                        // filter_placebo_shader.c parses it and expands to curve_num_points, curve_p0_x, curve_p0_y, etc.
+                    } else if (pType == QLatin1String("list")) {
+                        param.setAttribute(QStringLiteral("default"), p.value(QStringLiteral("default")).toString());
+                        param.setAttribute(QStringLiteral("paramlist"), p.value(QStringLiteral("paramlist")).toString());
+                        // paramlistdisplay goes as child element
+                        QDomElement pld = xmlDoc.createElement(QStringLiteral("paramlistdisplay"));
+                        pld.appendChild(xmlDoc.createTextNode(p.value(QStringLiteral("paramlistdisplay")).toString()));
+                        param.appendChild(pld);
+                    } else {
+                        // animated or constant numeric param
+                        const QJsonValue defVal = p.value(QStringLiteral("default"));
+                        if (defVal.isDouble()) {
+                            param.setAttribute(QStringLiteral("default"), QString::number(defVal.toDouble()));
+                        } else {
+                            param.setAttribute(QStringLiteral("default"), defVal.toString());
+                        }
+                        if (p.contains(QStringLiteral("min"))) {
+                            param.setAttribute(QStringLiteral("min"), QString::number(p.value(QStringLiteral("min")).toDouble()));
+                        }
+                        if (p.contains(QStringLiteral("max"))) {
+                            param.setAttribute(QStringLiteral("max"), QString::number(p.value(QStringLiteral("max")).toDouble()));
+                        }
+                        if (p.contains(QStringLiteral("decimals"))) {
+                            param.setAttribute(QStringLiteral("decimals"), QString::number(p.value(QStringLiteral("decimals")).toInt()));
+                        }
+                        const QString suffix = p.value(QStringLiteral("suffix")).toString();
+                        if (!suffix.isEmpty()) {
+                            param.setAttribute(QStringLiteral("suffix"), suffix);
+                        }
+                    }
+
+                    // Display name as <name> child element
+                    QDomElement pNameEl = xmlDoc.createElement(QStringLiteral("name"));
+                    pNameEl.appendChild(xmlDoc.createTextNode(pDisplayName));
+                    param.appendChild(pNameEl);
+
+                    effect.appendChild(param);
+                }
+
+                // Parse via existing infrastructure
+                Info info;
+                bool ok = parseInfoFromXml(effect, info);
+                if (!ok) {
+                    qWarning() << "AE JSON: parseInfoFromXml failed for" << effectId << "in" << path;
+                    continue;
+                }
+                info.type = AssetListType::AssetType::Video;
+                m_assets[effectId] = info;
+                loadedIds << effectId;
+                loaded++;
+                qDebug() << "AE JSON: loaded" << effectId << "from" << path;
+            }
+        }
+    }
+    qDebug() << "AE JSON: loaded" << loaded << "effects from JSON files";
+    return loadedIds;
 }
 
 const QStringList EffectsRepository::getAssetListByMltTag(const QString &mltTag) const

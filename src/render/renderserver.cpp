@@ -35,32 +35,71 @@ void RenderServer::jobConnected()
 {
     QLocalSocket *socket = m_server.nextPendingConnection();
     connect(socket, &QLocalSocket::readyRead, this, &RenderServer::jobSent);
+    connect(socket, &QLocalSocket::disconnected, this, [this, socket]() {
+        // Handle what the job sent before it exited
+        readMessages(socket);
+        m_buffers.remove(socket);
+        for (auto it = m_jobSocket.begin(); it != m_jobSocket.end();) {
+            if (it.value() == socket) {
+                it = m_jobSocket.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        socket->deleteLater();
+    });
+}
+
+QList<QByteArray> RenderServer::takeMessages(QByteArray &buffer)
+{
+    // The jobs send indented JSON objects (QJsonDocument::toJson()), so a message ends with a line containing only "}"
+    QList<QByteArray> messages;
+    const QByteArray end("\n}\n");
+    int ix = buffer.indexOf(end);
+    while (ix >= 0) {
+        messages << buffer.left(ix + end.size());
+        buffer.remove(0, ix + end.size());
+        ix = buffer.indexOf(end);
+    }
+    return messages;
 }
 
 void RenderServer::jobSent()
 {
-    QLocalSocket *socket = qobject_cast<QLocalSocket *>(sender());
-    QTextStream text(socket);
-    QString block, line;
-    while (text.readLineInto(&line)) {
-        block.append(line);
-        if (line == QLatin1String("}")) { // end of json object
-            QJsonParseError error;
-            const QJsonObject json = QJsonDocument::fromJson(block.toUtf8(), &error).object();
-            if (error.error != QJsonParseError::NoError) {
-                pCore->displayMessage(i18n("Communication error with render job"), ErrorMessage);
-                qWarning() << "RenderServer received error: " << error.errorString() << block;
-            }
-            handleJson(json, socket);
-            block.clear();
+    readMessages(qobject_cast<QLocalSocket *>(sender()));
+}
+
+void RenderServer::readMessages(QLocalSocket *socket)
+{
+    if (!socket || socket->bytesAvailable() <= 0) {
+        return;
+    }
+    // A message can be split over several readyRead() signals, e.g. the job's log sent when it is finished
+    QByteArray &buffer = m_buffers[socket];
+    buffer.append(socket->readAll());
+    const QList<QByteArray> messages = takeMessages(buffer);
+    for (const QByteArray &message : messages) {
+        QJsonParseError error;
+        const QJsonObject json = QJsonDocument::fromJson(message, &error).object();
+        if (error.error != QJsonParseError::NoError) {
+            pCore->displayMessage(i18n("Communication error with render job"), ErrorMessage);
+            qWarning() << "RenderServer received error: " << error.errorString() << message;
+            continue;
         }
+        handleJson(json, socket);
     }
 }
 
 void RenderServer::handleJson(const QJsonObject &json, QLocalSocket *socket)
 {
     if (json.contains("url")) {
-        m_jobSocket[json.value("url").toString()] = socket;
+        const QString url = json.value("url").toString();
+        m_jobSocket[url] = socket;
+        const QDateTime asked = m_pendingAborts.take(url);
+        if (asked.isValid() && asked.secsTo(QDateTime::currentDateTime()) < 60) {
+            socket->write("abort");
+            socket->flush();
+        }
     }
     if (json.contains("setRenderingProgress")) {
         const QJsonObject obj = json.value("setRenderingProgress").toObject();
@@ -85,7 +124,9 @@ void RenderServer::abortJob(const QString &job)
         m_jobSocket[job]->write("abort");
         m_jobSocket[job]->flush();
     } else {
-        pCore->displayMessage(i18n("Can't open communication with render job %1", job), ErrorMessage);
+        // The job's process is launched but has not connected yet (a slow start, e.g. the first render after a
+        // project is opened): the abort was dropped here. Keep it for the job's first message.
+        m_pendingAborts.insert(job, QDateTime::currentDateTime());
     }
 }
 

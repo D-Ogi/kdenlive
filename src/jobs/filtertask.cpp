@@ -11,12 +11,14 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "bin/projectitemmodel.h"
 #include "core.h"
 #include "effects/effectstack/model/effectstackmodel.hpp"
-#include "kdenlive_debug.h"
 #include "kdenlivesettings.h"
-#include "macros.hpp"
-#include "mainwindow.h"
-#include "profiles/profilemodel.hpp"
 #include "xml/xml.hpp"
+
+#include <mlt++/MltConsumer.h>
+#include <mlt++/MltEvent.h>
+#include <mlt++/MltFilter.h>
+#include <mlt++/MltProducer.h>
+#include <mlt++/MltProfile.h>
 
 #include <QProcess>
 #include <QThread>
@@ -280,7 +282,11 @@ void FilterTask::run()
     }
 
     QFile f1(sourceFile.fileName());
-    f1.open(QIODevice::WriteOnly);
+    if (!f1.open(QIODevice::WriteOnly)) {
+        qWarning() << "Failed to open temporary XML file for writing:" << f1.fileName() << f1.errorString();
+        return;
+    }
+
     QTextStream stream(&f1);
     stream << dom.toString();
     f1.close();

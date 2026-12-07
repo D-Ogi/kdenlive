@@ -195,8 +195,7 @@ AEEffectParade AepParser::extractParade(const QByteArray &data, qint64 start, qi
                     currentParam = AEParam();
                     currentParam.id = name;
                     inParam = true;
-                } else if (name != QLatin1String("ADBE Effect Parade") &&
-                           !name.startsWith(QLatin1String("ADBE Effect Built In Params")) &&
+                } else if (name != QLatin1String("ADBE Effect Parade") && !name.startsWith(QLatin1String("ADBE Effect Built In Params")) &&
                            !name.startsWith(QLatin1String("ADBE Effect Parade"))) {
                     // New effect — close previous if open
                     if (inParam && inEffect) {

@@ -1,4 +1,4 @@
-/*
+ /*
     SPDX-FileCopyrightText: 2007 Marco Gittler <g.marco@freenet.de>
     SPDX-FileCopyrightText: 2008 Jean-Baptiste Mardelle <jb@kdenlive.org>
 
@@ -21,7 +21,9 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 
 #include <mlt++/Mlt.h>
 
-#include <kiconthemes_version.h>
+ extern "C" {
+#include <libavutil/avutil.h>
+ }
 
 #include <KAboutData>
 #include <KConfigGroup>
@@ -39,8 +41,6 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 
 #ifndef NODBUS
 #include <KDBusService>
-#include <QDBusConnection>
-#include "mainwindow.h"
 #endif
 
 #include <KStyleManager>
@@ -52,6 +52,9 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <QCommandLineParser>
 #include <QDir>
 #include <QIcon>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QProcess>
 #include <QQuickStyle>
 #include <QQuickWindow>
@@ -61,10 +64,23 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <QUrl> //new
 
 #ifdef Q_OS_WIN
+#include <windows.h>
 extern "C" {
 // Inform the driver we could make use of the discrete gpu
 // __declspec(dllexport) DWORD NvOptimusEnablement = 0x00000001;
 // __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
+}
+static QString getShortPath(const QString &longPath)
+{
+    std::wstring longPathStd = QDir::toNativeSeparators(longPath).toStdWString();
+    DWORD size = GetShortPathNameW(longPathStd.c_str(), nullptr, 0);
+    if (size > 0) {
+        std::vector<wchar_t> buffer(size);
+        if (GetShortPathNameW(longPathStd.c_str(), buffer.data(), size) > 0) {
+            return QString::fromWCharArray(buffer.data());
+        }
+    }
+    return longPath;
 }
 #endif
 
@@ -168,13 +184,17 @@ public:
         : QApplication(argc, argv)
     {
     }
-
 protected:
     bool event(QEvent *event) override
     {
         if (event->type() == QEvent::FileOpen) {
             QFileOpenEvent *openEvent = static_cast<QFileOpenEvent *>(event);
-            url = QUrl::fromLocalFile(openEvent->file());
+            // Trigger opening
+            if (Core::self()) {
+                pCore->openUrl(openEvent->file());
+            } else {
+                url = QUrl::fromLocalFile(openEvent->file());
+            }
             return true;
         } else
             return QApplication::event(event);
@@ -225,9 +245,6 @@ int main(int argc, char *argv[])
     // Block MLT Qt5 module to prevent crashes
     qputenv("MLT_REPOSITORY_DENY", "libmltqt:libmltglaxnimate");
 
-#if defined(Q_OS_WIN)
-    QGuiApplication::setHighDpiScaleFactorRoundingPolicy(Qt::HighDpiScaleFactorRoundingPolicy::RoundPreferFloor);
-#endif
     // TODO: is it a good option ?
     QCoreApplication::setAttribute(Qt::AA_ShareOpenGLContexts, true);
 
@@ -276,23 +293,26 @@ int main(int argc, char *argv[])
     KAboutData aboutData(QByteArray("kdenlive"), i18n("Kdenlive"), KDENLIVE_VERSION, i18n("An open source video editor."), KAboutLicense::GPL_V3,
                          i18n("Copyright © 2007–2025 Kdenlive authors"), otherText, QStringLiteral("https://kdenlive.org"));
     // main developers (alphabetical)
-    aboutData.addAuthor(i18n("Jean-Baptiste Mardelle"), i18n("MLT and KDE SC 4 / KF5 port, main developer and maintainer"), QStringLiteral("jb@kdenlive.org"));
+    aboutData.addAuthor(i18n("Jean-Baptiste Mardelle"), i18n("Core team member, main developer and maintainer, MLT, and KDE SC 4 / KF5 port"), QStringLiteral("jb@kdenlive.org"));
     // active developers with major involvement
-    aboutData.addAuthor(i18n("Nicolas Carion"), i18n("Code re-architecture & timeline rewrite (2019)"), QStringLiteral("french.ebook.lover@gmail.com"));
-    aboutData.addAuthor(i18n("Julius Künzel"), i18n("Feature development, packaging, bug fixing"), QStringLiteral("julius.kuenzel@kde.org"));
+    aboutData.addAuthor(i18n("Julius Künzel"), i18n("Core team member, feature development, packaging, bug fixing"), QStringLiteral("julius.kuenzel@kde.org"));
     aboutData.addAuthor(i18n("Vincent Pinon"), i18n("KF5 port, Windows cross-build, packaging, bug fixing"), QStringLiteral("vpinon@kde.org"));
     // other active developers (alphabetical)
-    aboutData.addAuthor(i18n("Dan Dennedy"), i18n("MLT maintainer, Bug fixing, etc."), QStringLiteral("dan@dennedy.org"));
-    aboutData.addAuthor(i18n("Simon A. Eugster"), i18n("Color scopes, bug fixing, etc."), QStringLiteral("simon.eu@gmail.com"));
-    aboutData.addAuthor(i18n("Eric Jiang"), i18n("Bug fixing and test improvements"), QStringLiteral("erjiang@alumni.iu.edu"));
+     aboutData.addAuthor(i18n("Eric Jiang"), i18n("Bug fixing and test improvements"), QStringLiteral("erjiang@alumni.iu.edu"));
     // non active developers with major improvement (alphabetical)
+    aboutData.addAuthor(i18n("Simon A. Eugster"), i18n("Color scopes, decimal separator issue, bug fixing"), QStringLiteral("simon.eu@gmail.com"));
     aboutData.addAuthor(i18n("Jason Wood"), i18n("Original KDE 3 version author (not active anymore)"), QStringLiteral("jasonwood@blueyonder.co.uk"));
     // non developers (alphabetical)
-    aboutData.addCredit(i18n("Farid Abdelnour"), i18n("Logo, Promotion, testing"));
-    aboutData.addCredit(i18n("Eugen Mohr"), i18n("Bug triage, testing, documentation maintainer"));
+    aboutData.addCredit(i18n("Farid Abdelnour"), i18n("Logo, promotion, testing"));
+    aboutData.addCredit(i18n("balooii"),  i18n("Monitor, scopes, and timeline QOL improvements"));
+    aboutData.addCredit(i18n("Nicolas Carion"), i18n("Code re-architecture & timeline rewrite (2019)"));
+    aboutData.addCredit(i18n("Dan Dennedy"), i18n("MLT maintainer, Bug fixing, etc."));
+    aboutData.addCredit(i18n("Darby Johnston"), i18n("OTIO rewrite"));
+    aboutData.addCredit(i18n("Bernd Jordan"), i18n("Core team member, documentation, effect UI and testing, community support"));
+    aboutData.addCredit(i18n("Eugen Mohr"), i18n("Core team member, documentation maintainer, bug triaging, testing"));
     aboutData.addCredit(i18n("Nara Oliveira"), i18n("Logo"));
     aboutData.addCredit(i18n("Bruno Santos"), i18n("Testing"));
-    aboutData.addCredit(i18n("Massimo Stella"), i18n("Expert advice, testing"));
+    aboutData.addCredit(i18n("Massimo Stella"), i18n("Core team member, expert advice, testing"));
 
     aboutData.setTranslator(i18n("NAME OF TRANSLATORS"), i18n("EMAIL OF TRANSLATORS"));
     aboutData.setOrganizationDomain(QByteArray("kde.org"));
@@ -301,8 +321,8 @@ int main(int argc, char *argv[])
 
     aboutData.addComponent(i18n("MLT"), i18n("Open source multimedia framework."), mlt_version_get_string(),
                            QStringLiteral("https://mltframework.org") /*, KAboutLicense::LGPL_V2_1*/);
-    aboutData.addComponent(i18n("FFmpeg"), i18n("A complete, cross-platform solution to record, convert and stream audio and video."), QString(),
-                           QStringLiteral("https://ffmpeg.org"));
+    aboutData.addComponent(i18n("FFmpeg"), i18n("A complete, cross-platform solution to record, convert and stream audio and video."),
+                           QString::fromLocal8Bit(av_version_info()), QStringLiteral("https://ffmpeg.org"));
 
     aboutData.setDesktopFileName(QStringLiteral("org.kde.kdenlive"));
 
@@ -346,12 +366,40 @@ int main(int argc, char *argv[])
     QCommandLineOption debugOption(QStringLiteral("debug"), i18n("Show some development specific features in the UI, disable all exclude lists for assets."));
     parser.addOption(debugOption);
 
+    QCommandLineOption saveDebugOption(QStringLiteral("setup-report"), i18n("Save a json report about components in the given path."), QStringLiteral("reportFile"));
+    parser.addOption(saveDebugOption);
+
+    QCommandLineOption verifyOption(QStringLiteral("verify-file"), i18n("Verify whether a Kdenlive project file is valid, print details, and exit."));
+    parser.addOption(verifyOption);
+
     parser.addPositionalArgument(QStringLiteral("file"), i18n("Kdenlive document to open."));
     parser.addPositionalArgument(QStringLiteral("rendering"), i18n("Output file for rendered video."));
 
     // Parse command line
     parser.process(app);
     aboutData.processCommandLine(&parser);
+
+    if (parser.isSet(saveDebugOption)) {
+        const QString outputFilename = parser.value(saveDebugOption);
+        if (!outputFilename.isEmpty()) {
+
+            if (!Core::build(packageType, true)) {
+                return EXIT_FAILURE;
+            }
+            pCore->initHeadless({});
+            qDebug() << "Writing to" << outputFilename;
+            if (!pCore->writeJSONSetupReport(outputFilename)) {
+                return EXIT_FAILURE;
+            }
+            app.processEvents();
+            Core::clean();
+            app.processEvents();
+        } else {
+            qCritical() << "You need to provide a valid file path to the --setup-report command line option.";
+            return EXIT_FAILURE;
+        }
+        return EXIT_SUCCESS;
+    }
 
     QUrl renderUrl;
     QString presetName;
@@ -393,6 +441,44 @@ int main(int argc, char *argv[])
                 }
             }
         }
+    }
+
+    if (parser.isSet(verifyOption)) {
+        if (app.url.isEmpty()) {
+            qCritical() << "You need to provide a project file to verify from the command line.";
+            return EXIT_FAILURE;
+        }
+        if (!app.url.isLocalFile() || !QFileInfo::exists(app.url.toLocalFile())) {
+            qCritical() << "File does not exist:" << app.url.toString();
+            return EXIT_FAILURE;
+        }
+        if (!Core::build(packageType, true)) {
+            qCritical() << "Failed to initialize Kdenlive core.";
+            return EXIT_FAILURE;
+        }
+        pCore->initHeadless(app.url);
+        app.processEvents();
+
+        KdenliveDoc *doc = pCore->currentDoc();
+        if (!doc) {
+            qCritical() << "Verification failed: Unable to load project file:" << app.url.toLocalFile();
+            Core::clean();
+            return EXIT_FAILURE;
+        }
+
+        if (!doc->checkConsistency()) {
+            qCritical() << "Verification failed: Project file failed consistency checks:" << app.url.toLocalFile();
+            pCore->projectManager()->closeCurrentDocument(false, false);
+            Core::clean();
+            return EXIT_FAILURE;
+        }
+
+        qInfo() << "SUCCESS: Project file is valid:" << app.url.toLocalFile();
+        pCore->projectManager()->closeCurrentDocument(false, false);
+        app.processEvents();
+        Core::clean();
+        app.processEvents();
+        return EXIT_SUCCESS;
     }
 
     if (parser.isSet(renderOption)) {
@@ -478,16 +564,11 @@ int main(int argc, char *argv[])
     }
 
 #ifdef Q_OS_WIN
-    QString path = qApp->applicationDirPath() + QLatin1Char(';') + qgetenv("PATH");
-    qputenv("PATH", path.toUtf8().constData());
+#include <stdlib.h>
+    QString path = getShortPath(qApp->applicationDirPath()) + QLatin1Char(';') + qEnvironmentVariable("PATH");
+    _wputenv_s(L"PATH", path.toStdWString().c_str());
 #endif
 
-    KSharedConfigPtr config = KSharedConfig::openConfig();
-    KConfigGroup uicg(config, "UiSettings");
-    if (!uicg.exists()) {
-        uicg.writeEntry("ColorSchemePath", "BreezeDark.colors");
-        uicg.sync();
-    }
     if (QQuickWindow::graphicsApi() == QSGRendererInterface::Vulkan) {
         qWarning() << "::: Detected QML VULKAN backend, switching to OpenGL...";
         QQuickWindow::setGraphicsApi(QSGRendererInterface::OpenGL);
@@ -519,20 +600,7 @@ int main(int argc, char *argv[])
         // App is crashing, delete config files and restart
         result = EXIT_CLEAN_RESTART;
     } else {
-        /*QObject::connect(pCore.get(), &Core::loadingMessageNewStage, &splash, &Splash::showProgressMessage, Qt::DirectConnection);
-        QObject::connect(pCore.get(), &Core::loadingMessageIncrease, &splash, &Splash::increaseProgressMessage, Qt::DirectConnection);
-        QObject::connect(pCore.get(), &Core::loadingMessageHide, &splash, &Splash::clearMessage, Qt::DirectConnection);
-        QObject::connect(pCore.get(), &Core::closeSplash, &splash, [&]() { splash.finish(pCore->window()); });*/
         pCore->initGUI(parser.value(mltPathOption), app.url, clipsToLoad);
-#ifndef NODBUS
-        // Register MainWindow on D-Bus for scripting API access
-        if (auto *win = pCore->window()) {
-            QDBusConnection::sessionBus().registerObject(
-                QStringLiteral("/MainWindow"),
-                static_cast<QObject *>(win),
-                QDBusConnection::ExportScriptableSlots | QDBusConnection::ExportScriptableSignals);
-        }
-#endif
         result = app.exec();
     }
     Core::clean();

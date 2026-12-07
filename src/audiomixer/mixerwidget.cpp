@@ -14,7 +14,6 @@
 #include "mixermanager.hpp"
 #include "mlt++/MltEvent.h"
 #include "mlt++/MltFilter.h"
-#include "mlt++/MltProfile.h"
 #include "mlt++/MltTractor.h"
 #include "utils/styledspinbox.hpp"
 
@@ -38,41 +37,11 @@
 constexpr double NEUTRAL_VOLUME = 0.0;
 constexpr int NEUTRAL_BALANCE = 0;
 
-void MixerWidget::property_changed(mlt_service, MixerWidget *widget, mlt_event_data data)
+std::list<int> &MixerWidget::getGainScaleValues()
 {
-    if (widget && !strcmp(Mlt::EventData(data).to_string(), "_position")) {
-        mlt_properties filter_props = MLT_FILTER_PROPERTIES(widget->m_monitorFilter->get_filter());
-        int pos = mlt_properties_get_int(filter_props, "_position");
-        if (!widget->m_levels.contains(pos)) {
-            QVector<double> levels;
-            for (int i = 0; i < widget->m_channels; i++) {
-                // NOTE: this is an approximation. To get the real peak level, we need version 2 of audiolevel MLT filter, see property_changedV2
-                levels << log10(mlt_properties_get_double(filter_props, QStringLiteral("_audio_level.%1").arg(i).toUtf8().constData()) / 1.18) * 20;
-            }
-            widget->m_levels[pos] = std::move(levels);
-            if (widget->m_levels.size() > widget->m_maxLevels) {
-                widget->m_levels.erase(widget->m_levels.begin());
-            }
-        }
-    }
-}
-
-void MixerWidget::property_changedV2(mlt_service, MixerWidget *widget, mlt_event_data data)
-{
-    if (widget && !strcmp(Mlt::EventData(data).to_string(), "_position")) {
-        mlt_properties filter_props = MLT_FILTER_PROPERTIES(widget->m_monitorFilter->get_filter());
-        int pos = mlt_properties_get_int(filter_props, "_position");
-        if (!widget->m_levels.contains(pos)) {
-            QVector<double> levels;
-            for (int i = 0; i < widget->m_channels; i++) {
-                levels << mlt_properties_get_double(filter_props, QStringLiteral("_audio_level.%1").arg(i).toUtf8().constData());
-            }
-            widget->m_levels[pos] = std::move(levels);
-            if (widget->m_levels.size() > widget->m_maxLevels) {
-                widget->m_levels.erase(widget->m_levels.begin());
-            }
-        }
-    }
+    // Default gain values for labels
+    static std::list<int> gainValues = {-24, -10, -4, 0, 4, 10, 24};
+    return gainValues;
 }
 
 MixerWidget::MixerWidget(int tid, Mlt::Tractor *service, QString trackTag, const QString &trackName, MixerManager *parent)
@@ -151,9 +120,6 @@ void MixerWidget::buildAudioMeter()
 
 void MixerWidget::buildVolumeControls()
 {
-    // Default gain values for labels
-    QVector<double> gainValues({-24, -10, -4, 0, 4, 10, 24});
-
     // Build volume widget
     // range is from -50dB to +50dB
     double neutralPosition = fromDB(0) * 100;
@@ -163,7 +129,7 @@ void MixerWidget::buildVolumeControls()
     m_volumeSlider->setSingleStep(50);
     m_volumeSlider->setToolTip(i18n("Volume"));
     m_volumeSlider->setWhatsThis(xi18nc("@info:whatsthis", "Adjusts the output volume of the audio track (affects all audio clips equally)."));
-    m_volumeSlider->setTickPositions(gainValues);
+    m_volumeSlider->setTickPositions(getGainScaleValues());
     m_volumeSlider->setTicksVisible(true);
     m_volumeSlider->setTickLabelsVisible(true);
 
@@ -191,6 +157,8 @@ void MixerWidget::buildVolumeControls()
 
 void MixerWidget::buildBalanceControls()
 {
+    // Default labels for balance
+    static std::list<int> balanceTicks = {0};
     m_balanceSlider = new AudioSlider(Qt::Horizontal, this, true, 0);
     m_balanceSlider->setRange(-50, 50);
     m_balanceSlider->setValue(0);
@@ -200,7 +168,6 @@ void MixerWidget::buildBalanceControls()
     // Show only ticks for balance, no labels
     m_balanceSlider->setTicksVisible(true);
     m_balanceSlider->setTickLabelsVisible(false);
-    QVector<double> balanceTicks = {0};
     m_balanceSlider->setTickPositions(balanceTicks);
     m_balanceSlider->setLabelFormatter([](double v) {
         if (v <= -50.0) return i18nc("Balance left", "L");
@@ -262,7 +229,7 @@ void MixerWidget::buildControlButtons()
         m_solo->setCheckable(true);
         m_solo->setIcon(QIcon::fromTheme("headphones"));
         m_solo->setToolTip(i18n("Solo mode"));
-        m_solo->setWhatsThis(xi18nc("@info:whatsthis", "When selected mutes all other audio tracks."));
+        m_solo->setWhatsThis(xi18nc("@info:whatsthis", "When selected mutes all other audio tracks.\nUse Shift+Click to select multiple tracks to play at the same time."));
         m_solo->setAutoRaise(true);
 
         m_monitor = new QToolButton(this);
@@ -286,15 +253,21 @@ void MixerWidget::setupFilters(Mlt::Tractor *service)
 {
     // Check if we already have built-in filters for this tractor
     int max = service->filter_count();
+    m_monitorFilter.reset();
+    m_levelFilter.reset();
+    m_balanceFilter.reset();
     for (int i = 0; i < max; i++) {
         std::shared_ptr<Mlt::Filter> fl(service->filter(i));
-        if (!fl->is_valid()) {
+        if (!fl->is_valid() || !fl->property_exists("internal_added")) {
             continue;
         }
         const QString filterService = fl->get("mlt_service");
         if (filterService == QLatin1String("audiolevel")) {
             m_monitorFilter = fl;
-            m_monitorFilter->set("disable", 0);
+            m_monitorFilter->clear("disable");
+            // Update track id
+            const QByteArray trackAudioKey = QStringLiteral("meta.audio.track.%1.audio_level.").arg(m_tid).toLatin1();
+            m_monitorFilter->set("prefix", trackAudioKey.constData());
         } else if (filterService == QLatin1String("volume")) {
             m_levelFilter = fl;
             double volume = m_levelFilter->get_double("level");
@@ -326,13 +299,13 @@ void MixerWidget::setupFilters(Mlt::Tractor *service)
         }
     }
     // Monitoring should be appended last so that other effects are reflected in audio monitor
-    if (m_monitorFilter == nullptr && m_tid != -1) {
+    if (m_monitorFilter == nullptr) {
         m_monitorFilter.reset(new Mlt::Filter(service->get_profile(), "audiolevel"));
         if (m_monitorFilter->is_valid()) {
             m_monitorFilter->set("iec_scale", 0);
-            if (m_manager->audioLevelV2()) {
-                m_monitorFilter->set("dbpeak", 1);
-            }
+            m_monitorFilter->set("internal_added", 237);
+            const QByteArray trackAudioKey = QStringLiteral("meta.audio.track.%1.audio_level.").arg(m_tid).toLatin1();
+            m_monitorFilter->set("prefix", trackAudioKey.constData());
             service->attach(*m_monitorFilter.get());
         }
     }
@@ -399,11 +372,15 @@ void MixerWidget::setupConnections()
                     m_lastVolume = m_levelFilter->get_double("level");
                     m_levelFilter->set("kdenlive:muted_level", m_lastVolume);
                     m_levelFilter->set("level", -1000);
-                    m_levelFilter->set("disable", 0);
+                    m_levelFilter->clear("disable");
                 } else {
                     m_lastVolume = m_levelFilter->get_double("kdenlive:muted_level");
                     m_levelFilter->set("level", m_lastVolume);
-                    m_levelFilter->set("disable", qFuzzyIsNull(m_lastVolume) ? 1 : 0);
+                    if (qFuzzyIsNull(m_lastVolume)) {
+                        m_levelFilter->set("disable", 1);
+                    } else {
+                        m_levelFilter->clear("disable");
+                    }
                     m_volumeSpin->setValue(m_lastVolume);
                     m_volumeSlider->setValue(fromDB(m_lastVolume) * 100.);
                 }
@@ -452,8 +429,11 @@ void MixerWidget::setupConnections()
             double dbValue = toDB(value / 100.0);
             m_volumeSpin->setValue(dbValue);
             m_levelFilter->set("level", dbValue);
-            m_levelFilter->set("disable", value == 60 ? 1 : 0);
-            m_levels.clear();
+            if (value == 60) {
+                m_levelFilter->set("disable", 1);
+            } else {
+                m_levelFilter->clear("disable");
+            }
             Q_EMIT m_manager->purgeCache();
             pCore->setDocumentModified();
         }
@@ -476,37 +456,24 @@ void MixerWidget::setupConnections()
             m_balanceSlider->setValue(value);
             if (m_balanceFilter != nullptr) {
                 m_balanceFilter->set("start", (value + 50) / 100.);
-                m_balanceFilter->set("disable", value == 0 ? 1 : 0);
-                m_levels.clear();
+                if (value == 0) {
+                    m_balanceFilter->set("disable", 1);
+                } else {
+                    m_balanceFilter->clear("disable");
+                }
                 Q_EMIT m_manager->purgeCache();
                 pCore->setDocumentModified();
             }
         });
     }
     connect(pCore.get(), &Core::updatePalette, this, [this]() {
+        qDebug() << ":::: UPDATE PALETTE: " << getMixerBackgroundColor();
+
         // Update all widgets were we customizing the palette or stylesheet
-        QPalette mixerPalette = palette();
+        QPalette mixerPalette = qApp->palette();
         mixerPalette.setColor(QPalette::Window, getMixerBackgroundColor());
         setPalette(mixerPalette);
 
-        qDebug() << ":::: UPDATE PALETTE: " << getMixerBackgroundColor();
-
-        QPalette pal = qApp->palette();
-        if (m_dbLabel) {
-            m_dbLabel->setPalette(pal);
-        }
-        if (m_balanceLabelLeft) {
-            m_balanceLabelLeft->setPalette(pal);
-        }
-        if (m_balanceLabelRight) {
-            m_balanceLabelRight->setPalette(pal);
-        }
-        if (m_volumeSpin) {
-            m_volumeSpin->setPalette(pal);
-        }
-        if (m_balanceSpin) {
-            m_balanceSpin->setPalette(pal);
-        }
         updateTrackLabelStyle();
         update();
     });
@@ -579,28 +546,9 @@ void MixerWidget::updateTrackLabelStyle()
     m_trackLabel->setStyleSheet(style);
 }
 
-void MixerWidget::updateAudioLevel(int pos)
-{
-    QMutexLocker lk(&m_storeMutex);
-    if (m_levels.contains(pos)) {
-        m_audioMeterWidget->setAudioValues(m_levels.value(pos));
-        // m_levels.remove(pos);
-    } else {
-        m_audioMeterWidget->setAudioValues(m_audioData);
-    }
-}
-
 void MixerWidget::reset()
 {
-    QMutexLocker lk(&m_storeMutex);
-    m_levels.clear();
     m_audioMeterWidget->reset();
-}
-
-void MixerWidget::clear()
-{
-    QMutexLocker lk(&m_storeMutex);
-    m_levels.clear();
 }
 
 bool MixerWidget::isMute() const
@@ -608,11 +556,12 @@ bool MixerWidget::isMute() const
     return m_muteAction->isActive();
 }
 
-void MixerWidget::unSolo()
+void MixerWidget::enforceSolo(bool enforce)
 {
     if (m_solo) {
         QSignalBlocker bl(m_solo);
-        m_solo->setChecked(false);
+        m_solo->setChecked(enforce);
+        updateTrackLabelStyle();
     }
 }
 
@@ -642,7 +591,7 @@ void MixerWidget::updateMonitorState()
         m_volumeSpin->setRange(0, 100);
         m_dbLabel->setText(QStringLiteral("%"));
         m_volumeSlider->setValueToSliderFunction([](double v) { return static_cast<int>(v * 100.0); });
-        QVector<double> tickValues({10, 20, 40, 60, 80, 90});
+        std::list<int> tickValues({10, 20, 40, 60, 80, 90});
         m_volumeSlider->setTickPositions(tickValues);
         m_volumeSlider->setTickLabelsVisible(true);
         m_volumeSlider->setNeutralPosition(KdenliveSettings::audiocapturevolume() * 100);
@@ -658,14 +607,19 @@ void MixerWidget::updateMonitorState()
         m_volumeSpin->setRange(-100, 60);
         m_dbLabel->setText(i18n("dB"));
         m_volumeSlider->setValueToSliderFunction([](double dB) { return static_cast<int>(fromDB(dB) * 100.0); });
-        QVector<double> gainValues({-24, -10, -4, 0, 4, 10, 24});
-        m_volumeSlider->setTickPositions(gainValues);
+        m_volumeSlider->setTickPositions(getGainScaleValues());
         m_volumeSlider->setTickLabelsVisible(true);
         m_volumeSlider->setNeutralPosition(fromDB(NEUTRAL_VOLUME) * 100);
         m_volumeSpin->setNeutralPosition(NEUTRAL_VOLUME);
         m_volumeSpin->setValue(level);
     }
     updateTrackLabelStyle();
+}
+
+void MixerWidget::monitorFailed()
+{
+    m_monitor->setChecked(false);
+    updateMonitorState();
 }
 
 void MixerWidget::monitorAudio(bool monitor)
@@ -697,29 +651,28 @@ void MixerWidget::setRecordState(bool recording)
 void MixerWidget::connectMixer(bool doConnect)
 {
     if (doConnect) {
-        if (m_tid == -1) {
-            // Master level
-            connect(pCore.get(), &Core::audioLevelsAvailable, m_audioMeterWidget.get(), &AudioLevelWidget::setAudioValues);
-        } else if (m_listener == nullptr) {
-            m_listener = m_monitorFilter->listen("property-changed", this,
-                                                 m_manager->audioLevelV2() ? reinterpret_cast<mlt_listener>(property_changedV2)
-                                                                           : reinterpret_cast<mlt_listener>(property_changed));
-        }
+        connect(pCore.get(), &Core::audioLevelsAvailable, this, &MixerWidget::checkAudioValues);
     } else {
-        if (m_tid == -1) {
-            disconnect(pCore.get(), &Core::audioLevelsAvailable, m_audioMeterWidget.get(), &AudioLevelWidget::setAudioValues);
-        } else {
-            delete m_listener;
-            m_listener = nullptr;
-        }
+        disconnect(pCore.get(), &Core::audioLevelsAvailable, this, &MixerWidget::checkAudioValues);
     }
     pauseMonitoring(!doConnect);
+}
+
+void MixerWidget::checkAudioValues(QMap<int, QVector<double>> levels)
+{
+    if (levels.contains(m_tid)) {
+        m_audioMeterWidget->setAudioValues(levels.value(m_tid));
+    }
 }
 
 void MixerWidget::pauseMonitoring(bool pause)
 {
     if (m_monitorFilter) {
-        m_monitorFilter->set("disable", pause ? 1 : 0);
+        if (pause) {
+            m_monitorFilter->set("disable", 1);
+        } else {
+            m_monitorFilter->clear("disable");
+        }
     }
 }
 

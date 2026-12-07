@@ -6,13 +6,12 @@
 #include "clipcreator.hpp"
 #include "bin/bin.h"
 #include "core.h"
-#include "filefilter.h"
 #include "doc/kdenlivedoc.h"
+#include "filefilter.h"
 #include "kdenlivesettings.h"
 #include "klocalizedstring.h"
 #include "macros.hpp"
 #include "mainwindow.h"
-#include "profiles/profilemodel.hpp"
 #include "project/projectmanager.h"
 #include "projectitemmodel.h"
 #include "titler/titledocument.h"
@@ -44,7 +43,7 @@ QDomElement createProducer(QDomDocument &xml, ClipType::ProducerType type, const
     prod.setAttribute(QStringLiteral("length"), duration);
     std::unordered_map<QString, QString> properties;
     if (!resource.isEmpty()) {
-        properties[QStringLiteral("resource")] = resource;
+        properties[QStringLiteral("resource")] = QDir::cleanPath(resource);
     }
     if (!name.isEmpty()) {
         properties[QStringLiteral("kdenlive:clipname")] = name;
@@ -67,7 +66,9 @@ QString ClipCreator::createTitleClip(const std::unordered_map<QString, QString> 
 
     QString id;
     std::function<void(const QString &)> callBack = [readyCallBack](const QString &binId) {
-        pCore->activeBin()->selectClipById(binId);
+        if (pCore->window()) {
+            pCore->activeBin()->selectClipById(binId);
+        }
         if (readyCallBack) {
             readyCallBack(binId);
         }
@@ -84,8 +85,15 @@ QString ClipCreator::createColorClip(const QString &color, int duration, const Q
     auto prod = createProducer(xml, ClipType::Color, color, name, duration, QStringLiteral("color"));
 
     QString id;
-    std::function<void(const QString &)> callBack = [](const QString &binId) { pCore->activeBin()->selectClipById(binId); };
-    bool res = model->requestAddBinClip(id, xml.documentElement(), parentFolder, i18n("Create color clip"), readyCallBack ? readyCallBack : callBack);
+    std::function<void(const QString &)> callBack = [readyCallBack](const QString &binId) {
+        if (pCore->window()) {
+            pCore->activeBin()->selectClipById(binId);
+        }
+        if (readyCallBack) {
+            readyCallBack(binId);
+        }
+    };
+    bool res = model->requestAddBinClip(id, xml.documentElement(), parentFolder, i18n("Create color clip"), callBack);
     return res ? id : QStringLiteral("-1");
 }
 
@@ -142,7 +150,9 @@ QString ClipCreator::createPlaylistClip(const QString &name, std::pair<int, int>
     prod->set("kdenlive:sequenceproperties.tracksCount", tracks.first + tracks.second);
 
     std::function<void(const QString &)> callBack = [readyCallBack](const QString &binId) {
-        pCore->activeBin()->selectClipById(binId);
+        if (pCore->window()) {
+            pCore->activeBin()->selectClipById(binId);
+        }
         if (readyCallBack) {
             readyCallBack(binId);
         }
@@ -153,9 +163,9 @@ QString ClipCreator::createPlaylistClip(const QString &name, std::pair<int, int>
         pCore->projectManager()->initSequenceProperties(uuid, tracks);
         pCore->projectManager()->openTimeline(id, -1, uuid);
         std::shared_ptr<TimelineItemModel> model = pCore->currentDoc()->getTimeline(uuid);
-        Fun local_redo = [uuid, id, model]() { return pCore->projectManager()->openTimeline(id, -1, uuid, -1, false, model); };
+        Fun local_redo = [uuid, id, model]() { return pCore->projectManager()->openTimeline(id, -1, uuid, -1, false, model, true, true); };
         Fun local_undo = [uuid]() {
-            pCore->projectManager()->closeTimeline(uuid, true, false);
+            pCore->projectManager()->closeTimeline(uuid, true, false, true);
             return true;
         };
         pCore->currentDoc()->checkUsage(uuid);
@@ -221,9 +231,9 @@ QString ClipCreator::createPlaylistClipWithUndo(const QString &name, std::pair<i
         pCore->projectManager()->initSequenceProperties(uuid, tracks);
         pCore->projectManager()->openTimeline(id, -1, uuid);
         std::shared_ptr<TimelineItemModel> model = pCore->currentDoc()->getTimeline(uuid);
-        Fun local_redo = [uuid, id, model]() { return pCore->projectManager()->openTimeline(id, -1, uuid, -1, false, model); };
+        Fun local_redo = [uuid, id, model]() { return pCore->projectManager()->openTimeline(id, -1, uuid, -1, false, model, true, true); };
         Fun local_undo = [uuid]() {
-            pCore->projectManager()->closeTimeline(uuid, true, false);
+            pCore->projectManager()->closeTimeline(uuid, true, false, true);
             return true;
         };
         UPDATE_UNDO_REDO_NOLOCK(local_redo, local_undo, undo, redo);
@@ -261,7 +271,7 @@ QString ClipCreator::createPlaylistClip(const QString &parentFolder, const std::
     return res ? id : QStringLiteral("-1");
 }
 
-QDomDocument ClipCreator::getXmlFromUrl(const QString &path)
+QDomDocument ClipCreator::getXmlFromUrl(const QString &path, ClipType::ProducerType clipType)
 {
     QDomDocument xml;
     QUrl fileUrl = QUrl::fromLocalFile(path);
@@ -270,14 +280,18 @@ QDomDocument ClipCreator::getXmlFromUrl(const QString &path)
         KMessageBox::error(QApplication::activeWindow(), i18n("You cannot add a project inside itself."), i18n("Cannot create clip"));
         return xml;
     }
-    QMimeDatabase db;
-    QMimeType type = db.mimeTypeForUrl(fileUrl);
+
+    QMimeType type;
+    if (clipType == ClipType::Unknown) {
+        QMimeDatabase db;
+        type = db.mimeTypeForUrl(fileUrl);
+    }
 
     QDomElement prod;
-    if (type.name().startsWith(QLatin1String("image/")) && !type.name().contains(QLatin1String("image/gif"))) {
+    if ((clipType == ClipType::Image || type.name().startsWith(QLatin1String("image/"))) && !type.name().contains(QLatin1String("image/gif"))) {
         int duration = pCore->getDurationFromString(KdenliveSettings::image_duration());
         prod = createProducer(xml, ClipType::Image, path, QString(), duration, QString());
-    } else if (type.inherits(QStringLiteral("application/x-kdenlivetitle"))) {
+    } else if (clipType == ClipType::Text || clipType == ClipType::TextTemplate || type.inherits(QStringLiteral("application/x-kdenlivetitle"))) {
         // opening a title file
         QDomDocument txtdoc(QStringLiteral("titledocument"));
         if (!Xml::docContentFromFile(txtdoc, path, false)) {
@@ -297,14 +311,17 @@ QDomDocument ClipCreator::getXmlFromUrl(const QString &path)
             }
         }
         prod = createProducer(xml, ClipType::Text, path, QString(), -1, QString());
-        QString titleData = txtdoc.toString();
+        const QString titleData = txtdoc.toString();
         prod.setAttribute(QStringLiteral("xmldata"), titleData);
     } else {
         // it is a "normal" file, just use a producer
         prod = xml.createElement(QStringLiteral("producer"));
         xml.appendChild(prod);
         QMap<QString, QString> properties;
-        properties.insert(QStringLiteral("resource"), path);
+        properties.insert(QStringLiteral("resource"), QDir::cleanPath(path));
+        if (clipType != ClipType::Unknown) {
+            properties.insert(QStringLiteral("type"), QString::number(int(clipType)));
+        }
         Xml::addXmlProperties(prod, properties);
     }
     return xml;
@@ -353,7 +370,9 @@ QString ClipCreator::createSlideshowClip(const QString &path, int duration, cons
 
     QString id;
     std::function<void(const QString &)> callBack = [readyCallBack](const QString &binId) {
-        pCore->activeBin()->selectClipById(binId);
+        if (pCore->window()) {
+            pCore->activeBin()->selectClipById(binId);
+        }
         if (readyCallBack) {
             readyCallBack(binId);
         }
@@ -396,7 +415,9 @@ QString ClipCreator::createTitleTemplate(const QString &path, const QString &tex
 
     QString id;
     std::function<void(const QString &)> callBack = [readyCallBack](const QString &binId) {
-        pCore->activeBin()->selectClipById(binId);
+        if (pCore->window()) {
+            pCore->activeBin()->selectClipById(binId);
+        }
         if (readyCallBack) {
             readyCallBack(binId);
         }
@@ -467,9 +488,14 @@ const QString ClipCreator::createClipsFromList(const QList<QUrl> &list, bool che
             }
             qApp->processEvents();
         }
+#ifdef Q_OS_WIN
+        if (info.isSymLink()) {
+            info.setFile(info.symLinkTarget());
+        }
+#endif
         if (info.isDir()) {
             // user dropped a folder, import its files
-            QDir dir(file.toLocalFile());
+            QDir dir(info.absoluteFilePath());
             bool ok = false;
             QDir thumbFolder = pCore->currentDoc()->getCacheDir(CacheAudio, &ok);
             if (ok && thumbFolder == dir) {
@@ -565,7 +591,7 @@ const QString ClipCreator::createClipsFromList(const QList<QUrl> &list, bool che
             // file is not a directory
             if (checkRemovable && !removableProject) {
                 // Check if the directory was already checked
-                QDir fileDir = QFileInfo(file.toLocalFile()).absoluteDir();
+                QDir fileDir = info.absoluteDir();
                 if (checkedDirectories.contains(fileDir)) {
                     // Folder already checked, continue
                 } else if (isOnRemovableDevice(file)) {
@@ -603,7 +629,7 @@ const QString ClipCreator::createClipsFromList(const QList<QUrl> &list, bool che
                 qDebug() << "/// PROJECT UUID MISMATCH; ABORTING";
                 return QString();
             }
-            const QString clipId = ClipCreator::createClipFromFile(file.toLocalFile(), parentFolder, model, undo, redo, callBack);
+            const QString clipId = ClipCreator::createClipFromFile(info.absoluteFilePath(), parentFolder, model, undo, redo, callBack);
             if (createdItem.isEmpty() && clipId != QLatin1String("-1")) {
                 createdItem = clipId;
             }

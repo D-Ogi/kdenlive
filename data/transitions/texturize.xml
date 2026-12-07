@@ -1,0 +1,17 @@
+<?xml version="1.0"?>
+<!DOCTYPE kpartgui>
+<transition tag="texturize" id="texturize">
+    <name>Texturize</name>
+    <description>Emboss-like overlay using texture from another track</description>
+    <author>D-Ogi</author>
+    <parameter type="animated" name="light_direction" default="315" min="0" max="360">
+        <name>Light Direction</name>
+    </parameter>
+    <parameter type="animated" name="texture_contrast" default="1" min="0" max="5" factor="100">
+        <name>Texture Contrast</name>
+    </parameter>
+    <parameter type="list" name="texture_placement" default="1" paramlist="1;2">
+        <paramlistdisplay>Tile Texture,Center Texture</paramlistdisplay>
+        <name>Texture Placement</name>
+    </parameter>
+</transition>

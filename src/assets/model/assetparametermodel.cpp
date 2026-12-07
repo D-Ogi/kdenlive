@@ -5,23 +5,12 @@
 
 #include "assetparametermodel.hpp"
 #include "assets/keyframes/model/keyframemodellist.hpp"
-#include <QFile>
-#include <QTextStream>
-#include "assets/shaderparamparser.h"
-#include "bin/model/markerlistmodel.hpp"
-#include "bin/projectclip.h"
 #include "bin/projectitemmodel.h"
 #include "core.h"
 #include "doc/kdenlivedoc.h"
-#include "effects/effectsrepository.hpp"
-#include "effects/effectstack/model/effectstackmodel.hpp"
-#include "expressions/expressioncache.h"
-#include "expressions/expressionengine.h"
 #include "kdenlivesettings.h"
 #include "klocalizedstring.h"
 #include "monitor/monitor.h"
-#include "profiles/profilemodel.hpp"
-#include "project/projectmanager.h"
 #include "timeline2/model/timelineitemmodel.hpp"
 #include <QDebug>
 #include <QDir>
@@ -30,10 +19,6 @@
 #include <QJsonObject>
 #include <QRegularExpression>
 #include <QString>
-#include <QTimer>
-#include <algorithm>
-#include <cmath>
-#include <mlt++/Mlt.h>
 #define DEBUG_LOCALE false
 
 AssetParameterModel::AssetParameterModel(std::unique_ptr<Mlt::Properties> asset, const QDomElement &assetXml, const QString &assetId, ObjectId ownerId,
@@ -52,7 +37,8 @@ AssetParameterModel::AssetParameterModel(std::unique_ptr<Mlt::Properties> asset,
     QDomNodeList parameterNodes = assetXml.elementsByTagName(QStringLiteral("parameter"));
     m_hideKeyframesByDefault = assetXml.hasAttribute(QStringLiteral("hideKeyframes"));
     m_requiresInOut = assetXml.hasAttribute(QStringLiteral("requires_in_out"));
-    m_isAudio = assetXml.attribute(QStringLiteral("type")) == QLatin1String("audio");
+    m_isAudio =
+        assetXml.attribute(QStringLiteral("type")) == QLatin1String("audio") || assetXml.attribute(QStringLiteral("type")) == QLatin1String("audiotransition");
     if (m_asset->property_exists("kdenlive:builtin")) {
         m_builtIn = true;
     }
@@ -115,18 +101,24 @@ AssetParameterModel::AssetParameterModel(std::unique_ptr<Mlt::Properties> asset,
             }
         }
         // Parse the basic attributes of the parameter
-        QString name = currentParameter.attribute(QStringLiteral("name"));
-        QString type = currentParameter.attribute(QStringLiteral("type"));
+        const QString name = currentParameter.attribute(QStringLiteral("name"));
+        const QString type = currentParameter.attribute(QStringLiteral("type"));
         QString value = currentParameter.attribute(QStringLiteral("value"));
         ParamRow currentRow;
         currentRow.type = paramTypeFromStr(type);
         currentRow.xml = currentParameter;
-        if (value.isEmpty()) {
-            QVariant defaultValue = parseAttribute(QStringLiteral("default"), currentParameter);
-            value = defaultValue.toString();
-            qDebug() << "QLocale: Default value is" << defaultValue << "parsed:" << value;
-        }
         bool isFixed = (type == QLatin1String("fixed"));
+        if (value.isEmpty()) {
+            if (isFixed) {
+                // Fixed params may hold non-numeric content (e.g. shader code): read the raw
+                // default attribute, parseAttribute() would convert it to a number.
+                value = currentParameter.attribute(QStringLiteral("default"));
+            } else {
+                QVariant defaultValue = parseAttribute(QStringLiteral("default"), currentParameter);
+                value = defaultValue.toString();
+                qDebug() << "QLocale: Default value is" << defaultValue << "parsed:" << value;
+            }
+        }
         if (isFixed) {
             m_fixedParams[name] = value;
         } else if (currentRow.type == ParamType::Position) {
@@ -186,11 +178,11 @@ AssetParameterModel::AssetParameterModel(std::unique_ptr<Mlt::Properties> asset,
             case ParamType::Readonly:
             case ParamType::Url:
             case ParamType::UrlList:
-            case ParamType::ShaderEditor:
                 // All fine
                 converted = false;
                 break;
             case ParamType::Curve:
+            case ParamType::AvCurve:
             case ParamType::Geometry:
             case ParamType::FakeRect:
             case ParamType::Switch:
@@ -203,6 +195,9 @@ AssetParameterModel::AssetParameterModel(std::unique_ptr<Mlt::Properties> asset,
             case ParamType::Roto_spline: // Not sure because cannot test
             case ParamType::Filterjob:
                 // Not sure if fine
+                converted = false;
+                break;
+            case ParamType::GradientEditor:
                 converted = false;
                 break;
             case ParamType::Unknown:
@@ -229,17 +224,32 @@ AssetParameterModel::AssetParameterModel(std::unique_ptr<Mlt::Properties> asset,
             currentRow.name = title;
             m_params[name] = currentRow;
         }
-        if (!name.isEmpty()) {
-            internalSetParameter(name, value);
-            // Keep track of param order
-            m_paramOrder.push_back(name);
-        }
 
         if (isFixed) {
             // fixed parameters are not displayed so we don't store them.
+            if (!name.isEmpty()) {
+                internalSetParameter(name, value);
+                // Keep track of param order
+                m_paramOrder.push_back(name);
+            }
             continue;
         }
         m_rows.push_back(name);
+        if (!name.isEmpty()) {
+            if (currentRow.type == ParamType::MultiSwitch && name.contains(QLatin1Char('\n'))) {
+                const QStringList multiNames = name.split(QLatin1Char('\n'));
+                const QStringList values = value.split(QLatin1Char('\n'));
+                if (multiNames.size() == values.size()) {
+                    for (int i = 0; i < values.size(); i++) {
+                        internalSetParameter(multiNames.at(i), values.at(i), QModelIndex());
+                    }
+                }
+            } else {
+                internalSetParameter(name, value, index(m_rows.size() - 1, 0));
+            }
+            // Keep track of param order
+            m_paramOrder.push_back(name);
+        }
     }
     if (m_assetId.startsWith(QStringLiteral("sox_"))) {
         // Sox effects need to have a special "Effect" value set
@@ -251,73 +261,10 @@ AssetParameterModel::AssetParameterModel(std::unique_ptr<Mlt::Properties> asset,
     }
 
     qDebug() << "END parsing of " << assetId << ". Number of found parameters" << m_rows.size();
-
-    // Deferred shader param rebuild for placebo.shader.
-    // Cannot use shared_from_this() here — object is not yet managed by shared_ptr.
-    if (m_assetId == QLatin1String("placebo.shader")) {
-        if (m_asset->property_exists("kdenlive:shader_text_full")) {
-            // Project load: restore from persisted full text
-            const QString fullText = QString::fromUtf8(m_asset->get("kdenlive:shader_text_full"));
-            if (!fullText.isEmpty()) {
-                m_pendingShaderText = fullText;
-            }
-        } else {
-            // New effect with shader_path (e.g. from D-Bus scriptAddClipEffect):
-            // need to import file, parse //!PARAM, and inject slider parameters.
-            const char *path = m_asset->get("shader_path");
-            if (path && *path) {
-                m_pendingShaderPath = QString::fromUtf8(path);
-            }
-        }
-    }
 }
 
 void AssetParameterModel::prepareKeyframes(int in, int out)
 {
-    // Deferred shader param rebuild.
-    // Constructor may have stored pending data, OR params were applied after
-    // construction but before this call (e.g. doAppendEffect sets params on
-    // the MLT filter between construct() and prepareKeyframes()).
-    // Skip if shader_param.* entries already exist in the model —
-    // a previous prepareKeyframes / rebuildFromXml already built them.
-    // Re-running would reset the model mid-view construction (causing empty UI).
-    bool shaderParamsAlreadyLoaded = false;
-    if (m_assetId == QLatin1String("placebo.shader")) {
-        for (const auto &row : m_rows) {
-            if (row.startsWith(QLatin1String("shader_param."))) {
-                shaderParamsAlreadyLoaded = true;
-                break;
-            }
-        }
-    }
-
-    if (!m_pendingShaderText.isEmpty()) {
-        const QString text = m_pendingShaderText;
-        m_pendingShaderText.clear();
-        if (!shaderParamsAlreadyLoaded) {
-            updateShaderParamsFromText(text);
-        }
-    } else if (!m_pendingShaderPath.isEmpty()) {
-        const QString path = m_pendingShaderPath;
-        m_pendingShaderPath.clear();
-        if (!shaderParamsAlreadyLoaded) {
-            updateShaderParams(path);
-        }
-    } else if (m_assetId == QLatin1String("placebo.shader") && m_asset && !shaderParamsAlreadyLoaded) {
-        // Check MLT filter directly — params may have been set after constructor
-        if (m_asset->property_exists("kdenlive:shader_text_full")) {
-            const QString fullText = QString::fromUtf8(m_asset->get("kdenlive:shader_text_full"));
-            if (!fullText.isEmpty()) {
-                updateShaderParamsFromText(fullText);
-            }
-        } else {
-            const char *path = m_asset->get("shader_path");
-            if (path && *path) {
-                updateShaderParams(QString::fromUtf8(path));
-            }
-        }
-    }
-
     if (m_keyframes) return;
     int ix = 0;
     for (const auto &name : std::as_const(m_rows)) {
@@ -357,6 +304,11 @@ const QString AssetParameterModel::getParam(const QString &paramName)
 void AssetParameterModel::setParameter(const QString &name, int value, bool update)
 {
     Q_ASSERT(m_asset->is_valid());
+    // Special case, when adjusting out point, only invalidate the length diff, not whole item
+    int previousOut = -1;
+    if (name == QLatin1String("out")) {
+        previousOut = m_asset->get_int("out");
+    }
     m_asset->set(name.toLatin1().constData(), value);
     if (m_builtIn) {
         bool isDisabled = m_asset->get_int("disable") == 1;
@@ -394,11 +346,33 @@ void AssetParameterModel::setParameter(const QString &name, int value, bool upda
         Q_EMIT dataChanged(index(0, 0), index(m_rows.count() - 1, 0), {});
         // Update fades in timeline
         pCore->updateItemModel(m_ownerId, m_assetId, name);
-        if (!m_isAudio) {
-            // Trigger monitor refresh
-            pCore->refreshProjectItem(m_ownerId);
-            // Invalidate timeline preview
-            pCore->invalidateItem(m_ownerId);
+        if (m_ownerId.type == KdenliveObjectType::TimelineTrack) {
+            // Track length is only changed when adding or removing clips,
+            // so let the clips move do invalidatation
+            return;
+        }
+        if (previousOut > -1 && value != previousOut) {
+            // Only invalidate length diff
+            int startPos = pCore->getItemPosition(m_ownerId) - pCore->getItemIn(m_ownerId);
+            QPair<int, int> zone = {startPos + qMin(value, previousOut), startPos + qMax(value, previousOut)};
+            if (!m_isAudio) {
+                // Trigger monitor refresh
+                pCore->refreshProjectItem(m_ownerId);
+                // Invalidate timeline preview
+                pCore->invalidateRange(zone);
+            } else {
+                pCore->invalidateAudioRange(m_ownerId.uuid, zone.first, zone.second);
+            }
+        } else {
+            // Invalidate full item
+            if (!m_isAudio) {
+                // Trigger monitor refresh
+                pCore->refreshProjectItem(m_ownerId);
+                // Invalidate timeline preview
+                pCore->invalidateItem(m_ownerId);
+            } else {
+                pCore->invalidateAudio(m_ownerId);
+            }
         }
     }
 }
@@ -430,24 +404,72 @@ void AssetParameterModel::internalSetParameter(const QString name, const QString
                 m_asset->set(pName.toLatin1().constData(), val);
                 m_params[pName].value = val;
             }
+        } else if (type == ParamType::GradientEditor) {
+            QStringList stops = paramValue.split(QLatin1Char('|'), Qt::SkipEmptyParts);
+            // MLT's gradientmap only accepts stop.1 … stop.32; a hand-edited or
+            // corrupted project file could carry more, bypassing the widget cap
+            constexpr int maxStops = 32;
+            QString storedValue = paramValue;
+            if (stops.size() > maxStops) {
+                qWarning() << "GradientEditor param" << name << "has" << stops.size() << "stops, truncating to" << maxStops;
+                stops = stops.mid(0, maxStops);
+                storedValue = stops.join(QLatin1Char('|'));
+            }
+            const int stopCount = stops.size();
+            for (int i = 0; i < stopCount; i++) {
+                const QString key = QStringLiteral("stop.%1").arg(i + 1);
+                m_asset->set(key.toLatin1().constData(), stops.at(i).toUtf8().constData());
+            }
+            for (int i = stopCount + 1; i <= maxStops; i++) {
+                const QString key = QStringLiteral("stop.%1").arg(i);
+                if (m_asset->get(key.toLatin1().constData()) != nullptr) {
+                    m_asset->set(key.toLatin1().constData(), "");
+                }
+            }
+            m_params[name].value = storedValue;
+            return;
         } else if (type == ParamType::MultiSwitch) {
-            QStringList names = name.split(QLatin1Char('\n'));
+            const QStringList names = name.split(QLatin1Char('\n'));
             QStringList values = paramValue.split(QLatin1Char('\n'));
             if (names.count() == values.count()) {
                 for (int i = 0; i < names.count(); i++) {
                     const QString currentVal(m_asset->get(names.at(i).toLatin1().constData()));
                     QString updatedValue = values.at(i);
+                    qDebug() << "==== Vurrent VAL: " << currentVal << ", UPDATED: " << updatedValue;
                     if (currentVal.contains(QLatin1Char('='))) {
-                        const QChar mod = getKeyframeType(currentVal);
-                        if (!mod.isNull()) {
-                            const QString replacement = mod + QLatin1Char('=');
-                            updatedValue.replace(QLatin1Char('='), replacement);
+                        const QChar currentMod = getKeyframeType(currentVal);
+                        const QChar updatedMod = getKeyframeType(updatedValue);
+                        if (currentMod != updatedMod) {
+                            const QString replacement = updatedMod + QLatin1Char('=');
+                            const QString source = currentMod + QLatin1Char('=');
+                            updatedValue.replace(source, replacement);
                         }
                     }
                     m_asset->set(names.at(i).toLatin1().constData(), updatedValue.toLatin1().constData());
                 }
                 m_params[name].value = paramValue;
             }
+            return;
+        } else if (type == ParamType::AvCurve) {
+            // paramValue is a KisCubicCurve string "x/y;x/y;..."
+            // convert to avfilter space-separated format "x/y x/y" for MLT
+            // avfilter requires consecutive x values to differ by strictly more than 1/375 (~0.00267);
+            // use 0.004 as a safe margin and snap rather than reject
+            constexpr double minXDist = 0.004;
+            QStringList pts = paramValue.split(QLatin1Char(';'), Qt::SkipEmptyParts);
+            double prevX = -1.0;
+            for (QString &pt : pts) {
+                double x = pt.section(QLatin1Char('/'), 0, 0).toDouble();
+                double y = pt.section(QLatin1Char('/'), 1, 1).toDouble();
+                if (x - prevX < minXDist) {
+                    x = qMin(prevX + minXDist, 1.0);
+                    pt = QStringLiteral("%1/%2").arg(x, 0, 'f', 6).arg(y, 0, 'f', 6);
+                }
+                prevX = x;
+            }
+            const QString avVal = pts.join(QLatin1Char(' '));
+            m_asset->set(name.toLatin1().constData(), avVal.toUtf8().constData());
+            m_params[name].value = paramValue;
             return;
         }
     }
@@ -472,21 +494,23 @@ void AssetParameterModel::internalSetParameter(const QString name, const QString
         m_params[name].value = paramValue;
 
         KeyframeModel *km = nullptr;
-        if (m_keyframes) {
+        if (m_keyframes && paramIndex.isValid()) {
             // check if this parameter is keyframable
             km = m_keyframes->getKeyModel(paramIndex);
         }
-        if (km) {
+        if (km || type == ParamType::AnimatedFakeRect || type == ParamType::AnimatedFakePoint) {
             // This is a fake query to force the animation to be parsed
             (void)m_asset->anim_get_int(name.toLatin1().constData(), 0, -1);
             if (type == ParamType::AnimatedFakeRect) {
                 // Process fake rect to set values for individual components
-                processFakeRect(name, paramValue, paramIndex);
+                processFakeRect(name, paramIndex);
             } else if (type == ParamType::AnimatedFakePoint) {
                 // Process fake point to set values for individual components
-                processFakePoint(name, paramValue, paramIndex);
+                processFakePoint(name, paramIndex);
             }
-            km->refresh();
+            if (km) {
+                km->refresh();
+            }
         } else {
             // Fixed value
             if (type == ParamType::FakeRect) {
@@ -560,13 +584,12 @@ void AssetParameterModel::internalSetParameter(const QString name, const QString
     }
 }
 
-void AssetParameterModel::processFakeRect(const QString &name, const QString &paramValue, const QModelIndex &paramIndex)
+void AssetParameterModel::processFakeRect(const QString &name, const QModelIndex &paramIndex)
 {
     QStringList xAnim;
     QStringList yAnim;
     QStringList wAnim;
     QStringList hAnim;
-    mlt_profile profile = (mlt_profile)m_asset->get_data("_profile");
     Mlt::Animation anim = m_asset->get_animation(name.toLatin1().constData());
     QVariantMap mappedParams = data(paramIndex, FakeRectRole).toMap();
     for (int i = 0; i < anim.key_count(); ++i) {
@@ -574,12 +597,6 @@ void AssetParameterModel::processFakeRect(const QString &name, const QString &pa
         mlt_keyframe_type type;
         anim.key_get(i, frame, type);
         mlt_rect rect = m_asset->anim_get_rect(name.toLatin1().constData(), frame);
-        if (paramValue.contains(QLatin1Char('%'))) {
-            rect.x *= profile->width;
-            rect.w *= profile->width;
-            rect.y *= profile->height;
-            rect.h *= profile->height;
-        }
         const QString separator = KeyframeModel::getSeparatorForKeyframeType(type);
         for (auto j = mappedParams.cbegin(), end = mappedParams.cend(); j != end; ++j) {
             const AssetRectInfo paramInfo = j.value().value<AssetRectInfo>();
@@ -624,9 +641,8 @@ void AssetParameterModel::processFakeRect(const QString &name, const QString &pa
     }
 }
 
-void AssetParameterModel::processFakePoint(const QString &name, const QString &paramValue, const QModelIndex &paramIndex)
+void AssetParameterModel::processFakePoint(const QString &name, const QModelIndex &paramIndex)
 {
-    mlt_profile profile = (mlt_profile)m_asset->get_data("_profile");
     Mlt::Animation anim = m_asset->get_animation(name.toLatin1().constData());
     AssetPointInfo paramInfo = data(paramIndex, FakePointRole).value<AssetPointInfo>();
     QStringList xAnim;
@@ -636,10 +652,6 @@ void AssetParameterModel::processFakePoint(const QString &name, const QString &p
         mlt_keyframe_type type;
         anim.key_get(i, frame, type);
         mlt_rect rect = m_asset->anim_get_rect(name.toLatin1().constData(), frame);
-        if (paramValue.contains(QLatin1Char('%'))) {
-            rect.x *= profile->width;
-            rect.y *= profile->height;
-        }
         const QString separator = KeyframeModel::getSeparatorForKeyframeType(type);
         xAnim << QStringLiteral("%1%2=%3").arg(frame).arg(separator).arg(rect.x);
         yAnim << QStringLiteral("%1%2=%3").arg(frame).arg(separator).arg(rect.y);
@@ -651,7 +663,7 @@ void AssetParameterModel::processFakePoint(const QString &name, const QString &p
 const QChar AssetParameterModel::getKeyframeType(const QString keyframeString)
 {
     QChar mod;
-    if (keyframeString.contains(QLatin1Char('='))) {
+    if (keyframeString.indexOf(QLatin1Char('=')) > 0) {
         mod = keyframeString.section(QLatin1Char('='), 0, -2).back();
         if (mod.isDigit()) {
             mod = QChar();
@@ -665,58 +677,6 @@ void AssetParameterModel::setParameter(const QString &name, const QString &param
     if (!paramIndex.isValid()) {
         paramIndex = index(m_rows.indexOf(name), 0);
     }
-
-    // Auto-update expressionBaseValue when slider changes with active expression.
-    // When a param has a baked expression, slider changes should update 'value'
-    // (expressionBaseValue) and re-bake rather than overwriting the baked animation.
-    auto exprIt = m_params.find(name);
-    if (exprIt != m_params.end() && !exprIt->second.expression.isEmpty()
-        && exprIt->second.type == ParamType::KeyframeParam) {
-        // Parse the incoming animation to extract the user's intended value
-        // at the current playhead position
-        Mlt::Properties temp;
-        temp.set("key", paramValue.toUtf8().constData());
-
-        int clipIn = m_asset->get_int("in");
-        if (clipIn <= 0) clipIn = pCore->getItemIn(m_ownerId);
-        int clipOut = m_asset->get_int("out");
-        int duration = std::max(1, clipOut - clipIn);
-
-        // Force animation parsing
-        (void)temp.anim_get_double("key", 0, duration);
-
-        int monitorPos = pCore->getMonitorPosition();
-        int relFrame = std::max(0, monitorPos - clipIn);
-        if (relFrame > duration) relFrame = duration;
-
-        double newBase = temp.anim_get_double("key", relFrame, duration);
-        double oldBase = exprIt->second.expressionBaseValue.isValid()
-                             ? exprIt->second.expressionBaseValue.toDouble()
-                             : 0.0;
-
-        if (qAbs(newBase - oldBase) > 1e-9) {
-            // setExpressionBaseValue re-bakes and writes to MLT
-            setExpressionBaseValue(name, newBase);
-        }
-        // Skip internalSetParameter — the re-bake wrote the correct animation to MLT.
-        // The bake path already calls refreshProjectItem + invalidateItem.
-        return;
-    }
-
-    // Detect shader changes for placebo.shader dynamic param injection.
-    // Must intercept BEFORE internalSetParameter to avoid double-writing
-    // shader_text to MLT (which would trigger two reparse cycles in libplacebo).
-    if (m_assetId == QLatin1String("placebo.shader")) {
-        if (name == QLatin1String("shader_path")) {
-            updateShaderParams(paramValue);
-            return;
-        }
-        if (name == QLatin1String("shader_text")) {
-            updateShaderParamsFromText(paramValue);
-            return;
-        }
-    }
-
     internalSetParameter(name, paramValue, paramIndex);
     QStringList paramName = {name};
     if (m_builtIn && !groupedCommand) {
@@ -756,7 +716,6 @@ void AssetParameterModel::setParameter(const QString &name, const QString &param
     if (updateChildRequired) {
         Q_EMIT updateChildren({paramName});
     }
-
     // Update timeline view if necessary
     if (m_ownerId.type == KdenliveObjectType::NoItem) {
         // Used for generator clips
@@ -771,6 +730,8 @@ void AssetParameterModel::setParameter(const QString &name, const QString &param
             pCore->refreshProjectItem(m_ownerId);
             // Invalidate timeline preview
             pCore->invalidateItem(m_ownerId);
+        } else {
+            pCore->invalidateAudio(m_ownerId);
         }
     }
 }
@@ -885,6 +846,8 @@ QVariant AssetParameterModel::data(const QModelIndex &index, int role) const
         return !element.hasAttribute(QStringLiteral("notintimeline"));
     case AlphaRole:
         return element.attribute(QStringLiteral("alpha")) == QLatin1String("1");
+    case CurveColorRole:
+        return element.attribute(QStringLiteral("color"));
     case FakePointRole: {
         return AssetPointInfo::buildPointFromXml(element);
     }
@@ -904,7 +867,7 @@ QVariant AssetParameterModel::data(const QModelIndex &index, int role) const
     case ValueRole: {
         if (m_params.at(paramName).type == ParamType::MultiSwitch) {
             // Multi params concatenate param names with a '\n' and param values with a space
-            QStringList paramNames = paramName.split(QLatin1Char('\n'));
+            const QStringList paramNames = paramName.split(QLatin1Char('\n'));
             QStringList values;
             bool valueFound = false;
             for (auto &p : paramNames) {
@@ -919,6 +882,26 @@ QVariant AssetParameterModel::data(const QModelIndex &index, int role) const
                                                                             : element.attribute(QStringLiteral("value")));
             }
             return values.join(QLatin1Char('\n'));
+        }
+        if (m_params.at(paramName).type == ParamType::AvCurve) {
+            // return stored KisCubicCurve string directly (avfilter format lives in MLT only)
+            const QVariant stored = m_params.at(paramName).value;
+            if (!stored.isNull() && !stored.toString().isEmpty()) {
+                return stored;
+            }
+            return (element.attribute(QStringLiteral("value")).isNull() ? parseAttribute(QStringLiteral("default"), element)
+                                                                        : element.attribute(QStringLiteral("value")));
+        }
+        if (m_params.at(paramName).type == ParamType::GradientEditor) {
+            // Read back from stored value in model (stop.N params are write-only to MLT)
+            const QVariant stored = m_params.at(paramName).value;
+            if (!stored.isNull() && !stored.toString().isEmpty()) {
+                return stored;
+            }
+            if (element.hasAttribute(QStringLiteral("default"))) {
+                return parseAttribute(QStringLiteral("default"), element);
+            }
+            return element.attribute(QStringLiteral("value"));
         }
         QString value(m_asset->get(paramName.toUtf8().constData()));
         if (value.isEmpty()) {
@@ -989,16 +972,6 @@ QVariant AssetParameterModel::data(const QModelIndex &index, int role) const
         return m_asset->get_double("14");
     case Enum15Role:
         return m_asset->get_double("15");
-    case ExpressionRole:
-        return m_params.at(paramName).expression;
-    case ExpressionActiveRole:
-        return !m_params.at(paramName).expression.isEmpty();
-    case ExpressionTemplateLinkRole:
-        return m_params.at(paramName).expressionTemplateId;
-    case ExpressionBaseValueRole:
-        return m_params.at(paramName).expressionBaseValue;
-    case GroupRole:
-        return element.attribute(QStringLiteral("group"));
     }
     return QVariant();
 }
@@ -1070,6 +1043,8 @@ ParamType AssetParameterModel::paramTypeFromStr(const QString &type)
         return ParamType::Position;
     } else if (type == QLatin1String("curve")) {
         return ParamType::Curve;
+    } else if (type == QLatin1String("av_curve")) {
+        return ParamType::AvCurve;
     } else if (type == QLatin1String("bezier_spline")) {
         return ParamType::Bezier_spline;
     } else if (type == QLatin1String("roto-spline")) {
@@ -1088,8 +1063,8 @@ ParamType AssetParameterModel::paramTypeFromStr(const QString &type)
         return ParamType::Readonly;
     } else if (type == QLatin1String("hidden")) {
         return ParamType::Hidden;
-    } else if (type == QLatin1String("shadereditor")) {
-        return ParamType::ShaderEditor;
+    } else if (type == QLatin1String("gradient_editor")) {
+        return ParamType::GradientEditor;
     }
     qDebug() << "WARNING: Unknown type :" << type;
     return ParamType::Double;
@@ -1099,7 +1074,7 @@ ParamType AssetParameterModel::paramTypeFromStr(const QString &type)
 bool AssetParameterModel::isAnimated(ParamType type)
 {
     static QList<ParamType> animatedTypes = {ParamType::KeyframeParam,    ParamType::AnimatedFakePoint, ParamType::AnimatedPoint, ParamType::AnimatedRect,
-                                             ParamType::AnimatedFakeRect, ParamType::ColorWheel,        ParamType::Color,         ParamType::Roto_spline};
+                                             ParamType::AnimatedFakeRect, ParamType::ColorWheel,        ParamType::Roto_spline,   ParamType::Color};
     return animatedTypes.contains(type);
 }
 
@@ -1110,17 +1085,9 @@ QString AssetParameterModel::getDefaultKeyframes(int start, const QString &defau
     if (linearOnly) {
         keyframes.append(QLatin1Char('='));
     } else {
-        switch (KdenliveSettings::defaultkeyframeinterp()) {
-        case mlt_keyframe_discrete:
-            keyframes.append(QStringLiteral("|="));
-            break;
-        case mlt_keyframe_smooth:
-            keyframes.append(QStringLiteral("~="));
-            break;
-        default:
-            keyframes.append(QLatin1Char('='));
-            break;
-        }
+        auto interp = static_cast<mlt_keyframe_type>(KdenliveSettings::defaultkeyframeinterp());
+        keyframes.append(KeyframeModel::getSeparatorForKeyframeType(interp));
+        keyframes.append(QLatin1Char('='));
     }
     keyframes.append(defaultValue);
     return keyframes;
@@ -1264,9 +1231,14 @@ QVariant AssetParameterModel::parseAttribute(const QString &attribute, const QDo
             if (ok) {
                 return result;
             }
-            Mlt::Properties p;
-            p.set("eval", content.prepend(QLatin1Char('@')).toLatin1().constData());
-            return p.get_double("eval");
+            QJSEngine engine;
+            QJSValue evaluation = engine.evaluate(content);
+            if (evaluation.isNumber()) {
+                return evaluation.toNumber();
+            } else {
+                qWarning() << "!! Could not evaluate math expression for asset: " << m_assetId << " = " << content;
+                return 0;
+            }
         }
     } else if (type == ParamType::Double || type == ParamType::Hidden) {
         if (attribute == QLatin1String("default")) {
@@ -1497,9 +1469,10 @@ QJsonDocument AssetParameterModel::toJson(QVector<int> selection, bool includeFi
         currentParam.insert(QLatin1String("name"), QJsonValue(param.first));
         currentParam.insert(QLatin1String("DisplayName"), QJsonValue(param.second.name));
         if (param.second.value.typeId() == QMetaType::Double) {
-            currentParam.insert(QLatin1String("value"), QJsonValue(param.second.value.toDouble()));
+            currentParam.insert(QLatin1String("value"), QJsonValue(data(ix, AssetParameterModel::ValueRole).toDouble()));
         } else {
-            QString resultValue = param.second.value.toString();
+            // Get MLT's animation string
+            QString resultValue = data(ix, AssetParameterModel::ValueRole).toString();
             ParamType type = data(ix, AssetParameterModel::TypeRole).value<ParamType>();
             if (percentageExport &&
                 (type == ParamType::AnimatedRect || type == ParamType::AnimatedFakeRect || type == ParamType::FakeRect ||
@@ -1533,7 +1506,7 @@ QJsonDocument AssetParameterModel::toJson(QVector<int> selection, bool includeFi
                         currentParam.insert(QLatin1String("value"), QJsonValue(dataObject));
                     }
                 } else {
-                    QStringList values = resultValue.split(QLatin1Char(';'));
+                    const QStringList values = resultValue.split(QLatin1Char(';'));
                     QStringList remainingValues;
                     int ix = 0;
                     for (auto &val : values) {
@@ -1857,7 +1830,7 @@ const QVector<QPair<QString, QVariant>> AssetParameterModel::loadPreset(const QS
                                         int filterDuration = ob.value("out").toInt();
                                         if (filterDuration > 0) {
                                             filterDuration = filterDuration - 1 - val.toInt();
-                                            val = m_asset->get_int("out") - filterDuration;
+                                            val = qMax(0, m_asset->get_int("out") - filterDuration);
                                         }
                                     } else if (name == QLatin1String("out")) {
                                         val = m_asset->get_int("out");
@@ -1961,282 +1934,6 @@ void AssetParameterModel::resetAsset(std::unique_ptr<Mlt::Properties> asset)
     m_asset = std::move(asset);
 }
 
-void AssetParameterModel::rebuildFromXml(const QDomElement &newXml)
-{
-    beginResetModel();
-
-    // Clear existing parameter data
-    m_params.clear();
-    m_rows.clear();
-    m_paramOrder.clear();
-    m_fixedParams.clear();
-    m_keyframes.reset();
-
-    // Re-parse parameters from the new XML (simplified re-run of constructor logic)
-    QDomNodeList parameterNodes = newXml.elementsByTagName(QStringLiteral("parameter"));
-    m_hideKeyframesByDefault = newXml.hasAttribute(QStringLiteral("hideKeyframes"));
-    m_requiresInOut = newXml.hasAttribute(QStringLiteral("requires_in_out"));
-
-    for (int i = 0; i < parameterNodes.count(); ++i) {
-        QDomElement currentParameter = parameterNodes.item(i).toElement();
-        QString name = currentParameter.attribute(QStringLiteral("name"));
-        QString type = currentParameter.attribute(QStringLiteral("type"));
-        QString value = currentParameter.attribute(QStringLiteral("value"));
-        ParamRow currentRow;
-        currentRow.type = paramTypeFromStr(type);
-        currentRow.xml = currentParameter;
-        if (value.isEmpty()) {
-            QVariant defaultValue = parseAttribute(QStringLiteral("default"), currentParameter);
-            value = defaultValue.toString();
-        }
-        bool isFixed = (type == QLatin1String("fixed"));
-        if (isFixed) {
-            m_fixedParams[name] = value;
-        } else if (currentRow.type == ParamType::Position) {
-            int val = value.toInt();
-            if (val < 0) {
-                int in = pCore->getItemIn(m_ownerId);
-                int out = in + pCore->getItemDuration(m_ownerId) - 1;
-                val += out;
-                value = QString::number(val);
-            }
-        } else if (isAnimated(currentRow.type) && currentRow.type != ParamType::Roto_spline) {
-            if (!value.isEmpty() && !value.contains(QLatin1Char('='))) {
-                value.prepend(QStringLiteral("%1=").arg(pCore->getItemIn(m_ownerId)));
-            }
-        }
-
-        if (!isFixed) {
-            currentRow.value = value;
-            QString title = i18n(currentParameter.firstChildElement(QStringLiteral("name")).text().toUtf8().data());
-            if (title.isEmpty() || title == QStringLiteral("(I18N_EMPTY_MESSAGE)")) {
-                title = name;
-            }
-            currentRow.name = title;
-            m_params[name] = currentRow;
-        }
-        if (!name.isEmpty()) {
-            // Check if MLT already has a value for this param (preserve existing values)
-            const char *existing = m_asset->get(name.toUtf8().constData());
-            if (existing && strlen(existing) > 0) {
-                // Keep the existing MLT value
-                if (!isFixed && m_params.count(name) > 0) {
-                    m_params[name].value = QString::fromUtf8(existing);
-                }
-            } else {
-                internalSetParameter(name, value);
-            }
-            m_paramOrder.push_back(name);
-        }
-        if (isFixed) {
-            continue;
-        }
-        m_rows.push_back(name);
-    }
-
-    endResetModel();
-}
-
-void AssetParameterModel::updateShaderParams(const QString &shaderPath)
-{
-    // Only applicable to placebo.shader effects with a valid path
-    if (m_assetId != QLatin1String("placebo.shader") || shaderPath.isEmpty()) {
-        return;
-    }
-    if (!m_asset || !m_asset->is_valid()) {
-        qWarning() << "updateShaderParams: m_asset is null or invalid";
-        return;
-    }
-
-    // Parse shader params from the .hook file
-    QVector<ShaderParamInfo> shaderParams = ShaderParamParser::parseFile(shaderPath);
-
-    // Get the base XML for this effect
-    QDomElement baseXml;
-    if (EffectsRepository::get()->exists(m_assetId)) {
-        baseXml = EffectsRepository::get()->getXml(m_assetId);
-    }
-    if (baseXml.isNull()) {
-        qWarning() << "updateShaderParams: cannot get base XML for" << m_assetId;
-        return;
-    }
-
-    // Remove any existing shader_param.* parameters from base XML
-    QDomNodeList existingParams = baseXml.elementsByTagName(QStringLiteral("parameter"));
-    QList<QDomElement> toRemove;
-    for (int i = 0; i < existingParams.count(); ++i) {
-        QDomElement el = existingParams.item(i).toElement();
-        if (el.attribute(QStringLiteral("name")).startsWith(QLatin1String("shader_param."))) {
-            toRemove.append(el);
-        }
-    }
-    for (const QDomElement &el : toRemove) {
-        baseXml.removeChild(el);
-    }
-
-    // Inject new shader_param.* parameters
-    QDomDocument doc = baseXml.ownerDocument();
-    for (const ShaderParamInfo &param : shaderParams) {
-        QDomElement paramEl = ShaderParamParser::toParameterElement(doc, param);
-        baseXml.appendChild(paramEl);
-    }
-
-    // Rebuild model from modified XML
-    rebuildFromXml(baseXml);
-
-    // Restore shader_param.* values from MLT filter properties.
-    // On project load, the MLT filter already has saved values but the old model
-    // didn't have shader_param.* entries (only shader_path + shader_text).
-    // On shader switch, the MLT filter may have values from the previous shader.
-    // In both cases, read directly from MLT for each new parameter.
-    // Collect keys first to avoid modifying m_params during iteration.
-    QStringList shaderParamKeys;
-    for (const auto &row : m_params) {
-        if (row.first.startsWith(QLatin1String("shader_param."))) {
-            shaderParamKeys.append(row.first);
-        }
-    }
-    for (const QString &key : std::as_const(shaderParamKeys)) {
-        const char *mltVal = m_asset->get(key.toUtf8().constData());
-        if (mltVal && strlen(mltVal) > 0) {
-            m_params[key].value = QString::fromUtf8(mltVal);
-        }
-    }
-
-    // Restore expressions from MLT properties (kdenlive:expr.shader_param.*)
-    // Expressions survive rebuild because they're stored on the MLT filter,
-    // but ParamRow.expression is cleared by rebuildFromXml — rehydrate here.
-    restoreExpressionsFromFilter();
-
-    // Defer the view rebuild to the next event loop iteration.
-    // This is critical: the call chain is UrlParamWidget::valueChanged → commitChanges
-    // → setParameter → updateShaderParams. Emitting rebuildEffect synchronously would
-    // destroy the UrlParamWidget while it's still in its own signal handler, causing a crash.
-    const QString importPath = shaderPath;
-    QTimer::singleShot(0, this, [self = shared_from_this(), importPath]() {
-        if (!importPath.isEmpty()) {
-            // Clear shader_text on MLT — rebuildFromXml may have set it via
-            // internalSetParameter with a default/empty value, which triggers
-            // libplacebo's "Failed to parse inline shader_text" error.
-            // Rendering uses shader_path; shader_text must be empty on MLT.
-            self->m_asset->set("shader_text", "");
-
-            QFile file(importPath);
-            if (file.open(QIODevice::ReadOnly)) {
-                const QByteArray raw = file.readAll();
-                file.close();
-                const QString content = QString::fromUtf8(raw);
-                // Persist full text for save/reload and editor
-                self->m_asset->set("kdenlive:shader_text_full", content.toUtf8().constData());
-                // Keep full text in m_params for the shader editor UI.
-                self->m_params[QStringLiteral("shader_text")].value = content;
-            }
-        }
-
-        Q_EMIT self->rebuildEffect(self);
-        Q_EMIT self->modelChanged();
-
-        if (!self->m_isAudio) {
-            pCore->refreshProjectItem(self->m_ownerId);
-            pCore->invalidateItem(self->m_ownerId);
-        }
-    });
-}
-
-void AssetParameterModel::updateShaderParamsFromText(const QString &shaderText)
-{
-    if (m_assetId != QLatin1String("placebo.shader") || shaderText.isEmpty()) {
-        return;
-    }
-    if (!m_asset || !m_asset->is_valid()) {
-        return;
-    }
-
-    QVector<ShaderParamInfo> shaderParams = ShaderParamParser::parse(shaderText);
-
-    // Persist the full text (with //!PARAM) in a Kdenlive-specific property
-    // so it survives save/reload and rebuildFromXml.
-    m_asset->set("kdenlive:shader_text_full", shaderText.toUtf8().constData());
-
-    // Only set shader_text on MLT if no shader_path is available for rendering.
-    // libplacebo's inline shader_text parsing has issues with //!PARAM blocks,
-    // but file-based shader_path works correctly.
-    const char *existingPath = m_asset->get("shader_path");
-    if (!existingPath || !*existingPath) {
-        m_asset->set("shader_text", shaderText.toUtf8().constData());
-    }
-
-    QDomElement baseXml;
-    if (EffectsRepository::get()->exists(m_assetId)) {
-        baseXml = EffectsRepository::get()->getXml(m_assetId);
-    }
-    if (baseXml.isNull()) {
-        return;
-    }
-
-    // Remove existing shader_param.* from base XML
-    QDomNodeList existingParams = baseXml.elementsByTagName(QStringLiteral("parameter"));
-    QList<QDomElement> toRemove;
-    for (int i = 0; i < existingParams.count(); ++i) {
-        QDomElement el = existingParams.item(i).toElement();
-        if (el.attribute(QStringLiteral("name")).startsWith(QLatin1String("shader_param."))) {
-            toRemove.append(el);
-        }
-    }
-    for (const QDomElement &el : toRemove) {
-        baseXml.removeChild(el);
-    }
-
-    // Inject new shader_param.* parameters
-    QDomDocument doc = baseXml.ownerDocument();
-    for (const ShaderParamInfo &param : shaderParams) {
-        QDomElement paramEl = ShaderParamParser::toParameterElement(doc, param);
-        baseXml.appendChild(paramEl);
-    }
-
-    rebuildFromXml(baseXml);
-
-    // rebuildFromXml may have set shader_text on MLT via internalSetParameter.
-    // When shader_path is present, clear shader_text to avoid libplacebo
-    // "Failed to parse inline shader_text" errors.
-    const char *existingPathAfterRebuild = m_asset->get("shader_path");
-    if (existingPathAfterRebuild && *existingPathAfterRebuild) {
-        m_asset->set("shader_text", "");
-    }
-
-    // Restore the full shader text in m_params for the editor.
-    // rebuildFromXml re-reads from m_asset; ensure m_params has the same text.
-    if (m_params.count(QStringLiteral("shader_text")) > 0) {
-        m_params[QStringLiteral("shader_text")].value = shaderText;
-    }
-
-    // Restore shader_param.* values from MLT
-    QStringList shaderParamKeys;
-    for (const auto &row : m_params) {
-        if (row.first.startsWith(QLatin1String("shader_param."))) {
-            shaderParamKeys.append(row.first);
-        }
-    }
-    for (const QString &key : std::as_const(shaderParamKeys)) {
-        const char *mltVal = m_asset->get(key.toUtf8().constData());
-        if (mltVal && strlen(mltVal) > 0) {
-            m_params[key].value = QString::fromUtf8(mltVal);
-        }
-    }
-
-    restoreExpressionsFromFilter();
-
-    QTimer::singleShot(0, this, [self = shared_from_this()]() {
-        Q_EMIT self->rebuildEffect(self);
-        Q_EMIT self->modelChanged();
-
-        if (!self->m_isAudio) {
-            pCore->refreshProjectItem(self->m_ownerId);
-            pCore->invalidateItem(self->m_ownerId);
-        }
-    });
-}
-
 bool AssetParameterModel::hasMoreThanOneKeyframe() const
 {
     if (m_keyframes) {
@@ -2331,860 +2028,7 @@ bool AssetParameterModel::isDefault() const
     return true;
 }
 
-// ── Expression support ──────────────────────────────────────────────
-
-void AssetParameterModel::setExpression(const QString &paramName, const QString &expression)
+bool AssetParameterModel::isAudio() const
 {
-    auto it = m_params.find(paramName);
-    if (it == m_params.end()) return;
-    it->second.expression = expression;
-
-    // Persist to MLT filter so project save preserves expression
-    QString exprProp = QStringLiteral("kdenlive:expr.%1").arg(paramName);
-    if (expression.isEmpty()) {
-        m_asset->clear(exprProp.toUtf8().constData());
-    } else {
-        m_asset->set(exprProp.toUtf8().constData(), expression.toUtf8().constData());
-    }
-
-    Q_EMIT expressionChanged(paramName, expression);
-    // Notify views that expression state changed
-    QModelIndex idx = index(m_rows.indexOf(paramName), 0);
-    if (idx.isValid()) {
-        Q_EMIT dataChanged(idx, idx, {ExpressionRole, ExpressionActiveRole});
-    }
-
-    // Bake expression to dense keyframes and apply to MLT
-    if (!expression.isEmpty()) {
-        // Snapshot the current value as base when first setting an expression.
-        // This prevents circular dependency where `value` reflects the baked result.
-        if (!it->second.expressionBaseValue.isValid()) {
-            if (it->second.type == ParamType::Roto_spline) {
-                // For roto-spline, snapshot the current spline JSON
-                it->second.expressionBaseValue = QString::fromUtf8(m_asset->get("spline"));
-            } else if (it->second.type == ParamType::KeyframeParam) {
-                // For animated/keyframe params, read from KeyframeModel (authoritative),
-                // then fall back to MLT animation, plain double, and model cache.
-                int snapIn = m_asset->get_int("in");
-                if (snapIn <= 0) snapIn = pCore->getItemIn(m_ownerId);
-                double snapshotVal = 0.0;
-                if (m_keyframes) {
-                    QModelIndex paramIdx = index(m_rows.indexOf(paramName), 0);
-                    if (paramIdx.isValid()) {
-                        snapshotVal = m_keyframes->getInterpolatedValue(snapIn, QPersistentModelIndex(paramIdx)).toDouble();
-                    }
-                }
-                if (snapshotVal == 0.0) {
-                    double animVal = m_asset->anim_get_double(paramName.toUtf8().constData(), snapIn, -1);
-                    if (animVal != 0.0) {
-                        snapshotVal = animVal;
-                    } else {
-                        double staticVal = m_asset->get_double(paramName.toUtf8().constData());
-                        if (staticVal != 0.0) {
-                            snapshotVal = staticVal;
-                        } else {
-                            snapshotVal = it->second.value.toDouble();
-                        }
-                    }
-                }
-                it->second.expressionBaseValue = snapshotVal;
-            } else {
-                it->second.expressionBaseValue = it->second.value;
-            }
-            // Persist base value to MLT so it survives rebuildFromXml()
-            QString baseProp = QStringLiteral("kdenlive:exprbase.%1").arg(paramName);
-            m_asset->set(baseProp.toUtf8().constData(),
-                         QString::number(it->second.expressionBaseValue.toDouble(), 'g', 15).toUtf8().constData());
-        }
-
-        int in = m_asset->get_int("in");
-        int out = m_asset->get_int("out");
-        if (out <= 0) {
-            in = pCore->getItemIn(m_ownerId);
-            out = in + pCore->getItemDuration(m_ownerId) - 1;
-        }
-        double fps = pCore->getCurrentFps();
-        double clipDuration = static_cast<double>(out - in + 1) / fps;
-        double baseValue = it->second.expressionBaseValue.toDouble();
-
-        // Load audio data if the expression uses audioLevel/audioRms
-        QVector<float> audioPeakBoth, audioPeakLeft, audioPeakRight;
-        if (ExpressionEngine::usesAudio(expression)) {
-            ExpressionCache::loadTimelineAudioForRange(in, out, fps, audioPeakBoth, audioPeakLeft, audioPeakRight);
-        }
-
-        // Gather clip metadata for thisClip/thisTrack references
-        int clipPosition = 0;
-        int clipDurationFrames = out - in + 1;
-        QString clipName;
-        int trackIndex = 0;
-        auto timeline = pCore->projectManager()->getTimeline();
-        if (m_ownerId.type == KdenliveObjectType::TimelineClip) {
-            clipPosition = pCore->getItemPosition(m_ownerId);
-            int trackId = pCore->getItemTrack(m_ownerId);
-            if (timeline) {
-                clipName = timeline->getClipName(m_ownerId.itemId);
-                trackIndex = timeline->getTrackPosition(trackId);
-            }
-        }
-
-        // Set up cross-clip parameter resolver
-        if (timeline) {
-            ExpressionCache::instance().setClipResolver([timeline](const QString &refClipName, const QString &effectId, const QString &paramName) -> double {
-                // Search all video and audio tracks for a clip matching the name
-                QList<int> videoTracks = timeline->getTracksIds(false);
-                QList<int> audioTracks = timeline->getTracksIds(true);
-                QList<int> allTracks = videoTracks + audioTracks;
-
-                for (int trackId : allTracks) {
-                    std::unordered_set<int> clipIds = timeline->getItemsInRange(trackId, 0, -1, false);
-                    for (int cid : clipIds) {
-                        if (!timeline->isClip(cid)) continue;
-                        if (timeline->getClipName(cid) != refClipName) continue;
-
-                        // Found the clip — look up its effect stack
-                        auto effectStack = timeline->getClipEffectStackModel(cid);
-                        if (!effectStack) continue;
-
-                        auto effectModel = effectStack->getAssetModelById(effectId);
-                        if (!effectModel) continue;
-
-                        // Read the parameter value
-                        QString expr = effectModel->getExpression(paramName);
-                        if (!expr.isEmpty()) {
-                            // If the target param has an expression, return its base value
-                            return effectModel->getExpressionBaseValue(paramName);
-                        }
-                        // Otherwise return the current parameter value
-                        QModelIndex paramIdx = effectModel->getParamIndexFromName(paramName);
-                        if (paramIdx.isValid()) {
-                            return effectModel->data(paramIdx, AssetParameterModel::ValueRole).toDouble();
-                        }
-                    }
-                }
-                return 0.0;
-            });
-
-            // Shared helper: get all clips on the same track sorted by position.
-            // Both resolvers (clip-by-index and clip-metadata) need this lookup.
-            int currentTrackId = pCore->getItemTrack(m_ownerId);
-            auto getTrackClipsSorted = [timeline, currentTrackId]() -> QVector<QPair<int, int>> {
-                std::unordered_set<int> clipIds = timeline->getItemsInRange(currentTrackId, 0, -1, false);
-                QVector<QPair<int, int>> positionAndId; // (position, clipId)
-                positionAndId.reserve(static_cast<int>(clipIds.size()));
-                for (int cid : clipIds) {
-                    if (!timeline->isClip(cid)) continue;
-                    positionAndId.append({timeline->getClipPosition(cid), cid});
-                }
-                std::sort(positionAndId.begin(), positionAndId.end(), [](const QPair<int, int> &a, const QPair<int, int> &b) { return a.first < b.first; });
-                return positionAndId;
-            };
-
-            // Set up clip-by-index resolver: clip(N).effect(name).param(name)
-            // N = 0-based position index on the same track as the expression's clip
-            ExpressionCache::instance().setClipByIndexResolver(
-                [timeline, getTrackClipsSorted](int clipIndex, const QString &effectId, const QString &paramName) -> double {
-                    auto clips = getTrackClipsSorted();
-                    if (clipIndex < 0 || clipIndex >= clips.size()) return 0.0;
-
-                    int targetClipId = clips[clipIndex].second;
-                    auto effectStack = timeline->getClipEffectStackModel(targetClipId);
-                    if (!effectStack) return 0.0;
-
-                    auto effectModel = effectStack->getAssetModelById(effectId);
-                    if (!effectModel) return 0.0;
-
-                    QString expr = effectModel->getExpression(paramName);
-                    if (!expr.isEmpty()) {
-                        return effectModel->getExpressionBaseValue(paramName);
-                    }
-                    QModelIndex paramIdx = effectModel->getParamIndexFromName(paramName);
-                    if (paramIdx.isValid()) {
-                        return effectModel->data(paramIdx, AssetParameterModel::ValueRole).toDouble();
-                    }
-                    return 0.0;
-                });
-
-            // Set up clip metadata resolver: provides .name, .duration, .width, etc.
-            // for clip ref objects created by clip(index) — AE Layer property access
-            ExpressionCache::instance().setClipMetadataResolver([timeline, getTrackClipsSorted, fps](int clipIndex) -> ExpressionEngine::ClipMetadata {
-                ExpressionEngine::ClipMetadata meta;
-                auto clips = getTrackClipsSorted();
-                if (clipIndex < 0 || clipIndex >= clips.size()) return meta;
-
-                int targetClipId = clips[clipIndex].second;
-                int clipPos = clips[clipIndex].first;
-                int clipPlaytime = timeline->getClipPlaytime(targetClipId);
-                QString binId = timeline->getClipBinId(targetClipId);
-                double currentFps = fps > 0.0 ? fps : 25.0;
-
-                meta.index = clipIndex;
-                meta.inPoint = 0.0;
-                meta.outPoint = static_cast<double>(clipPlaytime) / currentFps;
-                meta.startTime = static_cast<double>(clipPos) / currentFps;
-                meta.duration = meta.outPoint;
-
-                // Resolve bin clip for source metadata
-                if (!binId.isEmpty()) {
-                    auto binClip = pCore->projectItemModel()->getClipByBinID(binId);
-                    if (binClip) {
-                        meta.name = binClip->clipName();
-                        meta.width = binClip->getProducerIntProperty(QStringLiteral("meta.media.width"));
-                        meta.height = binClip->getProducerIntProperty(QStringLiteral("meta.media.height"));
-                        meta.hasVideo = binClip->hasVideo();
-                        meta.hasAudio = binClip->hasAudio();
-                    }
-                }
-                meta.valid = true;
-                return meta;
-            });
-
-            // Set project context (AE thisComp equivalent)
-            {
-                const auto &profile = pCore->getCurrentProfile();
-                int projWidth = profile->width();
-                int projHeight = profile->height();
-                double pixelAspect = profile->sar();
-                QString projName = pCore->currentDoc()->url().fileName();
-                QString projFullPath = pCore->currentDoc()->url().toLocalFile();
-                int numVideoTracks = timeline->getTracksIds(false).size();
-                int numAudioTracks = timeline->getTracksIds(true).size();
-                int numTracks = numVideoTracks + numAudioTracks;
-                double timelineDuration = static_cast<double>(timeline->duration()) / fps;
-                ExpressionCache::instance().setProjectContext(projWidth, projHeight, fps, timelineDuration, pixelAspect, projName, projFullPath, numTracks,
-                                                              0.0);
-            }
-        }
-
-        // Set up thisEffect.param() resolver — reads other params from this same effect
-        {
-            // Capture m_params by reference (safe: we're synchronous within setExpression)
-            auto &params = m_params;
-            auto *asset = m_asset.get();
-            ExpressionCache::instance().setEffectResolver([&params, &paramName, asset](const QString &refParamName) -> double {
-                // Prevent self-reference
-                if (refParamName == paramName) return 0.0;
-                auto refIt = params.find(refParamName);
-                if (refIt == params.end()) return 0.0;
-                // If the referenced param has an expression, return its base value
-                if (!refIt->second.expression.isEmpty() && refIt->second.expressionBaseValue.isValid()) {
-                    return refIt->second.expressionBaseValue.toDouble();
-                }
-                // For animated/keyframe params, read the actual MLT value
-                if (refIt->second.type == ParamType::KeyframeParam && asset) {
-                    int refIn = asset->get_int("in");
-                    return asset->anim_get_double(refParamName.toUtf8().constData(), refIn, -1);
-                }
-                return refIt->second.value.toDouble();
-            });
-        }
-
-        // Set up image sampler if expression uses sampleImage()
-        if (ExpressionEngine::usesImage(expression) && timeline && m_ownerId.type == KdenliveObjectType::TimelineClip) {
-            QString binId = timeline->getClipBinId(m_ownerId.itemId);
-            if (!binId.isEmpty()) {
-                auto binClip = pCore->projectItemModel()->getClipByBinID(binId);
-                if (binClip) {
-                    QString sourcePath = binClip->clipUrl();
-                    if (!sourcePath.isEmpty()) {
-                        // Create a producer at project resolution for pixel-accurate sampling
-                        auto profile = std::make_shared<Mlt::Profile>(pCore->getCurrentProfilePath().toUtf8().constData());
-                        auto prod = std::make_shared<Mlt::Producer>(*profile, sourcePath.toUtf8().constData());
-
-                        if (prod->is_valid()) {
-                            // Attach color conversion filters for correct RGBA output
-                            Mlt::Filter scaler(*profile, "swscale");
-                            Mlt::Filter converter(*profile, "avcolor_space");
-                            prod->attach(scaler);
-                            prod->attach(converter);
-
-                            int projWidth = profile->width();
-                            int projHeight = profile->height();
-                            int clipIn = in;
-
-                            // Per-frame image cache to avoid re-decoding within same frame.
-                            // NOT thread-safe — only safe because baking is single-threaded
-                            // under ExpressionCache mutex.
-                            struct ImageCache
-                            {
-                                int sourceFrame = -1;
-                                std::unique_ptr<Mlt::Frame> mltFrame;
-                                const uchar *pixels = nullptr;
-                                int width = 0;
-                                int height = 0;
-                            };
-                            auto imgCache = std::make_shared<ImageCache>();
-
-                            ExpressionCache::instance().setImageSampler(
-                                [prod, profile, clipIn, imgCache](int frame, double x, double y, double radius) -> std::array<double, 4> {
-                                    int sourceFrame = frame + clipIn;
-
-                                    // Load frame if not cached
-                                    if (imgCache->sourceFrame != sourceFrame) {
-                                        prod->seek(sourceFrame);
-                                        imgCache->mltFrame.reset(prod->get_frame());
-                                        if (imgCache->mltFrame && imgCache->mltFrame->is_valid()) {
-                                            mlt_image_format fmt = mlt_image_rgba;
-                                            int w = 0, h = 0;
-                                            imgCache->pixels = imgCache->mltFrame->get_image(fmt, w, h);
-                                            imgCache->width = w;
-                                            imgCache->height = h;
-                                            imgCache->sourceFrame = sourceFrame;
-                                        } else {
-                                            imgCache->pixels = nullptr;
-                                            imgCache->sourceFrame = -1;
-                                        }
-                                    }
-
-                                    if (!imgCache->pixels || imgCache->width <= 0 || imgCache->height <= 0) {
-                                        return {0.0, 0.0, 0.0, 0.0};
-                                    }
-
-                                    int w = imgCache->width;
-                                    int h = imgCache->height;
-                                    const uchar *data = imgCache->pixels;
-
-                                    // MLT mlt_image_rgba: bytes are R, G, B, A in memory order
-                                    auto samplePixel = [data, w, h](int px, int py) -> std::array<double, 4> {
-                                        px = std::clamp(px, 0, w - 1);
-                                        py = std::clamp(py, 0, h - 1);
-                                        int offset = (py * w + px) * 4;
-                                        return {data[offset] / 255.0, data[offset + 1] / 255.0, data[offset + 2] / 255.0, data[offset + 3] / 255.0};
-                                    };
-
-                                    if (radius <= 0.5) {
-                                        // Single pixel sample
-                                        return samplePixel(static_cast<int>(x), static_cast<int>(y));
-                                    }
-
-                                    // Average pixels within circular radius
-                                    int r = static_cast<int>(std::ceil(radius));
-                                    int cx = static_cast<int>(x);
-                                    int cy = static_cast<int>(y);
-                                    double sumR = 0, sumG = 0, sumB = 0, sumA = 0;
-                                    int count = 0;
-                                    double r2 = radius * radius;
-                                    for (int dy = -r; dy <= r; dy++) {
-                                        for (int dx = -r; dx <= r; dx++) {
-                                            if (dx * dx + dy * dy > r2) continue;
-                                            auto [pr, pg, pb, pa] = samplePixel(cx + dx, cy + dy);
-                                            sumR += pr;
-                                            sumG += pg;
-                                            sumB += pb;
-                                            sumA += pa;
-                                            count++;
-                                        }
-                                    }
-                                    if (count == 0) return {0.0, 0.0, 0.0, 0.0};
-                                    return {sumR / count, sumG / count, sumB / count, sumA / count};
-                                });
-
-                            // Set image dimensions as thisClip.width/height
-                            ExpressionCache::instance().setImageContext(projWidth, projHeight);
-                        }
-                    }
-                }
-            }
-        }
-
-        // Load keyframes if expression uses loopIn/loopOut
-        QVector<QPair<int, double>> exprKeyframes;
-        if (ExpressionEngine::usesKeyframes(expression) && m_keyframes) {
-            QModelIndex paramIdx = index(m_rows.indexOf(paramName), 0);
-            auto *kfModel = m_keyframes->getKeyModel(QPersistentModelIndex(paramIdx));
-            if (kfModel) {
-                for (auto kfIt = kfModel->begin(); kfIt != kfModel->end(); ++kfIt) {
-                    int kfFrame = kfIt->first.frames(fps);
-                    double val = kfIt->second.second.toDouble();
-                    exprKeyframes.append({kfFrame, val});
-                }
-            }
-        }
-
-        // Load timeline markers/guides if expression uses marker references
-        QVector<ExprMarkerData> exprMarkers;
-        if (ExpressionEngine::usesMarkers(expression) && timeline) {
-            auto guideModel = timeline->getGuideModel();
-            if (guideModel) {
-                QList<CommentedTime> allMarkers = guideModel->getAllMarkers();
-                for (const auto &m : allMarkers) {
-                    // Convert timeline-absolute frame to clip-relative seconds
-                    int markerFrame = m.time().frames(fps);
-                    double markerTime = static_cast<double>(markerFrame - in) / fps;
-                    double markerDuration = m.duration().seconds();
-                    exprMarkers.append({markerTime, m.comment(), markerDuration});
-                }
-            }
-        }
-
-        // Path expression branch: Roto_spline params with createPath()
-        if (it->second.type == ParamType::Roto_spline && ExpressionEngine::usesPath(expression)) {
-            QString bakedJson = ExpressionCache::instance().bakePath(expression, in, out, fps, clipDuration, clipPosition, clipDurationFrames, clipName,
-                                                                     trackIndex, audioPeakBoth, audioPeakLeft, audioPeakRight, exprMarkers);
-
-            ExpressionCache::instance().clearClipResolver();
-            ExpressionCache::instance().clearClipByIndexResolver();
-            ExpressionCache::instance().clearClipMetadataResolver();
-            ExpressionCache::instance().clearEffectResolver();
-            ExpressionCache::instance().clearProjectContext();
-
-            if (!bakedJson.isEmpty()) {
-                m_asset->set("spline", bakedJson.toUtf8().constData());
-                Q_EMIT modelChanged();
-                if (!m_isAudio) {
-                    pCore->refreshProjectItem(m_ownerId);
-                    pCore->invalidateItem(m_ownerId);
-                }
-            }
-            return;
-        }
-
-        QString bakedAnim = ExpressionCache::instance().bake(expression, in, out, fps, clipDuration, baseValue, 0, audioPeakBoth, audioPeakLeft, audioPeakRight,
-                                                             clipPosition, clipDurationFrames, clipName, trackIndex, exprKeyframes, exprMarkers);
-
-        // Clear resolvers after baking
-        ExpressionCache::instance().clearClipResolver();
-        ExpressionCache::instance().clearClipByIndexResolver();
-        ExpressionCache::instance().clearClipMetadataResolver();
-        ExpressionCache::instance().clearEffectResolver();
-        ExpressionCache::instance().clearImageSampler();
-        ExpressionCache::instance().clearImageContext();
-        ExpressionCache::instance().clearProjectContext();
-
-        if (!bakedAnim.isEmpty()) {
-            m_asset->set(paramName.toUtf8().constData(), bakedAnim.toUtf8().constData());
-            Q_EMIT modelChanged();
-            if (!m_isAudio) {
-                pCore->refreshProjectItem(m_ownerId);
-                pCore->invalidateItem(m_ownerId);
-            }
-        }
-    }
-}
-
-QString AssetParameterModel::getExpression(const QString &paramName) const
-{
-    auto it = m_params.find(paramName);
-    if (it == m_params.end()) return {};
-    return it->second.expression;
-}
-
-void AssetParameterModel::clearExpression(const QString &paramName)
-{
-    auto it = m_params.find(paramName);
-    if (it != m_params.end() && it->second.expressionBaseValue.isValid()) {
-        // Restore the original value to MLT before clearing expression
-        QString restoreValue = it->second.expressionBaseValue.toString();
-        it->second.value = it->second.expressionBaseValue;
-        it->second.expressionBaseValue = QVariant(); // clear snapshot
-        it->second.expression.clear();
-        // Clear persisted MLT properties
-        m_asset->clear(QStringLiteral("kdenlive:expr.%1").arg(paramName).toUtf8().constData());
-        m_asset->clear(QStringLiteral("kdenlive:exprbase.%1").arg(paramName).toUtf8().constData());
-        m_asset->clear(QStringLiteral("kdenlive:exprtmpl.%1").arg(paramName).toUtf8().constData());
-        Q_EMIT expressionChanged(paramName, QString());
-        QModelIndex idx = index(m_rows.indexOf(paramName), 0);
-        if (idx.isValid()) {
-            Q_EMIT dataChanged(idx, idx, {ExpressionRole, ExpressionActiveRole, ExpressionBaseValueRole});
-        }
-
-        if (it->second.type == ParamType::Roto_spline) {
-            // For roto-spline, restore the base spline JSON to the "spline" property
-            m_asset->set("spline", restoreValue.toUtf8().constData());
-        } else {
-            m_asset->set(paramName.toUtf8().constData(), restoreValue.toUtf8().constData());
-        }
-
-        Q_EMIT modelChanged();
-        if (!m_isAudio) {
-            pCore->refreshProjectItem(m_ownerId);
-            pCore->invalidateItem(m_ownerId);
-        }
-    } else {
-        setExpression(paramName, QString());
-    }
-}
-
-bool AssetParameterModel::hasExpression(const QString &paramName) const
-{
-    auto it = m_params.find(paramName);
-    if (it == m_params.end()) return false;
-    return !it->second.expression.isEmpty();
-}
-
-// ── Expression base value ────────────────────────────────────────────
-
-void AssetParameterModel::setExpressionBaseValue(const QString &paramName, double baseValue)
-{
-    auto it = m_params.find(paramName);
-    if (it == m_params.end()) return;
-    it->second.expressionBaseValue = baseValue;
-    // Persist to MLT filter
-    QString baseProp = QStringLiteral("kdenlive:exprbase.%1").arg(paramName);
-    m_asset->set(baseProp.toUtf8().constData(), QString::number(baseValue, 'g', 15).toUtf8().constData());
-    QModelIndex idx = index(m_rows.indexOf(paramName), 0);
-    if (idx.isValid()) {
-        Q_EMIT dataChanged(idx, idx, {ExpressionBaseValueRole});
-    }
-    // Re-bake the expression with the new base value
-    if (!it->second.expression.isEmpty()) {
-        setExpression(paramName, it->second.expression);
-    }
-}
-
-double AssetParameterModel::getExpressionBaseValue(const QString &paramName) const
-{
-    auto it = m_params.find(paramName);
-    if (it == m_params.end()) return 0.0;
-    if (it->second.expressionBaseValue.isValid()) {
-        return it->second.expressionBaseValue.toDouble();
-    }
-    // For animated/keyframe params, read from KeyframeModel (authoritative slider state).
-    if (it->second.type == ParamType::KeyframeParam) {
-        int in = m_asset->get_int("in");
-        if (in <= 0) in = pCore->getItemIn(m_ownerId);
-        if (m_keyframes) {
-            QModelIndex paramIdx = index(m_rows.indexOf(paramName), 0);
-            if (paramIdx.isValid()) {
-                double kfVal = m_keyframes->getInterpolatedValue(in, QPersistentModelIndex(paramIdx)).toDouble();
-                if (kfVal != 0.0) return kfVal;
-            }
-        }
-        // Fallback to MLT / model cache
-        double animVal = m_asset->anim_get_double(paramName.toUtf8().constData(), in, -1);
-        if (animVal != 0.0) return animVal;
-        double staticVal = m_asset->get_double(paramName.toUtf8().constData());
-        if (staticVal != 0.0) return staticVal;
-        return it->second.value.toDouble();
-    }
-    return it->second.value.toDouble();
-}
-
-// ── Expression template linking ─────────────────────────────────────
-
-void AssetParameterModel::setExpressionTemplateLink(const QString &paramName, const QString &templateId)
-{
-    auto it = m_params.find(paramName);
-    if (it == m_params.end()) return;
-    it->second.expressionTemplateId = templateId;
-    // Persist to MLT filter
-    QString tmplProp = QStringLiteral("kdenlive:exprtmpl.%1").arg(paramName);
-    if (templateId.isEmpty()) {
-        m_asset->clear(tmplProp.toUtf8().constData());
-    } else {
-        m_asset->set(tmplProp.toUtf8().constData(), templateId.toUtf8().constData());
-    }
-    Q_EMIT expressionTemplateLinkChanged(paramName, templateId);
-    QModelIndex idx = index(m_rows.indexOf(paramName), 0);
-    if (idx.isValid()) {
-        Q_EMIT dataChanged(idx, idx, {ExpressionTemplateLinkRole});
-    }
-}
-
-QString AssetParameterModel::getExpressionTemplateLink(const QString &paramName) const
-{
-    auto it = m_params.find(paramName);
-    if (it == m_params.end()) return {};
-    return it->second.expressionTemplateId;
-}
-
-bool AssetParameterModel::hasExpressionTemplateLink(const QString &paramName) const
-{
-    auto it = m_params.find(paramName);
-    if (it == m_params.end()) return false;
-    return !it->second.expressionTemplateId.isEmpty();
-}
-
-void AssetParameterModel::restoreExpressionsFromFilter()
-{
-    for (const QString &paramName : m_rows) {
-        auto it = m_params.find(paramName);
-        if (it == m_params.end()) continue;
-
-        QByteArray exprKey = QStringLiteral("kdenlive:expr.%1").arg(paramName).toUtf8();
-        if (!m_asset->property_exists(exprKey.constData())) continue;
-
-        QString expr = QString::fromUtf8(m_asset->get(exprKey.constData()));
-        if (expr.isEmpty()) continue;
-
-        // Restore base value FIRST (before expression, to avoid snapshot overwrite)
-        QByteArray baseKey = QStringLiteral("kdenlive:exprbase.%1").arg(paramName).toUtf8();
-        if (m_asset->property_exists(baseKey.constData())) {
-            it->second.expressionBaseValue = m_asset->get_double(baseKey.constData());
-        }
-
-        // Restore expression text (no baking — baked animation is already in MLT)
-        it->second.expression = expr;
-
-        // Restore template link
-        QByteArray tmplKey = QStringLiteral("kdenlive:exprtmpl.%1").arg(paramName).toUtf8();
-        if (m_asset->property_exists(tmplKey.constData())) {
-            it->second.expressionTemplateId = QString::fromUtf8(m_asset->get(tmplKey.constData()));
-        }
-
-        // Restore per-component rect expressions (kdenlive:expr.{param}.0 through .4)
-        for (int c = 0; c < 5; c++) {
-            QByteArray compExprKey = QStringLiteral("kdenlive:expr.%1.%2").arg(paramName).arg(c).toUtf8();
-            if (!m_asset->property_exists(compExprKey.constData())) continue;
-            QString compExpr = QString::fromUtf8(m_asset->get(compExprKey.constData()));
-            if (compExpr.isEmpty()) continue;
-            it->second.componentExpressions[c] = compExpr;
-
-            QByteArray compBaseKey = QStringLiteral("kdenlive:exprbase.%1.%2").arg(paramName).arg(c).toUtf8();
-            if (m_asset->property_exists(compBaseKey.constData())) {
-                it->second.componentExpressionBaseValues[c] = m_asset->get_double(compBaseKey.constData());
-            }
-        }
-        // Restore full rect animation backup
-        QByteArray rectBackupKey = QStringLiteral("kdenlive:exprbase.%1.-1").arg(paramName).toUtf8();
-        if (m_asset->property_exists(rectBackupKey.constData())) {
-            it->second.componentExpressionBaseValues[-1] = QString::fromUtf8(m_asset->get(rectBackupKey.constData()));
-        }
-
-        // Notify UI so the [fx] icon reflects the active expression state
-        int row = static_cast<int>(std::distance(m_rows.begin(), std::find(m_rows.begin(), m_rows.end(), paramName)));
-        if (row >= 0 && row < static_cast<int>(m_rows.size())) {
-            QModelIndex idx = index(row, 0);
-            Q_EMIT dataChanged(idx, idx, {ExpressionRole, ExpressionActiveRole, ExpressionBaseValueRole});
-        }
-    }
-}
-
-// ── AnimatedRect per-component expressions ──────────────────────────
-
-void AssetParameterModel::setRectComponentExpression(const QString &paramName, int componentIndex, const QString &expression)
-{
-    auto it = m_params.find(paramName);
-    if (it == m_params.end()) return;
-    if (componentIndex < 0 || componentIndex > 4) return;
-
-    // On first component expression: backup full rect animation for later restore
-    if (!it->second.componentExpressionBaseValues.contains(-1)) {
-        QString fullAnim = QString::fromUtf8(m_asset->get(paramName.toUtf8().constData()));
-        it->second.componentExpressionBaseValues[-1] = fullAnim;
-        QString backupProp = QStringLiteral("kdenlive:exprbase.%1.-1").arg(paramName);
-        m_asset->set(backupProp.toUtf8().constData(), fullAnim.toUtf8().constData());
-    }
-
-    // Snapshot component base value at clip in-point
-    if (!it->second.componentExpressionBaseValues.contains(componentIndex)) {
-        int snapIn = m_asset->get_int("in");
-        if (snapIn <= 0) snapIn = pCore->getItemIn(m_ownerId);
-        mlt_rect rect = m_asset->anim_get_rect(paramName.toUtf8().constData(), snapIn, -1);
-        double baseVal = 0.0;
-        switch (componentIndex) {
-        case 0:
-            baseVal = rect.x;
-            break;
-        case 1:
-            baseVal = rect.y;
-            break;
-        case 2:
-            baseVal = rect.w;
-            break;
-        case 3:
-            baseVal = rect.h;
-            break;
-        case 4:
-            baseVal = rect.o;
-            break;
-        }
-        it->second.componentExpressionBaseValues[componentIndex] = baseVal;
-        QString baseProp = QStringLiteral("kdenlive:exprbase.%1.%2").arg(paramName).arg(componentIndex);
-        m_asset->set(baseProp.toUtf8().constData(), QString::number(baseVal, 'g', 15).toUtf8().constData());
-    }
-
-    // Store expression
-    it->second.componentExpressions[componentIndex] = expression;
-
-    // Persist to MLT
-    QString exprProp = QStringLiteral("kdenlive:expr.%1.%2").arg(paramName).arg(componentIndex);
-    if (expression.isEmpty()) {
-        m_asset->clear(exprProp.toUtf8().constData());
-    } else {
-        m_asset->set(exprProp.toUtf8().constData(), expression.toUtf8().constData());
-    }
-
-    // Bake all active component expressions into composite rect
-    bakeRectExpressions(paramName);
-}
-
-QString AssetParameterModel::getRectComponentExpression(const QString &paramName, int componentIndex) const
-{
-    auto it = m_params.find(paramName);
-    if (it == m_params.end()) return {};
-    return it->second.componentExpressions.value(componentIndex);
-}
-
-void AssetParameterModel::clearRectComponentExpression(const QString &paramName, int componentIndex)
-{
-    auto it = m_params.find(paramName);
-    if (it == m_params.end()) return;
-
-    it->second.componentExpressions.remove(componentIndex);
-    it->second.componentExpressionBaseValues.remove(componentIndex);
-
-    // Clear MLT props
-    m_asset->clear(QStringLiteral("kdenlive:expr.%1.%2").arg(paramName).arg(componentIndex).toUtf8().constData());
-    m_asset->clear(QStringLiteral("kdenlive:exprbase.%1.%2").arg(paramName).arg(componentIndex).toUtf8().constData());
-
-    if (it->second.componentExpressions.isEmpty()) {
-        // No component expressions remain — restore full rect animation from backup
-        QVariant backup = it->second.componentExpressionBaseValues.value(-1);
-        it->second.componentExpressionBaseValues.clear();
-        m_asset->clear(QStringLiteral("kdenlive:exprbase.%1.-1").arg(paramName).toUtf8().constData());
-
-        if (backup.isValid() && !backup.toString().isEmpty()) {
-            m_asset->set(paramName.toUtf8().constData(), backup.toString().toUtf8().constData());
-        }
-
-        Q_EMIT modelChanged();
-        if (!m_isAudio) {
-            pCore->refreshProjectItem(m_ownerId);
-            pCore->invalidateItem(m_ownerId);
-        }
-    } else {
-        // Still have other component expressions, re-bake
-        bakeRectExpressions(paramName);
-    }
-}
-
-bool AssetParameterModel::hasRectComponentExpression(const QString &paramName) const
-{
-    auto it = m_params.find(paramName);
-    if (it == m_params.end()) return false;
-    return !it->second.componentExpressions.isEmpty();
-}
-
-double AssetParameterModel::getRectComponentBaseValue(const QString &paramName, int componentIndex) const
-{
-    auto it = m_params.find(paramName);
-    if (it == m_params.end()) return 0.0;
-    QVariant val = it->second.componentExpressionBaseValues.value(componentIndex);
-    if (val.isValid()) return val.toDouble();
-
-    // Fallback: read from MLT animation at clip in-point
-    int in = m_asset->get_int("in");
-    if (in <= 0) in = pCore->getItemIn(m_ownerId);
-    mlt_rect rect = m_asset->anim_get_rect(paramName.toUtf8().constData(), in, -1);
-    switch (componentIndex) {
-    case 0:
-        return rect.x;
-    case 1:
-        return rect.y;
-    case 2:
-        return rect.w;
-    case 3:
-        return rect.h;
-    case 4:
-        return rect.o;
-    default:
-        return 0.0;
-    }
-}
-
-void AssetParameterModel::bakeRectExpressions(const QString &paramName)
-{
-    auto it = m_params.find(paramName);
-    if (it == m_params.end()) return;
-
-    int in = m_asset->get_int("in");
-    int out = m_asset->get_int("out");
-    if (out <= 0) {
-        in = pCore->getItemIn(m_ownerId);
-        out = in + pCore->getItemDuration(m_ownerId) - 1;
-    }
-    double fps = pCore->getCurrentFps();
-    double clipDuration = static_cast<double>(out - in + 1) / fps;
-
-    // Gather clip metadata
-    int clipPosition = 0;
-    int clipDurationFrames = out - in + 1;
-    QString clipName;
-    int trackIndex = 0;
-    if (m_ownerId.type == KdenliveObjectType::TimelineClip) {
-        clipPosition = pCore->getItemPosition(m_ownerId);
-        int trackId = pCore->getItemTrack(m_ownerId);
-        auto timeline = pCore->projectManager()->getTimeline();
-        if (timeline) {
-            clipName = timeline->getClipName(m_ownerId.itemId);
-            trackIndex = timeline->getTrackPosition(trackId);
-        }
-    }
-
-    // Use the backup animation (before any expression baking) as rect source
-    // Parse it into a temporary Mlt::Properties for anim_get_rect
-    QString baseAnim = it->second.componentExpressionBaseValues.value(-1).toString();
-    Mlt::Properties tempProps;
-    if (!baseAnim.isEmpty()) {
-        tempProps.anim_set("rect", baseAnim.toUtf8().constData(), 0, out - in + 1);
-    }
-
-    QByteArray output;
-    output.reserve((out - in + 1) * 40);
-
-    for (int f = in; f <= out; f++) {
-        // Get base rect values (from original animation or defaults)
-        mlt_rect rect;
-        if (!baseAnim.isEmpty()) {
-            rect = tempProps.anim_get_rect("rect", f - in, out - in + 1);
-        } else {
-            rect = m_asset->anim_get_rect(paramName.toUtf8().constData(), f, -1);
-        }
-
-        // Override each component that has an active expression
-        for (auto compIt = it->second.componentExpressions.constBegin(); compIt != it->second.componentExpressions.constEnd(); ++compIt) {
-            int comp = compIt.key();
-            const QString &expr = compIt.value();
-            if (expr.isEmpty()) continue;
-
-            double baseVal = it->second.componentExpressionBaseValues.value(comp).toDouble();
-            double time = static_cast<double>(f - in) / fps;
-            int relFrame = f - in;
-
-            // Load audio if needed
-            QVector<float> audioPeakBoth, audioPeakLeft, audioPeakRight;
-            if (ExpressionEngine::usesAudio(expr)) {
-                ExpressionCache::loadTimelineAudioForRange(in, out, fps, audioPeakBoth, audioPeakLeft, audioPeakRight);
-            }
-
-            auto [value, error] = ExpressionCache::instance().evaluateAtFrame(expr, time, relFrame, clipDuration, fps, baseVal, 0, audioPeakBoth, audioPeakLeft,
-                                                                              audioPeakRight, clipPosition, clipDurationFrames, clipName, trackIndex);
-
-            if (error.isEmpty()) {
-                switch (comp) {
-                case 0:
-                    rect.x = value;
-                    break;
-                case 1:
-                    rect.y = value;
-                    break;
-                case 2:
-                    rect.w = value;
-                    break;
-                case 3:
-                    rect.h = value;
-                    break;
-                case 4:
-                    rect.o = value;
-                    break;
-                }
-            }
-        }
-
-        // Append frame to output: "frame=X Y W H opacity"
-        if (f > in) output.append(';');
-        char buf[128];
-        int n = std::snprintf(buf, sizeof(buf), "%d=%g %g %g %g %g", f - in, rect.x, rect.y, rect.w, rect.h, rect.o);
-        output.append(buf, n);
-    }
-
-    if (!output.isEmpty()) {
-        m_asset->set(paramName.toUtf8().constData(), output.constData());
-        Q_EMIT modelChanged();
-        if (!m_isAudio) {
-            pCore->refreshProjectItem(m_ownerId);
-            pCore->invalidateItem(m_ownerId);
-        }
-    }
+    return m_isAudio;
 }

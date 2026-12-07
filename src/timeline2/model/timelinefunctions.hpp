@@ -15,6 +15,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <unordered_map>
 
 #include <QDir>
+#include <QSize>
 
 class TimelineItemModel;
 
@@ -54,15 +55,16 @@ struct TimelineFunctions
     static QString copyClips(const std::shared_ptr<TimelineItemModel> &timeline, const std::unordered_set<int> &itemIds, int mainClip = -1);
 
     /** @brief Paste the clips as described by the string. Returns true on success*/
-    static bool pasteClips(const std::shared_ptr<TimelineItemModel> &timeline, const QString &pasteString, int trackId, int position);
+    static bool pasteClips(const std::shared_ptr<TimelineItemModel> &timeline, const QString &pasteString, int trackId, int position,
+                           QString historyText = QString(), bool select = false);
     static bool pasteClips(const std::shared_ptr<TimelineItemModel> &timeline, const QString &pasteString, int trackId, int position, Fun &undo, Fun &redo,
-                           int inPos = 0, int duration = -1);
+                           int inPos = 0, int duration = -1, bool select = false);
     static bool pasteClipsWithUndo(const std::shared_ptr<TimelineItemModel> &timeline, const QString &pasteString, int trackId, int position, Fun &undo,
                                    Fun &redo);
     static bool pasteTimelineClips(const std::shared_ptr<TimelineItemModel> &timeline, const QDomDocument &copiedItems, int position, int inPos = 0,
                                    int duration = -1);
     static bool pasteTimelineClips(const std::shared_ptr<TimelineItemModel> &timeline, QDomDocument copiedItems, int position, Fun &timeline_undo,
-                                   Fun &timeline_redo, bool pushToStack, int inPos = 0, int duration = -1);
+                                   Fun &timeline_redo, bool pushToStack, int inPos = 0, int duration = -1, bool select = false);
 
     /** @brief Request the addition of multiple clips to the timeline
      * If the addition of any of the clips fails, the entire operation is undone.
@@ -91,6 +93,19 @@ struct TimelineFunctions
     */
     static bool requestDeleteAllBlanksFrom(const std::shared_ptr<TimelineItemModel> &timeline, int trackId, int position);
 
+    /** @brief Adds guide markers at the start of every gap between clips on video tracks
+        @returns true if at least one gap marker was added
+        @param timeline TimelineItemModel to scan for gaps
+    */
+    static bool addMarkersAtGaps(const std::shared_ptr<TimelineItemModel> &timeline);
+
+    /** @brief Adds guide markers at the start of every gap between clips on a specific track
+        @returns true if at least one gap marker was added
+        @param timeline TimelineItemModel to scan for gaps
+        @param trackId Id of the track to scan for gaps
+    */
+    static bool addMarkersAtGapsOnTrack(const std::shared_ptr<TimelineItemModel> &timeline, int trackId);
+
     /** @brief This function will delete all clips on the given track after the given position
         @returns true on success, false otherwise
         @param trackId id of the track to search in
@@ -115,6 +130,11 @@ struct TimelineFunctions
      */
     static bool requestSpacerEndOperation(const std::shared_ptr<TimelineItemModel> &timeline, int itemId, int startPosition, int endPosition, int affectedTrack,
                                           int moveGuidesPosition, Fun &undo, Fun &redo, bool pushUndo = true);
+    /** @brief Reverts the changes of requestSpacerStartOperation (snap point, selection, temporarily ungrouped items) when the operation is abandoned
+        without calling requestSpacerEndOperation
+        @see requestSpacerStartOperation
+     */
+    static void cancelSpacerOperation(const std::shared_ptr<TimelineItemModel> &timeline);
     static bool extractZone(const std::shared_ptr<TimelineItemModel> &timeline, const QVector<int> &tracks, QPoint zone, bool liftOnly, int clipToUnGroup = -1,
                             std::unordered_set<int> clipsToRegroup = {});
     static bool extractZoneWithUndo(const std::shared_ptr<TimelineItemModel> &timeline, const QVector<int> &tracks, QPoint zone, bool liftOnly,
@@ -137,13 +157,8 @@ struct TimelineFunctions
     static void showClipKeyframes(const std::shared_ptr<TimelineItemModel> &timeline, int clipId, bool value);
     static void showCompositionKeyframes(const std::shared_ptr<TimelineItemModel> &timeline, int compoId, bool value);
 
-    /** @brief If the clip is activated, disable, otherwise enable
-     * @param timeline: pointer to the timeline that we modify
-     * @param clipId: Id of the clip to modify
-     * @param status: target status of the clip
-     This function creates an undo object and returns true on success
-     */
-    static bool switchEnableState(const std::shared_ptr<TimelineItemModel> &timeline, std::unordered_set<int> selection);
+    /** @brief Set all selected clips to the same enabled state in one undoable operation. */
+    static bool setClipsEnabled(const std::shared_ptr<TimelineItemModel> &timeline, const std::unordered_set<int> &selection, bool enabled);
     /** @brief change the clip state and accumulates for undo/redo
      */
     static bool changeClipState(const std::shared_ptr<TimelineItemModel> &timeline, int clipId, PlaylistState::ClipState status, Fun &undo, Fun &redo);
@@ -151,7 +166,8 @@ struct TimelineFunctions
     static bool requestSplitAudio(const std::shared_ptr<TimelineItemModel> &timeline, int clipId, QList<int> targetTracks);
     static bool requestSplitVideo(const std::shared_ptr<TimelineItemModel> &timeline, int clipId, int videoTarget);
     static void setCompositionATrack(const std::shared_ptr<TimelineItemModel> &timeline, int cid, int aTrack);
-    static QStringList enableMultitrackView(const std::shared_ptr<TimelineItemModel> &timeline, bool enable, bool refresh);
+    static bool setCompositionATrack(const std::shared_ptr<TimelineItemModel> &timeline, int cid, int aTrack, Fun &undo, Fun &redo, bool pushUndo);
+    static QStringList enableMultitrackView(const std::shared_ptr<TimelineItemModel> &timeline, bool enable, bool refresh, const QSize &monitorSize = QSize());
     static void saveTimelineSelection(const std::shared_ptr<TimelineItemModel> &timeline, const std::unordered_set<int> &selection, const QDir &targetDir,
                                       int duration);
     /** @brief returns the number of same type tracks between 2 tracks
@@ -176,5 +192,7 @@ struct TimelineFunctions
     static int spacerMaxPos();
 
 private:
+    /** @brief Puts back the items that requestSpacerStartOperation removed from their groups */
+    static void restoreSpacerUngroupedItems(const std::shared_ptr<TimelineItemModel> &timeline);
     static bool getUsedTracks(const QDomNodeList &clips, const QDomNodeList &compositions, int masterSourceTrack, int &topAudioMirror, TimelineTracksInfo &allTracks, QList<int> &singleAudioTracks, std::unordered_map<int, int> &audioMirrors);
 };

@@ -6,7 +6,6 @@
 */
 
 #include "whisperdownload.h"
-#include "core.h"
 #include "kdenlivesettings.h"
 
 #include <KIO/Global>
@@ -75,12 +74,13 @@ WhisperDownload::WhisperDownload(SpeechToText *engine, const QString &modelName,
     if (!m_modelToInstall.isEmpty()) {
         m_lw->setEnabled(false);
     }
-    connect(this, &WhisperDownload::itemMatch, [this](const QString hash, bool match) {
+    // itemMatch is emitted from a worker thread, the context object makes this run on the GUI thread
+    connect(this, &WhisperDownload::itemMatch, this, [this](const QString hash, bool match) {
         for (int i = 0; i < m_lw->count(); i++) {
             auto *item = m_lw->item(i);
             if (item->data(WPUrlRole).toString().contains(hash)) {
                 if (match) {
-                    item->setData(WPInstalledRole, 1);
+                    item->setData(WPInstalledRole, InstallStatus::Installed);
                     item->setIcon(QIcon::fromTheme(QStringLiteral("task-process-4")));
                     if (!m_modelToInstall.isEmpty() && item->data(WPModelNameRole).toString() == m_modelToInstall) {
                         // We are done, exit
@@ -95,6 +95,19 @@ WhisperDownload::WhisperDownload(SpeechToText *engine, const QString &modelName,
         }
         updateDownloadButton(m_lw->currentRow());
     });
+}
+
+WhisperDownload::~WhisperDownload()
+{
+    // The hash check workers use this object, it must outlive them however the dialog was closed
+    waitForHashChecks();
+}
+
+void WhisperDownload::waitForHashChecks()
+{
+    m_hashChecks.waitForFinished();
+    // The results are queued for this thread and would be lost with the dialog, but a mismatch must still delete the model
+    QCoreApplication::sendPostedEvents(this, QEvent::MetaCall);
 }
 
 void WhisperDownload::installFeedback(const QString &feedback)
@@ -118,13 +131,13 @@ void WhisperDownload::updateDownloadButton(int ix)
         return;
     }
     int installStatus = item->data(WPInstalledRole).toInt();
-    if (installStatus == -1) {
+    if (installStatus == InstallStatus::Downloading) {
         // We are already downloading this one
         m_bd->setIcon(QIcon::fromTheme("dialog-cancel"));
         m_bd->setText(i18n("Abort downloads"));
     } else {
         m_bd->setEnabled(true);
-        if (installStatus == 1) {
+        if (installStatus == InstallStatus::Installed) {
             m_bd->setIcon(QIcon::fromTheme("edit-delete-remove"));
             m_bd->setText(i18n("Remove model"));
         } else {
@@ -140,10 +153,10 @@ void WhisperDownload::downloadModel()
     if (item == nullptr) {
         return;
     }
-    if (item->data(WPInstalledRole).toInt() == 0) {
+    if (item->data(WPInstalledRole).toInt() == InstallStatus::NotInstalled) {
         // Start download
         m_mw->setVisible(false);
-        item->setData(WPInstalledRole, -1);
+        item->setData(WPInstalledRole, InstallStatus::Downloading);
         const QString modelName = item->data(WPModelNameRole).toString();
         const QString url = item->data(WPUrlRole).toString();
         QStringList args = {QStringLiteral("task=download"), QStringLiteral("model=%1").arg(modelName),
@@ -151,18 +164,28 @@ void WhisperDownload::downloadModel()
         m_downloadProgress = 0;
         item->setIcon(QIcon::fromTheme(QStringLiteral("task-process-1")));
         m_engine->runConcurrentScript(QStringLiteral("whisper/whisperquery.py"), args, true);
-        m_downloadGroup->setVisible(true);
         updateDownloadButton(m_lw->row(item));
-    } else if (item->data(WPInstalledRole).toInt() == 1) {
+    } else if (item->data(WPInstalledRole).toInt() == InstallStatus::Installed) {
         // Remove model
         deleteModel(m_lw->row(item));
-    } else if (item->data(WPInstalledRole).toInt() == -1) {
+    } else if (item->data(WPInstalledRole).toInt() == InstallStatus::Downloading) {
         // Abort download
         Q_EMIT m_engine->abortScript();
-        // Remove model
-        deleteModel(m_lw->row(item));
+        // Remove downloading models
         m_downloadProgress = 0;
+        for (int i = 0; i < m_lw->count(); i++) {
+            auto item = m_lw->item(i);
+            if (item->data(WPInstalledRole).toInt() == InstallStatus::Downloading) {
+                deleteModel(i);
+            }
+        }
     }
+    QTimer::singleShot(100, this, &WhisperDownload::checkDownloads);
+}
+
+void WhisperDownload::checkDownloads()
+{
+    m_downloadGroup->setVisible(m_engine->hasRunningJobs());
 }
 
 void WhisperDownload::deleteModel(int row)
@@ -179,7 +202,7 @@ void WhisperDownload::deleteModel(int row)
     const QString fileName = QUrl(item->data(WPUrlRole).toString()).fileName();
     const QString toRemove = modelFolder.absoluteFilePath(fileName);
     QFile::remove(toRemove);
-    item->setData(WPInstalledRole, 0);
+    item->setData(WPInstalledRole, InstallStatus::NotInstalled);
     item->setIcon(QIcon::fromTheme(QStringLiteral("task-process-0")));
     m_newModelInstalled = true;
     if (row == m_lw->currentRow()) {
@@ -263,10 +286,10 @@ void WhisperDownload::parseScriptFeedback(const QString &scriptName, const QStri
             item->setData(WPUrlRole, url);
             item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
             if (installedModels.contains(name)) {
-                item->setData(WPInstalledRole, 1);
+                item->setData(WPInstalledRole, InstallStatus::Installed);
                 item->setIcon(QIcon::fromTheme(QStringLiteral("task-process-4")));
             } else {
-                item->setData(WPInstalledRole, 0);
+                item->setData(WPInstalledRole, InstallStatus::NotInstalled);
                 item->setIcon(QIcon::fromTheme(QStringLiteral("task-process-0")));
             }
         }
@@ -306,20 +329,16 @@ void WhisperDownload::checkHashes(const QStringList modelsToCheck)
         }
     }
     if (!hashesToCheck.isEmpty()) {
-        (void)QtConcurrent::run(&WhisperDownload::processHashCheck, this, hashesToCheck);
+        m_hashChecks.addFuture(QtConcurrent::run(&WhisperDownload::processHashCheck, this, hashesToCheck));
     }
 }
 
 void WhisperDownload::processHashCheck(QMap<QString, QString> hashesToCheck)
 {
-    QMutexLocker lock(&m_closeMutex);
     QMapIterator<QString, QString> i(hashesToCheck);
     while (i.hasNext()) {
         i.next();
         QFile info(i.key());
-        if (m_requestClose) {
-            return;
-        }
         bool hashMatch = false;
         if (info.open(QFile::ReadOnly)) {
             QCryptographicHash shahash(QCryptographicHash::Sha256);
@@ -327,6 +346,9 @@ void WhisperDownload::processHashCheck(QMap<QString, QString> hashesToCheck)
             const QString calculatedHash(shahash.result().toHex());
             hashMatch = calculatedHash == i.value();
         }
+        // This is required to ensure proper order of operations on Windows - A mismatched file can be deleted as soon as the result arrives, possibly even
+        // before the worker arrives at this point.
+        info.close();
         Q_EMIT itemMatch(i.value(), hashMatch);
     }
     QMetaObject::invokeMethod(m_mw, "hide", Qt::QueuedConnection);
@@ -338,7 +360,7 @@ void WhisperDownload::scriptFinished(const QString &scriptName, const QStringLis
         if (args.contains(QLatin1String("task=list"))) {
             // Nothing
         } else if (args.contains(QLatin1String("task=download"))) {
-            m_downloadGroup->setVisible(false);
+            m_downloadGroup->setVisible(m_engine->hasRunningJobs());
             m_newModelInstalled = true;
             m_downloadProgress = 0;
             QString modelName;
@@ -371,14 +393,12 @@ void WhisperDownload::queryClose()
         Q_EMIT m_engine->abortScript();
         for (int i = 0; i < m_lw->count(); i++) {
             auto *item = m_lw->item(i);
-            if (item->data(WPInstalledRole).toInt() == -1) {
+            if (item->data(WPInstalledRole).toInt() == InstallStatus::Downloading) {
                 // Download was in progress, remove file
                 deleteModel(i);
             }
         }
     }
-    m_requestClose = true;
-    m_closeMutex.lock();
-    m_closeMutex.unlock();
+    waitForHashChecks();
     close();
 }

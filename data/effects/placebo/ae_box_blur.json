@@ -1,0 +1,40 @@
+{
+  "matchName": "ADBE Box Blur2",
+  "effectId": "ae.box_blur",
+  "displayName": "AE Box Blur",
+  "description": "GPU box blur. Simple average blur with iteration approximation.",
+  "author": "D-Ogi",
+  "category": "Blur & Sharpen",
+  "status": "implemented",
+  "shader": "//!PARAM blur_radius\n//!DESC Blur Radius\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 500.0\n10.0\n\n//!PARAM iterations\n//!DESC Iterations\n//!TYPE DYNAMIC float\n//!MINIMUM 1.0\n//!MAXIMUM 20.0\n1.0\n\n//!PARAM repeat_edge\n//!DESC Repeat Edge Pixels\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 1.0\n1.0\n\n//!HOOK MAIN\n//!BIND HOOKED\n//!DESC AE Box Blur\n\nvec4 hook() {\n    if (blur_radius < 0.5) return HOOKED_texOff(vec2(0.0));\n    float eff = blur_radius * sqrt(max(iterations, 1.0));\n    int radius = int(ceil(eff));\n    radius = min(radius, 64);\n    vec4 color = vec4(0.0);\n    float count = 0.0;\n    for (int x = -radius; x <= radius; x++) {\n        for (int y = -radius; y <= radius; y++) {\n            color += HOOKED_texOff(vec2(float(x), float(y)));\n            count += 1.0;\n        }\n    }\n    return color / count;\n}\n",
+  "params": [
+    {
+      "name": "blur_radius",
+      "displayName": "Blur Radius",
+      "type": "animated",
+      "min": 0,
+      "max": 500,
+      "default": 10,
+      "decimals": 1,
+      "suffix": ""
+    },
+    {
+      "name": "iterations",
+      "displayName": "Iterations",
+      "type": "animated",
+      "min": 1,
+      "max": 20,
+      "default": 1,
+      "decimals": 0,
+      "suffix": ""
+    },
+    {
+      "name": "repeat_edge",
+      "displayName": "Repeat Edge Pixels",
+      "type": "list",
+      "default": "1",
+      "paramlist": "0;1",
+      "paramlistdisplay": "Off,On"
+    }
+  ]
+}

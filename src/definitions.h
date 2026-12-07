@@ -8,15 +8,14 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 
 #include "utils/gentime.h"
 
-#include "kdenlive_debug.h"
-#include "mlt++/Mlt.h"
+#include "mlt++/MltAnimation.h"
 #include <QColor>
 #include <QDomElement>
 #include <QHash>
 #include <QPersistentModelIndex>
 #include <QString>
 #include <QUuid>
-#include <QtQml>
+#include <QtQmlIntegration/qqmlintegration.h>
 #include <cassert>
 #include <memory>
 
@@ -161,6 +160,7 @@ enum AssetType {
     VideoComposition,
     AudioTransition,
     VideoTransition,
+    LumaTransition,
     Text,
     Hidden = -1
 };
@@ -196,6 +196,8 @@ Q_ENUM_NS(ProducerType)
 
 enum ProjectItemType { ProjectClipType = 0, ProjectFolderType, ProjectSubclipType };
 
+enum ProjectStorageType { StoreUndefined = 0, StoreInDefaultLocation, StoreWithProjectFile, StoreInCustomFolder };
+
 enum GraphicsRectItem { AVWidget = 70000, LabelWidget, TransitionWidget, GroupWidget };
 
 namespace SpeechToTextEngine {
@@ -224,7 +226,29 @@ enum KeyframeEnum {
     CircularIn = mlt_keyframe_circular_in,
     CircularOut = mlt_keyframe_circular_out,
     ElasticIn = mlt_keyframe_elastic_in,
-    ElasticOut = mlt_keyframe_elastic_out
+    ElasticOut = mlt_keyframe_elastic_out,
+    // the other MLT interpolations, so that a value written by a script or another tool keeps its type
+    CurveTight = mlt_keyframe_smooth_tight,
+    SineIn = mlt_keyframe_sinusoidal_in,
+    SineOut = mlt_keyframe_sinusoidal_out,
+    SineInOut = mlt_keyframe_sinusoidal_in_out,
+    QuadraticIn = mlt_keyframe_quadratic_in,
+    QuadraticOut = mlt_keyframe_quadratic_out,
+    QuadraticInOut = mlt_keyframe_quadratic_in_out,
+    CubicInOut = mlt_keyframe_cubic_in_out,
+    QuarticIn = mlt_keyframe_quartic_in,
+    QuarticOut = mlt_keyframe_quartic_out,
+    QuarticInOut = mlt_keyframe_quartic_in_out,
+    QuinticIn = mlt_keyframe_quintic_in,
+    QuinticOut = mlt_keyframe_quintic_out,
+    QuinticInOut = mlt_keyframe_quintic_in_out,
+    ExponentialInOut = mlt_keyframe_exponential_in_out,
+    CircularInOut = mlt_keyframe_circular_in_out,
+    BackIn = mlt_keyframe_back_in,
+    BackOut = mlt_keyframe_back_out,
+    BackInOut = mlt_keyframe_back_in_out,
+    ElasticInOut = mlt_keyframe_elastic_in_out,
+    BounceInOut = mlt_keyframe_bounce_in_out
 };
 Q_ENUM_NS(KeyframeEnum)
 } // namespace KeyframeType
@@ -245,6 +269,10 @@ enum ProjectTool { SelectTool = 0, RazorTool = 1, SpacerTool = 2, RippleTool = 3
 Q_ENUM_NS(ProjectTool)
 } // namespace ToolType
 
+namespace SceneType {
+Q_NAMESPACE
+QML_ELEMENT
+
 enum MonitorSceneType {
     MonitorSceneNone = 0,
     MonitorSceneDefault,
@@ -255,8 +283,11 @@ enum MonitorSceneType {
     MonitorSceneTrimming,
     MonitorSplitTrack,
     MonitorSceneAutoMask,
-    MonitorSceneRotatedGeometry
+    MonitorSceneRotatedGeometry,
+    MonitorSceneAudio
 };
+Q_ENUM_NS(MonitorSceneType)
+} // namespace SceneType
 
 enum MessageType { DefaultMessage, ProcessingJobMessage, OperationCompletedMessage, InformationMessage, ErrorMessage, MltError, TooltipMessage };
 
@@ -567,7 +598,7 @@ public:
     void setEncoding(int encoding) { m_encoding = encoding; }
 
 private:
-    QString m_fontName = "Arial";
+    QString m_fontName = QStringLiteral("Arial");
     double m_fontSize = 60;
     QColor m_primaryColour = QColor(255, 255, 255, 255);
     QColor m_secondaryColour = QColor(255, 0, 0, 255);

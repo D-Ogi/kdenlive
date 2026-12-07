@@ -38,6 +38,8 @@ public:
     int groupItems(const std::unordered_set<int> &ids, Fun &undo, Fun &redo, GroupType type = GroupType::Normal, bool force = false);
 
 protected:
+    /** @brief Returns true if the given items can form an AVSplit group, i.e. they are exactly two leaves */
+    bool isValidAVSplit(const std::unordered_set<int> &ids) const;
     /* Lambda version */
     Fun groupItems_lambda(int gid, const std::unordered_set<int> &ids, GroupType type = GroupType::Normal, int parent = -1);
 
@@ -156,11 +158,16 @@ public:
     */
     bool checkConsistency(bool failOnSingleGroups = true, bool checkTimelineConsistency = false);
 
-    /** @brief Remove an item from all the groups it belongs to.
+    /** @brief Remove an item from its direct parent group. The rest of the hierarchy is left untouched.
        @param id of the groupItem
     */
     void removeFromGroup(int id);
-    bool removeFromGroup(int id, Fun &undo, Fun &redo);
+    /** @brief Undoable version of removeFromGroup. Undo puts the item back in its direct parent.
+       @param mergeSingleGroups if true, groups that are left with a single child are dissolved, up to the root.
+
+       On failure, nothing is modified and undo/redo are left untouched
+    */
+    bool removeFromGroup(int id, Fun &undo, Fun &redo, bool mergeSingleGroups = false);
 
     /** @brief change the group of a given item
        @param id of the groupItem
@@ -168,6 +175,7 @@ public:
        @param changeState when false, the grouped role for item won't be updated (for selection)
     */
     void setGroup(int id, int groupId, bool changeState = true);
+    /** @brief Undoably add an item to an existing group. Returns false if gid is not a group */
     bool addToGroup(int id, int gid, Fun &undo, Fun &redo);
 
     QString debugString();

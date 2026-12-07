@@ -7,33 +7,38 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 
 #pragma once
 
+#include "richtextshadow.h"
+
 #include <QGraphicsEffect>
 #include <QGraphicsScene>
 #include <QGraphicsSvgItem>
 #include <QGraphicsTextItem>
+#include <QPen>
 
 class MyQGraphicsEffect : public QGraphicsEffect
 {
 public:
     explicit MyQGraphicsEffect(QObject *parent = nullptr);
     void setOffset(int xOffset, int yOffset, int blur);
-    void setShadow(const QImage &image);
+    void setShadow(const QImage &image, const QPointF &origin = QPointF());
 
 protected:
     void draw(QPainter *painter) override;
+    QRectF boundingRectFor(const QRectF &sourceRect) const override;
 
 private:
     int m_xOffset{0};
     int m_yOffset{0};
     int m_blur{0};
     QImage m_shadow;
+    QPointF m_shadowOrigin;
 };
 
 class MyTextItem : public QGraphicsTextItem
 {
     Q_OBJECT
 public:
-    MyTextItem(const QString& txt, QGraphicsItem* parent = nullptr);
+    MyTextItem(const QString &txt, QGraphicsItem *parent = nullptr);
     void setAlignment(Qt::Alignment alignment);
     /** @brief returns an extended bounding containing shadow */
     QRectF boundingRect() const override;
@@ -42,24 +47,41 @@ public:
     Qt::Alignment alignment() const;
     void updateShadow(bool enabled, int blur, int xoffset, int yoffset, QColor color);
     QStringList shadowInfo() const;
+    TitlerShadowV1::Style defaultShadow() const;
+    void applyShadowProperty(int property, const QVariant &value);
     void loadShadow(const QStringList &info);
     void updateTW(bool enabled, int step, int mode, int sigma, int seed);
     QStringList twInfo() const;
     void loadTW(const QStringList &info);
     void mouseDoubleClickEvent(QGraphicsSceneMouseEvent *evt) override;
     void setTextColor(const QColor &col);
+    void setOutline(qreal width, const QColor &color);
+    void applyOutlineWidth(qreal width);
+    void applyOutlineColor(const QColor &color);
+    QPen defaultOutline() const;
+
+Q_SIGNALS:
+    // Rich text: caret/selection formatting changed.
+    void cursorFormatChanged(MyTextItem *item);
 
 protected:
     QVariant itemChange(GraphicsItemChange change, const QVariant &value) override;
     void paint(QPainter *painter, const QStyleOptionGraphicsItem *option, QWidget *w) override;
     bool sceneEvent(QEvent *event) override;
+    void mousePressEvent(QGraphicsSceneMouseEvent *event) override;
+    void mouseReleaseEvent(QGraphicsSceneMouseEvent *event) override;
 
 private:
+    bool m_richTextLayoutBusy{false}; // Rich text layout recursion guard
     Qt::Alignment m_alignment;
+    bool m_shadowEnabled{false};
+    TitlerShadowV1::Layers m_selectiveShadows;
     QPoint m_shadowOffset;
-    int m_shadowBlur;
+    int m_shadowBlur{0};
     QColor m_shadowColor;
-    QPainterPath m_path;
+    QPen m_outlinePen{Qt::NoPen};
+    qreal m_outlineMargin{0};
+    QRectF m_inkBounds;
     MyQGraphicsEffect *m_shadowEffect;
     void updateShadow();
     void blurShadow(QImage &image, int radius);
@@ -80,12 +102,17 @@ class MyRectItem : public QGraphicsRectItem
 public:
     explicit MyRectItem(QGraphicsItem *parent = nullptr);
     void setRect(const QRectF &rectangle);
+    void setCornerRadius(int cornerRadius);
+    int cornerRadius() const;
+    int normalizedCornerRadius() const;
 
 protected:
     QVariant itemChange(GraphicsItemChange change, const QVariant &value) override;
+    void paint(QPainter *painter, const QStyleOptionGraphicsItem *option, QWidget *widget = nullptr) override;
 
 private:
     QRectF m_rect;
+    int m_cornerRadius;
 };
 
 class MyEllipseItem : public QGraphicsEllipseItem
@@ -123,8 +150,8 @@ class GraphicsSceneRectMove : public QGraphicsScene
 {
     Q_OBJECT
 public:
-    explicit GraphicsSceneRectMove(int titlerVersion, QObject *parent = nullptr);
-    enum resizeModes { NoResize = 0, TopLeft, BottomLeft, TopRight, BottomRight, Left, Right, Up, Down };
+    explicit GraphicsSceneRectMove(int titlerVersion, int frameWidth, int frameHeight, QObject *parent = nullptr);
+    enum resizeModes { NoResize = 0, TopLeft, BottomLeft, TopRight, BottomRight, Left, Right, Up, Down, RadiusAdjust };
     enum TITLETOOL { TITLE_SELECT = 0, TITLE_RECTANGLE = 1, TITLE_TEXT = 2, TITLE_IMAGE = 3, TITLE_ELLIPSE = 4 };
     void setSelectedItem(QGraphicsItem *item);
     void setScale(double s);
@@ -152,9 +179,13 @@ protected:
     void wheelEvent(QGraphicsSceneWheelEvent *wheelEvent) override;
     void drawForeground(QPainter *painter, const QRectF &rect) override;
     void contextMenuEvent(QGraphicsSceneContextMenuEvent *contextMenuEvent) override;
+    void dragEnterEvent(QGraphicsSceneDragDropEvent *event) override;
+    void dragMoveEvent(QGraphicsSceneDragDropEvent *event) override;
+    void dropEvent(QGraphicsSceneDragDropEvent *event) override;
 
 private:
     void setCursor(const QCursor &);
+    QPointF getSnappedGraphicsItem(QGraphicsItem *item, QPointF moveDestination);
     double m_zoom;
     QGraphicsItem *m_selectedItem{nullptr};
     resizeModes m_resizeMode{NoResize};
@@ -164,11 +195,16 @@ private:
     TITLETOOL m_tool{TITLE_RECTANGLE};
     QPointF m_clickPoint;
     QPointF m_dragPoint;
+    int m_dragStartRadius;
     int m_fontSize;
     int m_gridSize{20};
     bool m_createdText{false};
     bool m_moveStarted{false};
     bool m_pan{false};
+    QList<QGraphicsItem *> m_lastSnapPreviews;
+    int m_frameWidth;
+    int m_frameHeight;
+    bool m_dragAllowed{false};
 
 Q_SIGNALS:
     void itemMoved();
@@ -179,4 +215,7 @@ Q_SIGNALS:
     void scalePixmap(QGraphicsItem *item, double scalex, double scaley, resizeModes resize, bool center = false);
     void actionFinished();
     void doubleClickEvent();
+    void copy();
+    void paste();
+    void addImage(const QUrl &url, const QPoint p);
 };

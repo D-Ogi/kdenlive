@@ -64,6 +64,8 @@ public:
 
     /** @brief Returns a clip from the hierarchy, given its id */
     std::shared_ptr<ProjectClip> getClipByBinID(const QString &binId) const;
+    /** @brief Returns unique source clips for bin items: subclips resolve to masters, folders and null items are ignored. */
+    static QList<std::shared_ptr<ProjectClip>> sourceClips(const QList<std::shared_ptr<AbstractProjectItem>> &items);
     /** @brief Returns existing masks for a clip */
     const QVector<MaskInfo> getClipMasks(const QString &binId) const;
     /** @brief Returns audio levels for a clip from its id */
@@ -203,7 +205,7 @@ public:
     /** @brief Request that the unused clips are deleted */
     bool requestCleanupUnused();
     /** @brief Return a list of clips unused id */
-    const QStringList getUnusedClipIds() const;
+    const QMap<QString, QString> getUnusedClipIds() const;
 
     /** @brief Request that all clips using one of the given urls are removed from the project and deleted from the hard disk*/
     bool requestTrashClips(QStringList &ids, QStringList &urls);
@@ -277,6 +279,10 @@ public:
     /** @brief Get the unique and unmutable uuid for this project clip */
     const QString getBinClipUuid(const QString &binId) const;
     const QString getBinClipIdByUuid(const QString uuid);
+    /** @brief Returns the state of a given clip: AudioOnly, VideoOnly, Disabled (Disabled means it has audio and video capabilities */
+    std::pair<PlaylistState::ClipState, ClipType::ProducerType> getClipState(int itemId) const;
+    /** @brief Parse all titles's urls to ensure relative paths */
+    void ensureRelativeTitlerPaths(const QString updatedRoot);
 
 protected:
     bool closing;
@@ -355,6 +361,7 @@ Q_SIGNALS:
     void addClipCut(const QString &, int, int);
     void resetPlayOrLoopZone(const QString &id);
     void clipRenamed(const QString &controlUuid, const QString &clipName);
+    void folderNameChanged(const QString &folderId, const QString &folderName);
     /** @brief emitted when a project clip is added / removed */
     void projectClipsModified();
 };

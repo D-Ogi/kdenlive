@@ -5,10 +5,6 @@
 
 #pragma once
 
-#include <QPainter>
-#include <QPushButton>
-#include <QStyledItemDelegate>
-
 namespace Purpose {
 class Menu;
 }
@@ -23,16 +19,22 @@ class Menu;
 
 #include <KIO/FileJob>
 #include <KNSWidgets/Button>
+#include <QPainter>
+#include <QPushButton>
+#include <QStorageInfo>
+#include <QStyledItemDelegate>
+#include <QTimer>
 
 class QDomElement;
 class QKeyEvent;
+class QShowEvent;
 
 // RenderViewDelegate is used to draw the progress bars.
 class RenderViewDelegate : public QStyledItemDelegate
 {
     Q_OBJECT
 public:
-    explicit RenderViewDelegate(QWidget *parent);
+    explicit RenderViewDelegate(QWidget *parent, bool secondaryLineIspath = false);
 
 protected:
     void paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const override;
@@ -42,6 +44,7 @@ protected:
 private:
     mutable QRect m_logRect;
     mutable QRect m_playlistRect;
+    bool m_adjustSecondaryPath;
 Q_SIGNALS:
     bool hoverLink(bool hover);
 };
@@ -65,9 +68,9 @@ class RenderWidget : public QDialog
     Q_OBJECT
 
 public:
-    enum RenderError { CompositeError = 0, PresetError = 1, ProxyWarning = 2, PlaybackError = 3, OptionsError = 4, PresetWarning };
+    enum RenderError { CompositeError = 0, PresetError = 1, ProxyWarning = 2, PlaybackError = 3, OptionsError = 4, PresetWarning, DeinterlaceWarning };
     enum RenderStatus { NotRendering = 0, Rendering = 1 };
-    enum DriveSpaceStatus { SpaceOk = 0, SpaceLow = 1, SpaceNone = 2, SpaceNotWritable = 3 };
+    enum DriveSpaceStatus { SpaceOk = 0, SpaceLow = 1, SpaceNone = 2, SpaceNotWritable = 3, SpaceUnknown = 4 };
     // Render job roles
     enum ItemRole {
         ParametersRole = Qt::UserRole + 1,
@@ -78,10 +81,13 @@ public:
         LastFrameRole,
         OpenBrowserRole,
         PlayAfterRole,
+        AddToBinRole,
         LogFileRole,
         PlaylistFileRole,
         PlaylistDisplayRole,
-        TwoPassRole
+        TwoPassRole,
+        ErrorRole,
+        EndTimeRole
     };
 
     explicit RenderWidget(bool enableProxy, QWidget *parent = nullptr);
@@ -97,9 +103,22 @@ public:
     void updateDocumentPath();
     int waitingJobsCount() const;
     int runningJobsCount() const;
-    QVariantList getJobsList() const;
     QString getFreeScriptName(const QUrl &projectName = QUrl(), const QString &prefix = QString());
     bool startWaitingRenderJobs();
+    /** @brief Scripting: put a render job in this widget's queue (the jobs tab), as the Render button does,
+     *  but never open a window: every check that would ask returns an error instead.
+     *  @param in first frame, @param out first frame NOT rendered (as the zone); -1 = project start / end.
+     *  @param overwrite replace an existing output file; without it an existing file is an error.
+     *  @param keys, values override preset parameters (e.g. "crf", "18").
+     *  Changes neither the project nor its undo stack (the render settings are not saved in the project).
+     *  @return {ok, error, output, warning} */
+    QVariantMap scriptStartRender(const QString &presetName, const QString &outputPath, int in, int out, bool overwrite, const QStringList &keys,
+                                  const QStringList &values);
+    /** @brief Scripting: the jobs of the jobs tab: {path, state (waiting/running/finished/error/aborted), progress (%),
+     *  error, message, started, finished (ISO time), seconds} */
+    QVariantList scriptRenderJobs() const;
+    /** @brief Scripting: abort a running job or remove a waiting one, without the confirmation window. Empty = done, else the reason. */
+    QString scriptAbortJob(const QString &outputPath);
     /** @brief Show / hide proxy settings. */
     void updateProxyConfig(bool enable);
 
@@ -117,6 +136,7 @@ public:
 protected:
     QSize sizeHint() const override;
     void keyPressEvent(QKeyEvent *e) override;
+    void showEvent(QShowEvent *event) override;
     void parseProfile(QDomElement profile, QTreeWidgetItem *childitem, QString groupName, QString extension = QString(),
                       QString renderer = QStringLiteral("avformat"));
 
@@ -139,12 +159,9 @@ private Q_SLOTS:
      * Will be called when the user selects an output file via the file dialog.
      * File extension will be added automatically.
      */
-    void slotUpdateButtons(const QUrl &url);
-    /**
-     * Will be called when the user changes the output file path in the text line.
-     * File extension must NOT be added, would make editing impossible!
-     */
     void slotUpdateButtons();
+    /** @brief Ensure the selected file url has the correct extension for selected profile. */
+    void slotUpdateUrl();
     void refreshView();
 
     void slotChangeSelection(const QModelIndex &current, const QModelIndex &previous);
@@ -168,6 +185,7 @@ private Q_SLOTS:
 
     void slotStartScript();
     void slotDeleteScript();
+    void slotCopyScriptCommand();
     void parseScriptFiles(const QString lastScript = QString());
     void slotCheckScript();
     void slotCheckJob();
@@ -183,8 +201,15 @@ private Q_SLOTS:
     /** @brief Prepare the render request. */
     void slotPrepareExport2(bool scriptExport = false);
     void slotCheckFreeMemory();
+    /** @brief Update the low memory thresholds, either from the user defined value or, in automatic mode, from an estimate of the memory needed to
+     * render frames of @p frameSize with @p threads. */
+    void updateMemoryThresholds(const QSize &frameSize, int threads);
     void updatePowerManagement();
     void checkDriveSpace();
+    /** @brief Warn when the One Field deinterlacer is selected and the current sequence contains interlaced clips. */
+    void checkDeinterlacerWarning();
+    /** @brief Names of interlaced clips used in the current sequence. */
+    QStringList interlacedClipNames() const;
 
 private:
     enum Tabs { RenderTab = 0, JobsTab, ScriptsTab };
@@ -219,13 +244,21 @@ private:
     void parseProfiles(const QString &selectedProfile = QString());
     QUrl filenameWithExtension(QUrl url, const QString &extension);
     /** @brief Check if a job needs to be started. */
-    void checkRenderStatus();
+    void checkRenderStatus(int lastStatus = -1);
     void startRendering(RenderJobItem *item);
     /** @brief Create a rendering profile from MLT preset. */
     QTreeWidgetItem *loadFromMltPreset(const QString &groupName, const QString &path, QString profileName, bool codecInName = false);
     RenderJobItem *createRenderJob(const RenderRequest::RenderJob &job);
     /** Returns the first starting job */
     RenderJobItem *startingJob();
+    /** Returns the job matching the destination */
+    RenderJobItem *findJobItem(const QString &dest);
+
+    /** Returns the pixels per frame. This depends on whether the profile resolution, the preview resolution or rescaling is used.*/
+    qint32 outputPixelsPerFrame();
+
+    /** Returns a rough estimate for the file size of the output render file(s) */
+    KIO::filesize_t estimateOutputFilesize();
 
 Q_SIGNALS:
     void abortProcess(const QString &url);
@@ -234,4 +267,5 @@ Q_SIGNALS:
     void selectedRenderProfile(const QMap<QString, QString> &renderProps);
     void renderStatusChanged();
     void shutdown();
+    void closeAfterRender();
 };

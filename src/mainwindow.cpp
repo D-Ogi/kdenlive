@@ -5,16 +5,8 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 */
 
 #include "mainwindow.h"
-
-#include <QJsonArray>
-#include <QJsonDocument>
-#include <QJsonObject>
-
 #include "assets/assetpanel.hpp"
-#include "assets/keyframes/model/keyframemodel.hpp"
-#include "assets/keyframes/model/keyframemodellist.hpp"
 #include "audiomixer/mixermanager.hpp"
-#include "bin/bincommands.h"
 #include "bin/clipcreator.hpp"
 #include "bin/generators/generators.h"
 #include "bin/mediabrowser.h"
@@ -31,16 +23,9 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "dialogs/wizard.h"
 #include "doc/docundostack.hpp"
 #include "doc/kdenlivedoc.h"
-#include "doc/kthumb.h"
-#include "effects/aepparser.hpp"
-#include "effects/aepmapper.hpp"
 #include "effects/effectbasket.h"
 #include "effects/effectlist/view/effectlistwidget.hpp"
-#include "effects/effectstack/model/effectitemmodel.hpp"
-#include "assets/model/assetparametermodel.hpp"
 #include "effects/effectstack/model/effectstackmodel.hpp"
-#include "expressions/expressiontemplatedialog.h"
-#include "jobs/audiolevels/audiolevelstask.h"
 #include "jobs/customjobtask.h"
 #include "jobs/scenesplittask.h"
 #include "jobs/speedtask.h"
@@ -48,28 +33,28 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "jobs/transcodetask.h"
 #include "kddocksetup.h"
 #include "kdenlivesettings.h"
+#include "keysequencehandler.h"
 #include "layouts/layoutmanagement.h"
 #include "library/librarywidget.h"
-#include "render/renderrequest.h"
 #include "render/renderserver.h"
-#include <KEditToolBar>
+#include "scripting/scriptapi.h"
 
 #ifndef NODBUS
 #include <QDBusConnectionInterface>
 #include <QDBusInterface>
 #endif
 
-#include "bin/model/markerlistmodel.hpp"
+// #include "kdenlive_debug.h"
+// #include "kdenlivecore_export.h"
+
 #include "dialogs/markerdialog.h"
 #include "dialogs/textbasededit.h"
 #include "dialogs/timeremap.h"
 #include "filefilter.h"
 #include "lib/localeHandling.h"
-#include "mltconnection.h"
 #include "mltcontroller/clipcontroller.h"
 #include "monitor/monitor.h"
 #include "monitor/monitormanager.h"
-#include "monitor/monitorproxy.h"
 #include "monitor/scopes/audiographspectrum.h"
 #include "onlineresources/resourcewidget.hpp"
 #include "profiles/profilemodel.hpp"
@@ -81,16 +66,12 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "project/dialogs/temporarydata.h"
 #include "project/projectmanager.h"
 #include "scopes/scopemanager.h"
-#include "timeline2/model/timelinefunctions.hpp"
-#include "timeline2/model/timelineitemmodel.hpp"
 #include "timeline2/view/timelinecontroller.h"
 #include "timeline2/view/timelinetabs.hpp"
 #include "timeline2/view/timelinewidget.h"
 #include "titler/titlewidget.h"
 #include "transitions/transitionlist/view/transitionlistwidget.hpp"
 #include "transitions/transitionsrepository.hpp"
-#include "effects/effectsrepository.hpp"
-#include "utils/thememanager.h"
 #include "widgets/progressbutton.h"
 #include <config-kdenlive.h>
 
@@ -98,12 +79,15 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "jogshuttle/jogmanager.h"
 #endif
 
+#include <kddockwidgets/core/DockRegistry.h>
 #include <kddockwidgets/core/FloatingWindow.h>
+#include <kddockwidgets/core/MainWindow.h>
 
 #include <KAboutData>
 #include <KActionCollection>
 #include <KActionMenu>
 #include <KColorScheme>
+#include <KColorSchemeMenu>
 #include <KConfigDialog>
 #include <KCoreAddons>
 #include <KDualAction>
@@ -121,9 +105,6 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <KToggleFullScreenAction>
 #include <KToolBar>
 #include <KXMLGUIFactory>
-#include <kddockwidgets/kddockwidgets_version.h>
-#include <kwidgetsaddons_version.h>
-#include <kxmlgui_version.h>
 
 #include <KConfigGroup>
 #include <QAction>
@@ -134,7 +115,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include <QFileDialog>
 #include <QMenu>
 #include <QMenuBar>
-#include <QRegularExpression>
+#include <QProxyStyle>
 #include <QPushButton>
 #include <QScreen>
 #include <QStandardPaths>
@@ -175,10 +156,8 @@ MainWindow::MainWindow(QWidget *parent)
     auto flags = KDDockWidgets::Config::self().flags();
     flags |= KDDockWidgets::Config::Flag_HideTitleBarWhenTabsVisible;
     flags |= KDDockWidgets::Config::Flag_AllowReorderTabs;
-#if (KDDOCKWIDGETS_VERSION > KDDOCKWIDGETS_VERSION_CHECK(2, 3, 0))
-    // The Flag_TitleBarShowAutoHide was added in 2.4.0
     flags |= KDDockWidgets::Config::Flag_TitleBarShowAutoHide;
-#endif
+
     KDDockWidgets::Config::self().setFlags(flags);
     KDDockWidgets::Core::FloatingWindow::s_windowFlagsOverride = Qt::Tool;
 
@@ -194,23 +173,10 @@ MainWindow::MainWindow(QWidget *parent)
 
 void MainWindow::init()
 {
-    QString desktopStyle = QApplication::style()->objectName();
-    // Load themes
-    auto themeManager = new ThemeManager(actionCollection());
-    actionCollection()->addAction(QStringLiteral("themes_menu"), themeManager->menu());
-    connect(themeManager, &ThemeManager::themeChanged, this, &MainWindow::slotThemeChanged, Qt::QueuedConnection);
-    connect(pCore.get(), &Core::switchDarkPalette, themeManager, &ThemeManager::switchDarkPalette);
-
     // Handle communication with the renderer app
     new RenderServer(this);
-
 #ifndef NODBUS
-    // Register MainWindow on D-Bus for scripting API access
-    {
-        bool ok = QDBusConnection::sessionBus().registerObject(QStringLiteral("/MainWindow"), this,
-                                                               QDBusConnection::ExportScriptableSlots | QDBusConnection::ExportScriptableSignals);
-        qDebug() << "D-Bus: registerObject /MainWindow on" << this << "->" << ok;
-    }
+    (new ScriptApi(this))->registerOnBus();
 #endif
     QString defaultProfile = KdenliveSettings::default_profile();
 
@@ -225,8 +191,11 @@ void MainWindow::init()
         KdenliveSettings::setDefault_profile(QStringLiteral("atsc_1080p_25"));
     }
 
-    // GPU acceleration via Movit — detect whether glsl.manager is available
-    m_gpuAllowed = EffectsRepository::get()->hasInternalEffect(QStringLiteral("glsl.manager"));
+    // Disable movit until it's stable
+    m_gpuAllowed = false;
+    KdenliveSettings::setGpu_accel(false);
+
+    // m_gpuAllowed = EffectsRepository::get()->hasInternalEffect(QStringLiteral("glsl.manager"));
     setCentralWidget(mainDockWindow);
     mainDockWindow->show();
 
@@ -269,10 +238,25 @@ void MainWindow::init()
     connect(m_projectMonitor, &Monitor::passKeyPress, this, &MainWindow::triggerKey);
     connect(m_projectMonitor, &Monitor::addMarker, this, &MainWindow::slotAddMarkerGuideQuickly);
     connect(m_projectMonitor, &Monitor::addMarker, this, &MainWindow::slotAddMarkerWithCategory);
-    connect(m_projectMonitor, &Monitor::deleteMarker, this, &MainWindow::slotDeleteGuide);
     connect(m_projectMonitor, &Monitor::seekToPreviousSnap, this, &MainWindow::slotSnapRewind);
     connect(m_projectMonitor, &Monitor::seekToNextSnap, this, &MainWindow::slotSnapForward);
-    connect(m_loopClip, &QAction::triggered, this, [&]() {
+    auto resetDualActions = [&]() {
+        if (m_playZone) m_playZone->setActive(false);
+        if (m_playZoneFromCursor) m_playZoneFromCursor->setActive(false);
+        if (m_loopZone) m_loopZone->setActive(false);
+        if (m_loopClip) m_loopClip->setActive(false);
+    };
+    connect(m_clipMonitor, &Monitor::playbackChanged, this, [resetDualActions](bool playing) {
+        if (!playing) {
+            resetDualActions();
+        }
+    });
+    connect(m_projectMonitor, &Monitor::playbackChanged, this, [resetDualActions](bool playing) {
+        if (!playing) {
+            resetDualActions();
+        }
+    });
+    connect(m_loopClip, &KDualAction::activeChangedByUser, this, [&]() {
         std::pair<int, int> inOut = getCurrentTimeline()->controller()->selectionInOut();
         m_projectMonitor->slotLoopClip(inOut);
     });
@@ -280,6 +264,8 @@ void MainWindow::init()
     pCore->monitorManager()->initMonitors(m_clipMonitor, m_projectMonitor);
 
     m_timelineTabs = new TimelineTabs();
+    connect(m_timelineTabs, &TimelineTabs::timelineCreated, this, &MainWindow::connectTimelineApplication);
+    connect(m_timelineTabs, &TimelineTabs::selectionStateChanged, this, &MainWindow::updateTimelineSelectionActions);
     ctnLay->addWidget(m_timelineTabs);
 
     // Timeline dock
@@ -311,55 +297,6 @@ void MainWindow::init()
 
     auto dockGuides = addDock(i18n("Markers"), QStringLiteral("markers"), pCore->guidesList(), KDDockWidgets::Location_OnRight);
     dockGuides->close();
-
-    // Screen grab widget
-    QWidget *grabWidget = new QWidget(this);
-    auto *grabLayout = new QVBoxLayout;
-    grabWidget->setLayout(grabLayout);
-    auto *recToolbar = new QToolBar(grabWidget);
-    grabLayout->addWidget(recToolbar);
-    grabLayout->addStretch(10);
-    // Check number of monitors for FFmpeg screen capture
-    int screens = QApplication::screens().count();
-    if (screens > 1) {
-        auto *screenCombo = new QComboBox(recToolbar);
-        for (int ix = 0; ix < screens; ix++) {
-            screenCombo->addItem(i18n("Monitor %1", ix));
-        }
-        connect(screenCombo, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged), m_clipMonitor, &Monitor::slotSetScreen);
-        recToolbar->addWidget(screenCombo);
-        // Update screen grab monitor choice in case we changed from fullscreen
-        screenCombo->setEnabled(KdenliveSettings::grab_capture_type() == 0);
-    }
-    // Audio record action
-    QAction *recAudio = new QAction(QIcon::fromTheme(QStringLiteral("media-record")), i18n("Record"), this);
-    addAction(QStringLiteral("audio_record"), recAudio, Qt::Key_R);
-    connect(recAudio, &QAction::triggered, [&]() {
-        if (pCore->isMediaMonitoring() || pCore->isMediaCapturing()) {
-            getCurrentTimeline()->controller()->switchRecording();
-        } else {
-            pCore->displayMessage(i18n("Enable audio monitoring from the Mixer to record"), ErrorMessage);
-        }
-    });
-
-    // Screengrab record action
-    QAction *recAction = m_clipMonitor->recAction();
-    addAction(QStringLiteral("screengrab_record"), recAction);
-    recToolbar->addAction(recAction);
-    QAction *recConfig = new QAction(QIcon::fromTheme(QStringLiteral("configure")), i18n("Configure Recording"), this);
-    recToolbar->addAction(recConfig);
-    connect(recConfig, &QAction::triggered, [&]() { Q_EMIT pCore->showConfigDialog(Kdenlive::PageCapture, 0); });
-    auto screenGrabDock = addDock(i18n("Screen Grab"), QStringLiteral("screengrab"), grabWidget);
-    screenGrabDock->close();
-
-    // Sequence actions
-    QAction *nextSequence = new QAction(QIcon::fromTheme(QStringLiteral("go-next")), i18n("Switch to next Sequence"), this);
-    addAction(QStringLiteral("sequence_next"), nextSequence, QKeySequence::NextChild);
-    connect(nextSequence, &QAction::triggered, m_timelineTabs, &TimelineTabs::slotNextSequence);
-
-    QAction *prevSequence = new QAction(QIcon::fromTheme(QStringLiteral("go-previous")), i18n("Switch to previous Sequence"), this);
-    addAction(QStringLiteral("sequence_previous"), prevSequence, QKeySequence::PreviousChild);
-    connect(prevSequence, &QAction::triggered, m_timelineTabs, &TimelineTabs::slotPreviousSequence);
 
     // Audio spectrum scope
     m_audioSpectrum = new AudioGraphSpectrum(pCore->monitorManager());
@@ -401,7 +338,7 @@ void MainWindow::init()
     const QSize stackSize(firstWindowSize.width() * 0.3, 0);
     m_effectStackDock =
         addDock(i18n("Effect/Composition Stack"), QStringLiteral("effect_stack"), m_assetPanel, KDDockWidgets::Location_OnRight, m_timelineDock, stackSize);
-    connect(pCore.get(), &Core::requestShowBinEffectStack, m_assetPanel, &AssetPanel::showEffectStack, Qt::QueuedConnection);
+    connect(pCore.get(), &Core::requestShowBinEffectStack, m_assetPanel, &AssetPanel::showEffectStack);
     connect(m_assetPanel, &AssetPanel::doSplitEffect, m_projectMonitor, &Monitor::slotSwitchCompare);
     connect(m_assetPanel, &AssetPanel::doSplitBinEffect, m_clipMonitor, &Monitor::slotSwitchCompare);
     connect(m_assetPanel, &AssetPanel::switchCurrentComposition, this,
@@ -409,12 +346,20 @@ void MainWindow::init()
     connect(pCore->bin(), &Bin::updateTabName, m_timelineTabs, &TimelineTabs::renameTab);
     connect(m_timelineTabs, &TimelineTabs::showMixModel, this, [&](int cid, std::shared_ptr<AssetParameterModel> model, bool refreshOnly) {
         m_assetPanel->showMix(cid, model, refreshOnly);
+        if (m_effectStackDock->asDockWidgetController()->isTabbed() && m_effectStackDock->parent() == m_timelineDock->parent()) {
+            // Don't raise if tabbed with timeline
+            return;
+        }
         if (KdenliveSettings::raisepropsmixes()) {
             m_effectStackDock->setAsCurrentTab();
         }
     });
     connect(m_timelineTabs, &TimelineTabs::showTransitionModel, this, [&](int tid, std::shared_ptr<AssetParameterModel> model) {
         m_assetPanel->showTransition(tid, model);
+        if (m_effectStackDock->asDockWidgetController()->isTabbed() && m_effectStackDock->parent() == m_timelineDock->parent()) {
+            // Don't raise if tabbed with timeline
+            return;
+        }
         if (KdenliveSettings::raisepropscompositions()) {
             m_effectStackDock->setAsCurrentTab();
         }
@@ -426,6 +371,10 @@ void MainWindow::init()
                     return;
                 }
                 m_assetPanel->showEffectStack(clipName, model, size, showKeyframes);
+                if (m_effectStackDock->asDockWidgetController()->isTabbed() && m_effectStackDock->parent() == m_timelineDock->parent()) {
+                    // Don't raise if tabbed with timeline
+                    return;
+                }
                 bool isClip = model && model->getOwnerId().type == KdenliveObjectType::TimelineClip;
                 bool isTrack = model && model->getOwnerId().type == KdenliveObjectType::TimelineTrack;
                 if ((isClip && KdenliveSettings::raisepropsclips()) || (isTrack && KdenliveSettings::raisepropstracks())) {
@@ -473,77 +422,58 @@ void MainWindow::init()
     });
 
     // Assets filter options
-    QAction *includeList = new QAction(QIcon::fromTheme(QStringLiteral("games-solve")), i18n("Only show reviewed items"), this);
-    includeList->setCheckable(true);
-    includeList->setChecked(KdenliveSettings::enableAssetsIncludeList());
+    QAction *includeList = actionCollection()->action(QStringLiteral("assets_reviewed_only"));
     // 10 bit support
-    QAction *tenBit = new QAction(QIcon::fromTheme(QStringLiteral("colormanagement")), i18n("Only show 10 bit compatible items"), this);
-    tenBit->setCheckable(true);
-    tenBit->setChecked(KdenliveSettings::tenbitpipeline());
+    QAction *tenBit = actionCollection()->action(QStringLiteral("assets_tenbit_only"));
 
     m_effectList2 = new EffectListWidget(includeList, tenBit, this);
     connect(m_effectList2, &EffectListWidget::activateAsset, pCore->projectManager(), &ProjectManager::activateAsset);
     connect(m_assetPanel, &AssetPanel::reloadEffect, m_effectList2, &EffectListWidget::reloadCustomEffect);
     m_effectListDock = addDock(i18n("Effects"), QStringLiteral("effect_list"), m_effectList2, KDDockWidgets::Location_None, m_projectBinDock);
+    connect(m_effectListDock, &KDDockWidgets::QtWidgets::DockWidget::isOpenChanged, this, [&](bool visible) {
+        if (visible) {
+            m_effectList2->searchLine()->setFocus();
+        }
+    });
+    connect(m_effectListDock, &KDDockWidgets::QtWidgets::DockWidget::isCurrentTabChanged, this, [&](bool focused) {
+        if (focused) {
+            m_effectList2->searchLine()->setFocus();
+        }
+    });
 
     m_compositionList = new TransitionListWidget(includeList, tenBit, this);
     m_compositionListDock = addDock(i18n("Compositions"), QStringLiteral("transition_list"), m_compositionList, KDDockWidgets::Location_None, m_projectBinDock);
+    connect(m_compositionListDock, &KDDockWidgets::QtWidgets::DockWidget::isOpenChanged, this, [&](bool visible) {
+        if (visible) {
+            m_compositionList->searchLine()->setFocus();
+        }
+    });
+    connect(m_compositionListDock, &KDDockWidgets::QtWidgets::DockWidget::isCurrentTabChanged, this, [&](bool focused) {
+        if (focused) {
+            m_compositionList->searchLine()->setFocus();
+        }
+    });
+
+    // Clear history action
+    QAction *cleanHistory = actionCollection()->action(QStringLiteral("clear_undo_history"));
 
     m_undoView = new QUndoView();
     m_undoView->setCleanIcon(QIcon::fromTheme(QStringLiteral("edit-clear")));
     m_undoView->setEmptyLabel(i18n("Clean"));
     m_undoView->setGroup(m_commandStack);
-    QAction *clearStack = new QAction(QIcon::fromTheme(QStringLiteral("edit-clear-history")), i18n("Clear Undo History"), this);
-    m_undoView->addAction(clearStack);
-    connect(clearStack, &QAction::triggered, this, [this]() {
-        if (KMessageBox::warningContinueCancel(this, i18n("This will clear all undo history, you will not be able to undo any previous action.")) !=
-            KMessageBox::Continue) {
-            return;
-        }
-        QList<QUndoStack *> stacks = m_commandStack->stacks();
-        for (auto &s : stacks) {
-            s->clear();
-        }
-    });
+    m_undoView->addAction(cleanHistory);
+
     m_undoView->setContextMenuPolicy(Qt::ActionsContextMenu);
     m_undoViewDock = addDock(i18n("Undo History"), QStringLiteral("undo_history"), m_undoView, KDDockWidgets::Location_None, m_projectBinDock);
 
-    // Color and icon theme stuff
-    connect(m_commandStack, &QUndoGroup::cleanChanged, m_saveAction, &QAction::setDisabled);
-
-    QStringList stylesToHide = {
-        QStringLiteral("windowsvista"), // recoloring does not work well
-        QStringLiteral("Windows"),
-        // QStringLiteral("macintosh")
-    };
-
-    // Switch title bars
-    auto switchAction = new QAction(i18n("Show Title Bars"), this);
-    switchAction->setCheckable(true);
-    switchAction->setChecked(KdenliveSettings::showtitlebars());
-    addAction(QStringLiteral("show_titlebars"), switchAction);
-    connect(switchAction, &QAction::triggered, this, [](bool checked) {
-        KdenliveSettings::setShowtitlebars(checked);
-        Q_EMIT pCore->hideBars(!checked);
+    connect(m_commandStack, &QUndoGroup::cleanChanged, this, [this, cleanHistory](bool isClean) {
+        m_saveAction->setDisabled(isClean);
+        cleanHistory->setDisabled(isClean);
     });
-    connect(pCore.get(), &Core::switchTitleBars, this, [switchAction]() { switchAction->trigger(); });
-
-    QAction *stylesAction = KStyleManager::createConfigureAction(this);
-    // stylesAction->menu() is only available on non KDE platform
-    if (stylesAction->menu()) {
-        for (QAction *child : stylesAction->menu()->actions()) {
-            if (stylesToHide.contains(child->data().toString(), Qt::CaseInsensitive)) {
-                child->setVisible(false);
-            }
-        }
-    }
-    addAction(QStringLiteral("styles_menu"), stylesAction);
 
     m_mixerDock = addDock(i18n("Audio Mixer"), QStringLiteral("mixer"), pCore->mixer(), KDDockWidgets::Location_None, m_effectStackDock);
     m_mixerDock->setWhatsThis(xi18nc("@info:whatsthis", "Toggles the audio mixer panel/widget."));
-    QAction *showMixer = new QAction(QIcon::fromTheme(QStringLiteral("view-media-equalizer")), i18n("Audio Mixer"), this);
-    showMixer->setCheckable(true);
-    addAction(QStringLiteral("audiomixer_button"), showMixer);
+    QAction *showMixer = actionCollection()->action(QStringLiteral("audiomixer_button"));
     connect(m_mixerDock, &KDDockWidgets::QtWidgets::DockWidget::isOpenChanged, this, [&, showMixer](bool visible) {
         pCore->mixer()->connectMixer(visible);
         pCore->audioMixerVisible = visible;
@@ -564,19 +494,12 @@ void MainWindow::init()
     m_mixerDock->close();
     m_projectBinDock->setAsCurrentTab();
 
-    bool firstRun = readOptions();
+    initializeOptions();
+
     if (KdenliveSettings::lastCacheCheck().isNull()) {
         // Define a date for first check
         KdenliveSettings::setLastCacheCheck(QDateTime::currentDateTime());
     }
-
-    // Expression Templates menu action
-    QAction *exprTemplatesAction = new QAction(i18n("Expression Templates..."), this);
-    connect(exprTemplatesAction, &QAction::triggered, this, [this]() {
-        ExpressionTemplateDialog dlg(nullptr, QString(), this);
-        dlg.exec();
-    });
-    addAction(QStringLiteral("expression_templates"), exprTemplatesAction);
 
     // Build effects menu
     m_effectsMenu = new QMenu(i18n("Add Effect"), this);
@@ -616,11 +539,8 @@ void MainWindow::init()
 
     basketButton->setIcon(QIcon::fromTheme(QStringLiteral("favorite")));
 
-    auto *toolButtonAction = new QWidgetAction(this);
-    toolButtonAction->setText(i18n("Favorite Effects"));
-    toolButtonAction->setIcon(QIcon::fromTheme(QStringLiteral("favorite")));
+    auto *toolButtonAction = qobject_cast<QWidgetAction *>(actionCollection()->action(QStringLiteral("favorite_effects")));
     toolButtonAction->setDefaultWidget(basketButton);
-    addAction(QStringLiteral("favorite_effects"), toolButtonAction);
     connect(toolButtonAction, &QAction::triggered, basketButton, &QToolButton::showMenu);
     connect(m_effectBasket, &EffectBasket::activateAsset, menu, &QMenu::close);
 
@@ -629,25 +549,45 @@ void MainWindow::init()
     auto *tlrMenu = new QMenu(this);
     timelineRender->setMenu(tlrMenu);
     connect(this, &MainWindow::setRenderProgress, timelineRender, &ProgressButton::setProgress);
-    auto *renderButtonAction = new QWidgetAction(this);
-    renderButtonAction->setText(i18nc("@intoolbar the name of the action to place an export/render button in a toolbar", "Render Button"));
-    renderButtonAction->setIcon(QIcon::fromTheme(QStringLiteral("media-record")));
+    auto *renderButtonAction = qobject_cast<QWidgetAction *>(actionCollection()->action(QStringLiteral("project_render_button")));
     renderButtonAction->setDefaultWidget(timelineRender);
-    addAction(QStringLiteral("project_render_button"), renderButtonAction);
 
     // Timeline preview button
     ProgressButton *timelinePreview = new ProgressButton(i18n("Rendering preview"), 1000, this);
     auto *tlMenu = new QMenu(this);
     timelinePreview->setMenu(tlMenu);
     connect(this, &MainWindow::setPreviewProgress, timelinePreview, &ProgressButton::setProgress);
-    auto *previewButtonAction = new QWidgetAction(this);
-    previewButtonAction->setText(i18n("Timeline Preview"));
-    previewButtonAction->setIcon(QIcon::fromTheme(QStringLiteral("preview-render-on")));
+    auto *previewButtonAction = qobject_cast<QWidgetAction *>(actionCollection()->action(QStringLiteral("timeline_preview_button")));
     previewButtonAction->setDefaultWidget(timelinePreview);
-    addAction(QStringLiteral("timeline_preview_button"), previewButtonAction);
 
     // Since not all widgets are added yet, don't use the Save flag now
     setupGUI(KXmlGuiWindow::ToolBar | KXmlGuiWindow::StatusBar | KXmlGuiWindow::Create);
+
+    // Remove secondary cut shortcut conflicting with extract action
+    QAction *officialCut = actionCollection()->action(KStandardAction::name(KStandardAction::Cut));
+    QList<QKeySequence> cutShortcuts = officialCut->shortcuts();
+    if (cutShortcuts.size() > 1) {
+        if (cutShortcuts.at(1) == QKeySequence(Qt::SHIFT | Qt::Key_Delete)) {
+            cutShortcuts.takeLast();
+            officialCut->setShortcuts(cutShortcuts);
+        }
+    }
+    // Redirect help entry to our own function
+    // First delete the default help action
+    QAction *officialHelp = actionCollection()->action(KStandardAction::name(KStandardAction::HelpContents));
+    // Save and later restore any custom shortcuts
+    QList<QKeySequence> helpShortcuts = officialHelp->shortcuts();
+    actionCollection()->removeAction(officialHelp);
+    // Now recreate our own
+    KStandardAction::helpContents(this, &MainWindow::appHelpActivated, actionCollection());
+    officialHelp = actionCollection()->action(KStandardAction::name(KStandardAction::HelpContents));
+    officialHelp->setShortcuts(helpShortcuts);
+    // Replug it in the Help menu
+    QMenu *helpMenu = static_cast<QMenu *>(factory()->container(QStringLiteral("help"), this));
+    if (helpMenu) {
+        QAction *whatsThis = actionCollection()->action(KStandardAction::name(KStandardAction::WhatsThis));
+        helpMenu->insertAction(whatsThis, officialHelp);
+    }
 
     // Only start saving config once all GUI setup is done.
     connect(pCore.get(), &Core::GUISetupDone, this, &MainWindow::finishUiSetup, Qt::DirectConnection);
@@ -669,89 +609,6 @@ void MainWindow::init()
 
     KEditToolBar::setGlobalDefaultToolBar(QStringLiteral("timelineToolBar"));
 
-    // Timeline composition menu
-    auto *compositionMenu = new QMenu(this);
-    compositionMenu->addAction(actionCollection()->action(QStringLiteral("edit_item_duration")));
-    compositionMenu->addAction(actionCollection()->action(QStringLiteral("edit_copy")));
-    compositionMenu->addAction(actionCollection()->action(QStringLiteral("delete_timeline_clip")));
-
-    // Timeline main menu
-    auto *timelineMenu = new QMenu(this);
-    timelineMenu->addAction(actionCollection()->action(QStringLiteral("edit_paste")));
-    timelineMenu->addAction(actionCollection()->action(QStringLiteral("insert_space")));
-    timelineMenu->addAction(actionCollection()->action(QStringLiteral("delete_space")));
-    timelineMenu->addAction(actionCollection()->action(QStringLiteral("delete_space_all_tracks")));
-    timelineMenu->addAction(actionCollection()->action(QStringLiteral("add_sequence_marker")));
-    timelineMenu->addAction(actionCollection()->action(QStringLiteral("edit_sequence_marker")));
-    QMenu *guideMenu = new QMenu(i18n("Go to Marker…"), this);
-    timelineMenu->addMenu(guideMenu);
-
-    // Timeline ruler menu
-    auto *timelineRulerMenu = new QMenu(this);
-    timelineRulerMenu->addAction(actionCollection()->action(QStringLiteral("add_sequence_marker")));
-    timelineRulerMenu->addAction(actionCollection()->action(QStringLiteral("edit_sequence_marker")));
-    timelineRulerMenu->addAction(actionCollection()->action(QStringLiteral("lock_guides")));
-    timelineRulerMenu->addAction(actionCollection()->action(QStringLiteral("export_guides")));
-    timelineRulerMenu->addMenu(guideMenu);
-    timelineRulerMenu->addAction(actionCollection()->action(QStringLiteral("mark_in")));
-    timelineRulerMenu->addAction(actionCollection()->action(QStringLiteral("mark_out")));
-    timelineRulerMenu->addAction(actionCollection()->action(QStringLiteral("select_timeline_zone")));
-
-    auto *createZoneMarker = new QAction(QIcon::fromTheme(QStringLiteral("bookmark-new")), i18n("Create Marker from Zone"), this);
-    connect(createZoneMarker, &QAction::triggered, this, &MainWindow::slotCreateRangeMarkerFromZone);
-    timelineRulerMenu->addAction(createZoneMarker);
-
-    auto *createZoneMarkerQuick = new QAction(QIcon::fromTheme(QStringLiteral("bookmark-new")), i18n("Create Marker from Zone Quickly"), this);
-    connect(createZoneMarkerQuick, &QAction::triggered, this, &MainWindow::slotCreateRangeMarkerFromZoneQuick);
-    timelineRulerMenu->addAction(createZoneMarkerQuick);
-
-    timelineRulerMenu->addAction(actionCollection()->action(QStringLiteral("add_project_note")));
-    timelineRulerMenu->addAction(actionCollection()->action(QStringLiteral("add_subtitle")));
-
-    // Timeline subtitle menu
-    auto *timelineSubtitleMenu = new QMenu(this);
-    timelineSubtitleMenu->addAction(actionCollection()->action(QStringLiteral("edit_copy")));
-    timelineSubtitleMenu->addAction(actionCollection()->action(QStringLiteral("delete_subtitle_clip")));
-
-    // Timeline headers menu
-    auto *timelineHeadersMenu = new QMenu(this);
-    timelineHeadersMenu->addAction(actionCollection()->action(QStringLiteral("insert_track")));
-    timelineHeadersMenu->addAction(actionCollection()->action(QStringLiteral("delete_track")));
-    timelineHeadersMenu->addAction(actionCollection()->action(QStringLiteral("fit_all_tracks")));
-    timelineHeadersMenu->addAction(actionCollection()->action(QStringLiteral("show_track_record")));
-
-    QAction *separate_channels = new QAction(QIcon(), i18n("Separate Channels"), this);
-    separate_channels->setCheckable(true);
-    separate_channels->setChecked(KdenliveSettings::displayallchannels());
-    separate_channels->setData("separate_channels");
-    connect(separate_channels, &QAction::triggered, this, &MainWindow::slotSeparateAudioChannel);
-    timelineHeadersMenu->addAction(separate_channels);
-
-    QAction *normalize_channels = new QAction(QIcon(), i18n("Normalize Audio Thumbnails"), this);
-    normalize_channels->setCheckable(true);
-    normalize_channels->setChecked(KdenliveSettings::normalizechannels());
-    normalize_channels->setData("normalize_channels");
-    connect(normalize_channels, &QAction::triggered, this, &MainWindow::slotNormalizeAudioChannel);
-    timelineHeadersMenu->addAction(normalize_channels);
-
-    QMenu *thumbsMenu = new QMenu(i18n("Thumbnails"), this);
-    auto *thumbGroup = new QActionGroup(this);
-    QAction *inFrame = new QAction(i18n("In Frame"), thumbGroup);
-    inFrame->setData(QStringLiteral("2"));
-    inFrame->setCheckable(true);
-    thumbsMenu->addAction(inFrame);
-    QAction *inOutFrame = new QAction(i18n("In/Out Frames"), thumbGroup);
-    inOutFrame->setData(QStringLiteral("0"));
-    inOutFrame->setCheckable(true);
-    thumbsMenu->addAction(inOutFrame);
-    QAction *allFrame = new QAction(i18n("All Frames"), thumbGroup);
-    allFrame->setData(QStringLiteral("1"));
-    allFrame->setCheckable(true);
-    thumbsMenu->addAction(allFrame);
-    QAction *noFrame = new QAction(i18n("No Thumbnails"), thumbGroup);
-    noFrame->setData(QStringLiteral("3"));
-    noFrame->setCheckable(true);
-    thumbsMenu->addAction(noFrame);
     for (auto &bin : m_binWidgets) {
         bin->setupGeneratorMenu();
     }
@@ -783,19 +640,8 @@ void MainWindow::init()
     tlMenu->addAction(actionCollection()->action(QStringLiteral("unset_render_timeline_zone")));
     tlMenu->addAction(actionCollection()->action(QStringLiteral("clear_render_timeline_zone")));
 
-    // Automatic timeline preview action
-    QAction *proxyRender = new QAction(i18n("Preview Using Proxy Clips"), this);
-    proxyRender->setCheckable(true);
-    proxyRender->setChecked(KdenliveSettings::proxypreview());
-    connect(proxyRender, &QAction::triggered, this, [&](bool checked) { KdenliveSettings::setProxypreview(checked); });
-    tlMenu->addAction(proxyRender);
-
-    // Automatic timeline preview action
-    QAction *autoRender = new QAction(QIcon::fromTheme(QStringLiteral("view-refresh")), i18n("Automatic Preview"), this);
-    autoRender->setCheckable(true);
-    autoRender->setChecked(KdenliveSettings::autopreview());
-    connect(autoRender, &QAction::triggered, this, &MainWindow::slotToggleAutoPreview);
-    tlMenu->addAction(autoRender);
+    tlMenu->addAction(actionCollection()->action(QStringLiteral("preview_using_proxy")));
+    tlMenu->addAction(actionCollection()->action(QStringLiteral("preview_auto_render")));
     tlMenu->addSeparator();
     tlMenu->addAction(actionCollection()->action(QStringLiteral("disable_preview")));
     tlMenu->addAction(actionCollection()->action(QStringLiteral("manage_cache")));
@@ -838,8 +684,9 @@ void MainWindow::init()
 #ifdef USE_JOGSHUTTLE
     new JogManager(this);
 #endif
-    m_timelineTabs->setTimelineMenu(compositionMenu, timelineMenu, guideMenu, timelineRulerMenu, actionCollection()->action(QStringLiteral("edit_clip_marker")),
-                                    timelineHeadersMenu, thumbsMenu, timelineSubtitleMenu, m_binWidgets.first()->addClipMenu());
+    m_timelineTabs->populateActions(actionCollection());
+    connect(qApp, &QApplication::focusChanged, this, &MainWindow::updateDeleteAction);
+    updateDeleteAction();
     m_scopesManager->slotCheckActiveScopes();
     connect(qApp, &QGuiApplication::applicationStateChanged, this, [&](Qt::ApplicationState state) {
         if (state == Qt::ApplicationActive && getCurrentTimeline()) {
@@ -853,13 +700,9 @@ void MainWindow::init()
     // FIXME: workaround for BUG 171080
     showMenuBarAction->setChecked(!menuBar()->isHidden());
 
-    m_hamburgerMenu = KStandardAction::hamburgerMenu(nullptr, nullptr, actionCollection());
     // after the QMenuBar has been initialised
     m_hamburgerMenu->setMenuBar(menuBar());
     m_hamburgerMenu->setShowMenuBarAction(showMenuBarAction);
-
-    // Detect shortcut conflicts bewtween mainwindow and media browser
-    pCore->mediaBrowser()->detectShortcutConflicts();
 
     connect(toolBar(), &KToolBar::visibilityChanged, this, [&](bool visible) {
         if (visible && !toolBar()->actions().contains(m_hamburgerMenu)) {
@@ -959,26 +802,6 @@ void MainWindow::loadContainerActions()
     // Build all actions using the static_cast<QMenu *>(factory()->container method
     // That need to be rebuild when updating the ui.rc file
 
-    // Redirect help entry to our own function
-    // First delete the default help action
-    QAction *officialHelp = actionCollection()->action(KStandardAction::name(KStandardAction::HelpContents));
-    // Save and later restore any custom shortcuts
-    QList<QKeySequence> helpShortcuts = officialHelp->shortcuts();
-    actionCollection()->removeAction(officialHelp);
-    // Now recreate our own
-    KStandardAction::helpContents(this, &MainWindow::appHelpActivated, actionCollection());
-    officialHelp = actionCollection()->action(KStandardAction::name(KStandardAction::HelpContents));
-    officialHelp->setShortcuts(helpShortcuts);
-    // Replug it in the Help menu
-    QMenu *helpMenu = static_cast<QMenu *>(factory()->container(QStringLiteral("help"), this));
-    if (helpMenu) {
-        QAction *whatsThis = actionCollection()->action(KStandardAction::name(KStandardAction::WhatsThis));
-        helpMenu->insertAction(whatsThis, officialHelp);
-    }
-
-    // rebuild timeline clip menu
-    m_timelineTabs->buildClipMenu();
-
     // Ensure the "Monitor Config" menu doesn't replace the settings dialog on Mac because of text heuristics
     auto *monitorConfig = qobject_cast<QMenu *>(factory()->container(QStringLiteral("monitor_config"), this));
     if (monitorConfig) {
@@ -991,9 +814,9 @@ void MainWindow::loadContainerActions()
         connect(monitorOverlay, &QMenu::triggered, this, &MainWindow::slotSwitchMonitorOverlay);
 
         m_projectMonitor->setupMenu(static_cast<QMenu *>(factory()->container(QStringLiteral("monitor_go"), this)), monitorOverlay, m_playZone,
-                                    m_playZoneFromCursor, m_loopZone, nullptr, m_loopClip);
+                                    m_playZoneFromCursor, m_loopZone, m_loopClip);
         m_clipMonitor->setupMenu(static_cast<QMenu *>(factory()->container(QStringLiteral("monitor_go"), this)), monitorOverlay, m_playZone,
-                                 m_playZoneFromCursor, m_loopZone, static_cast<QMenu *>(factory()->container(QStringLiteral("marker_menu"), this)), nullptr);
+                                 m_playZoneFromCursor, m_loopZone, nullptr);
     }
 
     QMenu *clipInTimeline = static_cast<QMenu *>(factory()->container(QStringLiteral("clip_in_timeline"), this));
@@ -1007,40 +830,10 @@ void MainWindow::loadContainerActions()
     connect(addMenu, &QMenu::triggered, this, &MainWindow::buildGenerator);
 }
 
-void MainWindow::slotThemeChanged(const QString &name)
-{
-    KSharedConfigPtr config = KSharedConfig::openConfig(name);
-    QPalette plt = KColorScheme::createApplicationPalette(config);
-    // qApp->setPalette(plt);
-    // Required for qml palette change
-    QGuiApplication::setPalette(plt);
-
-    // QColor background = plt.window().color();
-    // bool useDarkIcons = background.value() < 100;
-
-    if (m_assetPanel) {
-        m_assetPanel->clear();
-    }
-    if (m_clipMonitor) {
-        m_clipMonitor->setPalette(plt);
-    }
-    if (m_projectMonitor) {
-        m_projectMonitor->setPalette(plt);
-    }
-    if (m_timelineTabs) {
-        m_timelineTabs->setPalette(plt);
-        if (getCurrentTimeline() && getCurrentTimeline()->controller()) {
-            getCurrentTimeline()->controller()->resetView();
-        }
-    }
-    applyToolMessageStyling();
-    applyZoomLevelButtonStyling();
-
-    Q_EMIT pCore->updatePalette();
-}
-
 MainWindow::~MainWindow()
 {
+    disconnect(qApp, &QApplication::focusChanged, this, &MainWindow::updateDeleteAction);
+    QObject::disconnect(m_deleteActionStateConnection);
     pCore->prepareShutdown();
     delete m_timelineTabs;
     if (m_audioSpectrum) {
@@ -1169,66 +962,6 @@ void MainWindow::slotReloadEffects(const QStringList &paths)
     m_effectList2->reloadEffectMenu(m_effectsMenu, m_effectActions);
 }
 
-void MainWindow::slotImportAepPreset()
-{
-    qWarning() << "AEP IMPORT: slotImportAepPreset called";
-    const QString aepFile = QFileDialog::getOpenFileName(this, i18n("Import After Effects Preset"), QString(),
-                                                         i18n("After Effects Project (*.aep)"));
-    if (aepFile.isEmpty()) {
-        qWarning() << "AEP IMPORT: user cancelled file dialog";
-        return;
-    }
-
-    // Parse the AEP binary
-    QVector<AEEffectParade> parades = AepParser::parse(aepFile);
-    if (parades.isEmpty()) {
-        pCore->displayMessage(i18n("No effects found in %1", QFileInfo(aepFile).fileName()), ErrorMessage);
-        return;
-    }
-
-    // Derive preset name from filename
-    QString presetName = QFileInfo(aepFile).completeBaseName();
-
-    // Convert to Kdenlive effect group XML
-    QDomDocument doc = AepMapper::toEffectGroupXml(parades, presetName);
-    if (doc.isNull()) {
-        pCore->displayMessage(i18n("No supported effects could be mapped from %1", presetName), ErrorMessage);
-        return;
-    }
-
-    // Save to effects directory (same as slotSaveStack, so getCustomPath/export work)
-    QString effectsDir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/effects/");
-    QDir dir(effectsDir);
-    if (!dir.exists()) {
-        dir.mkpath(QStringLiteral("."));
-    }
-
-    // Sanitize filename
-    QString safeFileName = presetName;
-    safeFileName.replace(QLatin1Char(' '), QLatin1Char('_'));
-    safeFileName.replace(QRegularExpression(QStringLiteral("[^A-Za-z0-9_-]")), QString());
-    QString xmlPath = dir.absoluteFilePath(QStringLiteral("AE_%1.xml").arg(safeFileName));
-
-    QFile outFile(xmlPath);
-    if (!outFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-        pCore->displayMessage(i18n("Cannot write to %1", xmlPath), ErrorMessage);
-        return;
-    }
-    QTextStream stream(&outFile);
-    stream << doc.toString();
-    outFile.close();
-
-    // Reload into the effects repository and update the panel tree
-    qWarning() << "AEP IMPORT: reloading custom from" << xmlPath;
-    m_effectList2->reloadCustomEffect(xmlPath);
-    m_effectList2->reloadEffectMenu(m_effectsMenu, m_effectActions);
-
-    // Count mapped effects for the message
-    int effectCount = doc.documentElement().elementsByTagName(QStringLiteral("effect")).count();
-    qWarning() << "AEP IMPORT: Preset imported:" << presetName << effectCount << "effects";
-    pCore->displayMessage(i18n("Preset imported: %1 (%2 effects)", presetName, effectCount), DefaultMessage);
-}
-
 void MainWindow::configureNotifications()
 {
     KNotifyConfigWidget::configure(this);
@@ -1262,1116 +995,15 @@ void MainWindow::removeSplitOverlay()
     getCurrentTimeline()->controller()->removeSplitOverlay();
 }
 
-void MainWindow::addAction(const QString &name, QAction *action, const QKeySequence &shortcut, KActionCategory *category)
-{
-    m_actionNames.append(name);
-    if (category) {
-        category->addAction(name, action);
-    } else {
-        actionCollection()->addAction(name, action);
-    }
-    actionCollection()->setDefaultShortcut(action, shortcut);
-}
-
-void MainWindow::addAction(const QString &name, QAction *action, const QKeySequence &shortcut, const QString &category)
-{
-    addAction(name, action, shortcut, kdenliveCategoryMap.value(category, nullptr));
-}
-
-QAction *MainWindow::addAction(const QString &name, const QString &text, const QObject *receiver, const char *member, const QIcon &icon,
-                               const QKeySequence &shortcut, KActionCategory *category)
-{
-    auto *action = new QAction(text, this);
-    if (!icon.isNull()) {
-        action->setIcon(icon);
-    }
-    addAction(name, action, shortcut, category);
-    connect(action, SIGNAL(triggered(bool)), receiver, member);
-
-    return action;
-}
-
-QAction *MainWindow::addAction(const QString &name, const QString &text, const QObject *receiver, const char *member, const QIcon &icon,
-                               const QKeySequence &shortcut, const QString &category)
-{
-    return addAction(name, text, receiver, member, icon, shortcut, kdenliveCategoryMap.value(category, nullptr));
-}
-
-void MainWindow::setupActions()
-{
-    // create edit mode buttons
-    // TODO: remove icon check ones we require KF > 6.1
-    QString normalEditIconName =
-        QIcon::hasThemeIcon(QStringLiteral("timeline-mode-normal")) ? QStringLiteral("timeline-mode-normal") : QStringLiteral("kdenlive-normal-edit");
-    m_normalEditTool = new QAction(QIcon::fromTheme(normalEditIconName), i18n("Normal Mode"), this);
-    m_normalEditTool->setCheckable(true);
-    m_normalEditTool->setChecked(true);
-
-    // TODO: remove icon check ones we require KF > 6.1
-    QString overwriteEditIconName =
-        QIcon::hasThemeIcon(QStringLiteral("timeline-mode-overwrite")) ? QStringLiteral("timeline-mode-overwrite") : QStringLiteral("kdenlive-overwrite-edit");
-    m_overwriteEditTool = new QAction(QIcon::fromTheme(overwriteEditIconName), i18n("Overwrite Mode"), this);
-    m_overwriteEditTool->setCheckable(true);
-    m_overwriteEditTool->setChecked(false);
-
-    // TODO: remove icon check ones we require KF > 6.1
-    QString insertEditIconName =
-        QIcon::hasThemeIcon(QStringLiteral("timeline-mode-insert")) ? QStringLiteral("timeline-mode-insert") : QStringLiteral("kdenlive-insert-edit");
-    m_insertEditTool = new QAction(QIcon::fromTheme(insertEditIconName), i18n("Insert Mode"), this);
-    m_insertEditTool->setCheckable(true);
-    m_insertEditTool->setChecked(false);
-
-    KSelectAction *sceneMode = new KSelectAction(i18n("Timeline Edit Mode"), this);
-    sceneMode->setWhatsThis(
-        xi18nc("@info:whatsthis", "Switches between Normal, Overwrite and Insert Mode. Determines the default action when handling clips in the timeline."));
-    sceneMode->addAction(m_normalEditTool);
-    sceneMode->addAction(m_overwriteEditTool);
-    sceneMode->addAction(m_insertEditTool);
-    sceneMode->setCurrentItem(0);
-    connect(sceneMode, &KSelectAction::actionTriggered, this, &MainWindow::slotChangeEdit);
-    addAction(QStringLiteral("timeline_mode"), sceneMode);
-    actionCollection()->setShortcutsConfigurable(sceneMode, false);
-
-    m_useTimelineZone = new KDualAction(i18n("Do not Use Timeline Zone for Insert"), i18n("Use Timeline Zone for Insert"), this);
-    m_useTimelineZone->setWhatsThis(xi18nc("@info:whatsthis", "Toggles between using the timeline zone for inserting (on) or not (off)."));
-    m_useTimelineZone->setActiveIcon(QIcon::fromTheme(QStringLiteral("timeline-use-zone-on")));
-    m_useTimelineZone->setInactiveIcon(QIcon::fromTheme(QStringLiteral("timeline-use-zone-off")));
-    m_useTimelineZone->setAutoToggle(true);
-    connect(m_useTimelineZone, &KDualAction::activeChangedByUser, this, &MainWindow::slotSwitchTimelineZone);
-    addAction(QStringLiteral("use_timeline_zone_in_edit"), m_useTimelineZone);
-
-    m_compositeAction = new QAction(i18n("Enable Track Compositing"), this);
-    m_compositeAction->setCheckable(true);
-    connect(m_compositeAction, &QAction::triggered, this, &MainWindow::slotUpdateCompositing);
-    addAction(QStringLiteral("timeline_compositing"), m_compositeAction);
-    actionCollection()->setShortcutsConfigurable(m_compositeAction, false);
-
-    QAction *splitView = new QAction(QIcon::fromTheme(QStringLiteral("view-split-top-bottom")), i18n("Split Audio Tracks"), this);
-    addAction(QStringLiteral("timeline_view_split"), splitView);
-    splitView->setData(QVariant::fromValue(1));
-    splitView->setCheckable(true);
-    splitView->setChecked(KdenliveSettings::audiotracksbelow() == 1);
-
-    QAction *splitView2 = new QAction(QIcon::fromTheme(QStringLiteral("view-split-top-bottom")), i18n("Split Audio Tracks (reverse)"), this);
-    addAction(QStringLiteral("timeline_view_split_reverse"), splitView2);
-    splitView2->setData(QVariant::fromValue(2));
-    splitView2->setCheckable(true);
-    splitView2->setChecked(KdenliveSettings::audiotracksbelow() == 2);
-
-    QAction *mixedView = new QAction(QIcon::fromTheme(QStringLiteral("document-new")), i18n("Mixed Audio tracks"), this);
-    addAction(QStringLiteral("timeline_mixed_view"), mixedView);
-    mixedView->setData(QVariant::fromValue(0));
-    mixedView->setCheckable(true);
-    mixedView->setChecked(KdenliveSettings::audiotracksbelow() == 0);
-
-    auto *clipTypeGroup = new QActionGroup(this);
-    clipTypeGroup->addAction(mixedView);
-    clipTypeGroup->addAction(splitView);
-    clipTypeGroup->addAction(splitView2);
-    connect(clipTypeGroup, &QActionGroup::triggered, this, &MainWindow::slotUpdateTimelineView);
-
-    // Create audio waveform zoom actions
-    m_audioZoomIn = new QAction(QIcon::fromTheme(QStringLiteral("zoom-in")), i18n("Zoom In Audio Waveforms"), this);
-    m_audioZoomOut = new QAction(QIcon::fromTheme(QStringLiteral("zoom-out")), i18n("Zoom Out Audio Waveforms"), this);
-    m_audioZoomReset = new QAction(QIcon::fromTheme(QStringLiteral("zoom-original")), i18n("Reset Audio Waveform Zoom"), this);
-    m_audioZoomCycle = new QAction(QIcon::fromTheme(QStringLiteral("zoom-1-to-2")), i18n("Cycle Audio Waveform Zoom Levels"), this);
-    connect(m_audioZoomIn, &QAction::triggered, this, &MainWindow::slotAudioZoomIn);
-    connect(m_audioZoomOut, &QAction::triggered, this, &MainWindow::slotAudioZoomOut);
-    connect(m_audioZoomReset, &QAction::triggered, this, &MainWindow::slotAudioZoomReset);
-    connect(m_audioZoomCycle, &QAction::triggered, this, &MainWindow::slotAudioZoomCycle);
-    addAction(QStringLiteral("zoom_audio_in"), m_audioZoomIn);
-    addAction(QStringLiteral("zoom_audio_out"), m_audioZoomOut);
-    addAction(QStringLiteral("zoom_audio_reset"), m_audioZoomReset);
-    addAction(QStringLiteral("zoom_audio_thumbs"),
-              m_audioZoomCycle); // kept action name zoom_audio_thumbs for backwards compatibility before in/out/reset were introduced
-
-    auto tlsettings = new QMenu(this);
-    tlsettings->setIcon(QIcon::fromTheme(QStringLiteral("application-menu")));
-    tlsettings->addAction(m_compositeAction);
-    tlsettings->addSeparator();
-    tlsettings->addAction(mixedView);
-    tlsettings->addAction(splitView);
-    tlsettings->addAction(splitView2);
-
-    auto *timelineSett = new QToolButton(this);
-    timelineSett->setPopupMode(QToolButton::InstantPopup);
-    timelineSett->setMenu(tlsettings);
-    timelineSett->setIcon(QIcon::fromTheme(QStringLiteral("application-menu")));
-    auto *tlButtonAction = new QWidgetAction(this);
-    tlButtonAction->setDefaultWidget(timelineSett);
-    tlButtonAction->setText(i18n("Track menu"));
-    addAction(QStringLiteral("timeline_settings"), tlButtonAction);
-
-    m_timeFormatButton = new KSelectAction(QStringLiteral("00:00:00:00 / 00:00:00:00"), this);
-    m_timeFormatButton->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
-    m_timeFormatButton->addAction(i18n("hh:mm:ss:ff"));
-    m_timeFormatButton->addAction(i18n("Frames"));
-    if (KdenliveSettings::frametimecode()) {
-        m_timeFormatButton->setCurrentItem(1);
-    } else {
-        m_timeFormatButton->setCurrentItem(0);
-    }
-    connect(m_timeFormatButton, &KSelectAction::indexTriggered, this, &MainWindow::slotUpdateTimecodeFormat);
-    m_timeFormatButton->setToolBarMode(KSelectAction::MenuMode);
-    m_timeFormatButton->setToolButtonPopupMode(QToolButton::InstantPopup);
-    addAction(QStringLiteral("timeline_timecode"), m_timeFormatButton);
-    actionCollection()->setShortcutsConfigurable(m_timeFormatButton, false);
-
-    m_buttonSubtitleEditTool = new QAction(QIcon::fromTheme(QStringLiteral("add-subtitle")), i18n("Edit Subtitle Tool"), this);
-    m_buttonSubtitleEditTool->setWhatsThis(xi18nc("@info:whatsthis", "Toggles the subtitle track in the timeline."));
-    m_buttonSubtitleEditTool->setCheckable(true);
-    m_buttonSubtitleEditTool->setChecked(false);
-    addAction(QStringLiteral("subtitle_tool"), m_buttonSubtitleEditTool);
-    connect(m_buttonSubtitleEditTool, &QAction::triggered, this, &MainWindow::slotShowSubtitles);
-
-    // create tools buttons
-    m_buttonSelectTool = new QAction(QIcon::fromTheme(QStringLiteral("cursor-arrow")), i18n("Selection Tool"), this);
-    // toolbar->addAction(m_buttonSelectTool);
-    m_buttonSelectTool->setCheckable(true);
-    m_buttonSelectTool->setChecked(true);
-
-    m_buttonRazorTool = new QAction(QIcon::fromTheme(QStringLiteral("edit-cut")), i18n("Razor Tool"), this);
-    // toolbar->addAction(m_buttonRazorTool);
-    m_buttonRazorTool->setCheckable(true);
-    m_buttonRazorTool->setChecked(false);
-
-    m_buttonSpacerTool = new QAction(QIcon::fromTheme(QStringLiteral("distribute-horizontal-x")), i18n("Spacer Tool"), this);
-    m_buttonSpacerTool->setWhatsThis(
-        xi18nc("@info:whatsthis",
-               "When selected, clicking and dragging the mouse in the timeline temporarily groups separate clips and creates or removes space between clips."));
-    // toolbar->addAction(m_buttonSpacerTool);
-    m_buttonSpacerTool->setCheckable(true);
-    m_buttonSpacerTool->setChecked(false);
-
-    m_buttonRippleTool = new QAction(QIcon::fromTheme(QStringLiteral("kdenlive-ripple")), i18n("Ripple Tool"), this);
-    m_buttonRippleTool->setWhatsThis(
-        xi18nc("@info:whatsthis",
-               "When selected, dragging the edges of a clip lengthens or shortens the clip and moves adjacent clips back and forth while doing that."));
-    m_buttonRippleTool->setCheckable(true);
-    m_buttonRippleTool->setChecked(false);
-
-    /* TODO Implement Roll
-    m_buttonRollTool = new QAction(QIcon::fromTheme(QStringLiteral("kdenlive-rolling")), i18n("Roll Tool"), this);
-
-    m_buttonRollTool->setCheckable(true);
-    m_buttonRollTool->setChecked(false);*/
-
-    m_buttonSlipTool = new QAction(QIcon::fromTheme(QStringLiteral("kdenlive-slip")), i18n("Slip Tool"), this);
-    m_buttonSlipTool->setWhatsThis(xi18nc("@info:whatsthis", "When selected, dragging a clip slips the clip beneath the given window back and forth."));
-    m_buttonSlipTool->setCheckable(true);
-    m_buttonSlipTool->setChecked(false);
-
-    m_buttonMulticamTool = new QAction(QIcon::fromTheme(QStringLiteral("view-split-left-right")), i18n("Multicam Tool"), this);
-    m_buttonMulticamTool->setCheckable(true);
-    m_buttonMulticamTool->setChecked(false);
-
-    /* TODO Implement Slide
-    m_buttonSlideTool = new QAction(QIcon::fromTheme(QStringLiteral("kdenlive-slide")), i18n("Slide Tool"), this);
-    m_buttonSlideTool->setCheckable(true);
-    m_buttonSlideTool->setChecked(false);*/
-
-    auto *toolGroup = new QActionGroup(this);
-    toolGroup->addAction(m_buttonSelectTool);
-    toolGroup->addAction(m_buttonRazorTool);
-    toolGroup->addAction(m_buttonSpacerTool);
-    toolGroup->addAction(m_buttonRippleTool);
-    // toolGroup->addAction(m_buttonRollTool);
-    toolGroup->addAction(m_buttonSlipTool);
-    // toolGroup->addAction(m_buttonSlideTool);
-    toolGroup->addAction(m_buttonMulticamTool);
-
-    toolGroup->setExclusive(true);
-
-    QAction *collapseItem = new QAction(QIcon::fromTheme(QStringLiteral("collapse-all")), i18n("Collapse/Expand Item"), this);
-    addAction(QStringLiteral("collapse_expand"), collapseItem, Qt::Key_Less);
-    connect(collapseItem, &QAction::triggered, this, &MainWindow::slotCollapse);
-
-    QAction *collapseAllItems = new QAction(QIcon::fromTheme(QStringLiteral("collapse-all")), i18n("Collapse/Expand All Items"), this);
-    addAction(QStringLiteral("collapse_expand_all"), collapseAllItems, QKeySequence(Qt::SHIFT | Qt::Key_Less));
-    connect(collapseAllItems, &QAction::triggered, this, &MainWindow::slotCollapseAll);
-
-    QAction *sameTrack = new QAction(QIcon::fromTheme(QStringLiteral("composite-track-preview")), i18n("Mix Clips"), this);
-    sameTrack->setWhatsThis(
-        xi18nc("@info:whatsthis", "Creates a same-track transition between the selected clip and the adjacent one closest to the playhead."));
-    addAction(QStringLiteral("mix_clip"), sameTrack, Qt::Key_U);
-    connect(sameTrack, &QAction::triggered, this, [this]() { getCurrentTimeline()->controller()->mixClip(); });
-
-    // toolbar->setToolButtonStyle(Qt::ToolButtonIconOnly);
-
-    connect(toolGroup, &QActionGroup::triggered, this, &MainWindow::slotChangeTool);
-
-    m_buttonVideoThumbs = new QAction(QIcon::fromTheme(QStringLiteral("kdenlive-show-video")), i18n("Show Video Thumbnails"), this);
-    m_buttonVideoThumbs->setWhatsThis(xi18nc("@info:whatsthis", "Toggles the display of video thumbnails for the clips in the timeline (default is On)."));
-
-    m_buttonVideoThumbs->setCheckable(true);
-    m_buttonVideoThumbs->setChecked(KdenliveSettings::videothumbnails());
-    connect(m_buttonVideoThumbs, &QAction::triggered, this, &MainWindow::slotSwitchVideoThumbs);
-
-    // TODO: remove icon check ones we require KF > 6.1
-    QString waveformIconName = QIcon::hasThemeIcon(QStringLiteral("waveform")) ? QStringLiteral("waveform") : QStringLiteral("kdenlive-show-audiothumb");
-    m_buttonAudioThumbs = new QAction(QIcon::fromTheme(waveformIconName), i18n("Show Audio Thumbnails"), this);
-    m_buttonAudioThumbs->setWhatsThis(xi18nc("@info:whatsthis", "Toggles the display of audio thumbnails for the clips in the timeline (default is On)."));
-
-    m_buttonAudioThumbs->setCheckable(true);
-    m_buttonAudioThumbs->setChecked(KdenliveSettings::audiothumbnails());
-    connect(m_buttonAudioThumbs, &QAction::triggered, this, &MainWindow::slotSwitchAudioThumbs);
-
-    // Create split button for audio thumbnails with zoom controls
-    auto *audioThumbsButton = new QToolButton(this);
-    audioThumbsButton->setDefaultAction(m_buttonAudioThumbs);
-    audioThumbsButton->setPopupMode(QToolButton::MenuButtonPopup);
-    audioThumbsButton->setToolButtonStyle(Qt::ToolButtonIconOnly);
-
-    // Set initial icon colorization based on current zoom level
-    updateAudioWaveformActionIcon();
-
-    // Create menu for zoom controls
-    m_audioThumbsMenu = new QMenu(this);
-    QWidget *statusAudioZoomWidget = new QWidget();
-    QVBoxLayout *statusAudioZoomLayout = new QVBoxLayout(statusAudioZoomWidget);
-    statusAudioZoomLayout->setContentsMargins(2, 2, 2, 2);
-    statusAudioZoomLayout->setSpacing(2);
-
-    // Current zoom level (top)
-    m_statusZoomLevelButton = new QPushButton(i18n("%1×", KdenliveSettings::waveformScaler()));
-    QFont statusBoldFont = m_statusZoomLevelButton->font();
-    statusBoldFont.setBold(true);
-    m_statusZoomLevelButton->setFont(statusBoldFont);
-    applyZoomLevelButtonStyling();
-    statusAudioZoomLayout->addWidget(m_statusZoomLevelButton);
-
-    // Separator between label and buttons
-    QFrame *statusZoomSeparator = new QFrame();
-    statusZoomSeparator->setFrameShape(QFrame::HLine);
-    statusZoomSeparator->setFixedHeight(1);
-    statusZoomSeparator->setLineWidth(1);
-    statusAudioZoomLayout->addWidget(statusZoomSeparator);
-
-    // Zoom in button
-    QToolButton *statusZoomInButton = new QToolButton();
-    statusZoomInButton->setIcon(QIcon::fromTheme(QStringLiteral("zoom-in")));
-    statusZoomInButton->setToolTip(i18n("Zoom In Audio Waveforms"));
-    statusZoomInButton->setAutoRaise(true);
-    connect(statusZoomInButton, &QToolButton::clicked, this, &MainWindow::slotAudioZoomIn);
-    statusAudioZoomLayout->addWidget(statusZoomInButton);
-
-    // Zoom out button (bottom)
-    QToolButton *statusZoomOutButton = new QToolButton();
-    statusZoomOutButton->setIcon(QIcon::fromTheme(QStringLiteral("zoom-out")));
-    statusZoomOutButton->setToolTip(i18n("Zoom Out Audio Waveforms"));
-    statusZoomOutButton->setAutoRaise(true);
-    connect(statusZoomOutButton, &QToolButton::clicked, this, &MainWindow::slotAudioZoomOut);
-    statusAudioZoomLayout->addWidget(statusZoomOutButton);
-
-    // Set initial button states
-    statusZoomInButton->setEnabled(KdenliveSettings::waveformScaler() < 8);
-    statusZoomOutButton->setEnabled(KdenliveSettings::waveformScaler() > 1);
-    // Helper function to update button state based on zoom level (click to reset zoom)
-    auto updateZoomButtonState = [this]() {
-        if (KdenliveSettings::waveformScaler() > 1) {
-            m_statusZoomLevelButton->setToolTip(i18n("Click to reset Audio Waveform Zoom"));
-            m_statusZoomLevelButton->setEnabled(true);
-            // Ensure the connection exists
-            disconnect(m_statusZoomLevelButton, &QPushButton::clicked, this, &MainWindow::slotAudioZoomReset);
-            connect(m_statusZoomLevelButton, &QPushButton::clicked, this, &MainWindow::slotAudioZoomReset);
-        } else {
-            m_statusZoomLevelButton->setToolTip(i18n("Current Audio Waveform Zoom Level"));
-            m_statusZoomLevelButton->setEnabled(false);
-            disconnect(m_statusZoomLevelButton, &QPushButton::clicked, this, &MainWindow::slotAudioZoomReset);
-        }
-    };
-    updateZoomButtonState();
-
-    auto *statusAudioZoomAction = new QWidgetAction(this);
-    statusAudioZoomAction->setDefaultWidget(statusAudioZoomWidget);
-    m_audioThumbsMenu->addAction(statusAudioZoomAction);
-
-    // Connect to update zoom level display when it changes
-    connect(KdenliveSettings::self(), &KdenliveSettings::waveformScalerChanged, this, [this, statusZoomInButton, statusZoomOutButton, updateZoomButtonState]() {
-        m_statusZoomLevelButton->setText(i18n("%1×", KdenliveSettings::waveformScaler()));
-        // Update button states based on zoom level
-        statusZoomInButton->setEnabled(KdenliveSettings::waveformScaler() < 8);
-        statusZoomOutButton->setEnabled(KdenliveSettings::waveformScaler() > 1);
-        // Enable or disable the reset zoom button
-        updateZoomButtonState();
-        updateAudioWaveformActionIcon();
-    });
-
-    audioThumbsButton->setMenu(m_audioThumbsMenu);
-
-    // Create widget action for the split button
-    auto *audioThumbsButtonAction = new QWidgetAction(this);
-    audioThumbsButtonAction->setDefaultWidget(audioThumbsButton);
-    audioThumbsButtonAction->setText(i18n("Audio Thumbnails"));
-    audioThumbsButtonAction->setIcon(QIcon::fromTheme(waveformIconName));
-
-    m_buttonShowMarkers = new QAction(QIcon::fromTheme(QStringLiteral("kdenlive-show-markers")), i18n("Show Markers Comments"), this);
-
-    m_buttonShowMarkers->setCheckable(true);
-    m_buttonShowMarkers->setChecked(KdenliveSettings::showmarkers());
-    connect(m_buttonShowMarkers, &QAction::triggered, this, &MainWindow::slotSwitchMarkersComments);
-
-    m_buttonSnap = new QAction(QIcon::fromTheme(QStringLiteral("snap")), i18n("Snap"), this);
-    m_buttonSnap->setWhatsThis(xi18nc("@info:whatsthis", "Toggles the snap function (clips snap to playhead, edges, markers, guides and others)."));
-    m_buttonSnap->setCheckable(true);
-    m_buttonSnap->setChecked(KdenliveSettings::snaptopoints());
-    connect(m_buttonSnap, &QAction::triggered, this, &MainWindow::slotSwitchSnap);
-
-    m_buttonHideClipOverlays = new QAction(QIcon::fromTheme(QStringLiteral("draw-text")), i18n("Show Clip Names"), this);
-    m_buttonHideClipOverlays->setWhatsThis(xi18nc("@info:whatsthis", "Toggles the display of clip names and info in timeline."));
-    m_buttonHideClipOverlays->setCheckable(true);
-    m_buttonHideClipOverlays->setChecked(KdenliveSettings::showClipOverlays());
-    connect(m_buttonHideClipOverlays, &QAction::triggered, this, &MainWindow::slotSwitchClipOverlays);
-
-    m_buttonTimelineTags = new QAction(QIcon::fromTheme(QStringLiteral("tag")), i18n("Show Color Tags in Timeline"), this);
-    m_buttonTimelineTags->setWhatsThis(xi18nc("@info:whatsthis", "Toggles the display of clip tags in the timeline (default is On)."));
-
-    m_buttonTimelineTags->setCheckable(true);
-    m_buttonTimelineTags->setChecked(KdenliveSettings::tagsintimeline());
-    connect(m_buttonTimelineTags, &QAction::triggered, this, &MainWindow::slotShowTimelineTags);
-
-    m_buttonFitZoom = new QAction(QIcon::fromTheme(QStringLiteral("zoom-fit-best")), i18n("Fit Zoom to Project"), this);
-    m_buttonFitZoom->setWhatsThis(xi18nc("@info:whatsthis", "Adjusts the zoom level to fit the entire project into the timeline windows."));
-
-    m_buttonFitZoom->setCheckable(false);
-
-    m_zoomSlider = new QSlider(Qt::Horizontal, this);
-    m_zoomSlider->setRange(0, 20);
-    m_zoomSlider->setPageStep(1);
-    m_zoomSlider->setInvertedAppearance(true);
-    m_zoomSlider->setInvertedControls(true);
-
-    m_zoomSlider->setMaximumWidth(150);
-    m_zoomSlider->setMinimumWidth(100);
-
-    m_zoomIn = KStandardAction::zoomIn(this, SLOT(slotZoomIn()), actionCollection());
-    m_zoomOut = KStandardAction::zoomOut(this, SLOT(slotZoomOut()), actionCollection());
-
-    connect(m_zoomSlider, &QSlider::valueChanged, this, [&](int value) { slotSetZoom(value); });
-    connect(m_zoomSlider, &QAbstractSlider::sliderMoved, this, &MainWindow::slotShowZoomSliderToolTip);
-    connect(m_buttonFitZoom, &QAction::triggered, this, &MainWindow::slotFitZoom);
-
-    KToolBar *toolbar = new KToolBar(QStringLiteral("statusToolBar"), this, Qt::BottomToolBarArea);
-    toolbar->setMovable(false);
-    toolbar->setToolButtonStyle(Qt::ToolButtonIconOnly);
-
-    if (KdenliveSettings::gpu_accel()) {
-        QLabel *warnLabel = new QLabel(i18n("Experimental GPU processing enabled - not for production"), this);
-        warnLabel->setFont(QFontDatabase::systemFont(QFontDatabase::SmallestReadableFont));
-        warnLabel->setAlignment(Qt::AlignHCenter);
-        warnLabel->setStyleSheet(QStringLiteral("QLabel { background-color :red; color:black;padding-left:2px;padding-right:2px}"));
-        toolbar->addWidget(warnLabel);
-    }
-
-    m_trimLabel = new QLabel(QString(), this);
-    m_trimLabel->setFont(QFontDatabase::systemFont(QFontDatabase::SmallestReadableFont));
-    m_trimLabel->setAlignment(Qt::AlignHCenter);
-    m_trimLabel->setMinimumWidth(m_trimLabel->fontMetrics().boundingRect(i18n("Multicam")).width() + 8);
-    m_trimLabel->setToolTip(i18n("Active tool and editing mode"));
-
-    toolbar->addWidget(m_trimLabel);
-    toolbar->addSeparator();
-    toolbar->addAction(m_buttonTimelineTags);
-    toolbar->addAction(m_buttonVideoThumbs);
-    toolbar->addAction(audioThumbsButtonAction);
-    toolbar->addAction(m_buttonShowMarkers);
-    toolbar->addAction(m_buttonHideClipOverlays);
-    toolbar->addAction(m_buttonSnap);
-    toolbar->addSeparator();
-    toolbar->addAction(m_buttonFitZoom);
-    toolbar->addAction(m_zoomOut);
-    toolbar->addWidget(m_zoomSlider);
-    toolbar->addAction(m_zoomIn);
-
-    int small = style()->pixelMetric(QStyle::PM_SmallIconSize);
-    statusBar()->setMaximumHeight(2 * small);
-    m_messageLabel = new StatusBarMessageLabel(this);
-    m_messageLabel->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::MinimumExpanding);
-    connect(this, &MainWindow::displayMessage, m_messageLabel, &StatusBarMessageLabel::setMessage);
-    connect(this, &MainWindow::displaySelectionMessage, m_messageLabel, &StatusBarMessageLabel::setSelectionMessage);
-    connect(this, &MainWindow::displayProgressMessage, m_messageLabel, &StatusBarMessageLabel::setProgressMessage);
-    statusBar()->addWidget(m_messageLabel, 10);
-    statusBar()->addPermanentWidget(toolbar);
-    toolbar->setIconSize(QSize(small, small));
-    toolbar->layout()->setContentsMargins(0, 0, 0, 0);
-    statusBar()->setContentsMargins(0, 0, 0, 0);
-
-    addAction(QStringLiteral("normal_mode"), m_normalEditTool);
-    addAction(QStringLiteral("overwrite_mode"), m_overwriteEditTool);
-    addAction(QStringLiteral("insert_mode"), m_insertEditTool);
-
-    KActionCategory *toolsActionCategory = new KActionCategory(i18n("Tools"), actionCollection());
-    addAction(QStringLiteral("select_tool"), m_buttonSelectTool, Qt::Key_S, toolsActionCategory);
-    addAction(QStringLiteral("razor_tool"), m_buttonRazorTool, Qt::Key_X, toolsActionCategory);
-    addAction(QStringLiteral("spacer_tool"), m_buttonSpacerTool, Qt::Key_M, toolsActionCategory);
-    addAction(QStringLiteral("ripple_tool"), m_buttonRippleTool, {}, toolsActionCategory);
-    // addAction(QStringLiteral("roll_tool"), m_buttonRollTool, QKeySequence(), toolsActionCategory);
-    addAction(QStringLiteral("slip_tool"), m_buttonSlipTool, {}, toolsActionCategory);
-    addAction(QStringLiteral("multicam_tool"), m_buttonMulticamTool, {}, toolsActionCategory);
-    // addAction(QStringLiteral("slide_tool"), m_buttonSlideTool);
-
-    addAction(QStringLiteral("automatic_transition"), m_buttonTimelineTags);
-    addAction(QStringLiteral("show_video_thumbs"), m_buttonVideoThumbs);
-    addAction(QStringLiteral("show_audio_thumbs"), m_buttonAudioThumbs);
-    addAction(QStringLiteral("show_markers"), m_buttonShowMarkers);
-    addAction(QStringLiteral("snap"), m_buttonSnap);
-    addAction(QStringLiteral("hide_overlay"), m_buttonHideClipOverlays);
-    addAction(QStringLiteral("zoom_fit"), m_buttonFitZoom);
-
-#if defined(Q_OS_WIN)
-    int glBackend = KdenliveSettings::opengl_backend();
-    QAction *openGLAuto = new QAction(i18n("Auto"), this);
-    openGLAuto->setData(0);
-    openGLAuto->setCheckable(true);
-    openGLAuto->setChecked(glBackend == 0);
-
-    QAction *openGLDesktop = new QAction(i18n("OpenGL"), this);
-    openGLDesktop->setData(Qt::AA_UseDesktopOpenGL);
-    openGLDesktop->setCheckable(true);
-    openGLDesktop->setChecked(glBackend == Qt::AA_UseDesktopOpenGL);
-
-    QAction *openGLES = new QAction(i18n("DirectX (ANGLE)"), this);
-    openGLES->setData(Qt::AA_UseOpenGLES);
-    openGLES->setCheckable(true);
-    openGLES->setChecked(glBackend == Qt::AA_UseOpenGLES);
-
-    QAction *openGLSoftware = new QAction(i18n("Software OpenGL"), this);
-    openGLSoftware->setData(Qt::AA_UseSoftwareOpenGL);
-    openGLSoftware->setCheckable(true);
-    openGLSoftware->setChecked(glBackend == Qt::AA_UseSoftwareOpenGL);
-    addAction(QStringLiteral("opengl_auto"), openGLAuto);
-    addAction(QStringLiteral("opengl_desktop"), openGLDesktop);
-    addAction(QStringLiteral("opengl_es"), openGLES);
-    addAction(QStringLiteral("opengl_software"), openGLSoftware);
-#endif
-
-    addAction(QStringLiteral("run_wizard"), i18n("Run Config Wizard…"), this, SLOT(slotRunWizard()), QIcon::fromTheme(QStringLiteral("tools-wizard")));
-    addAction(QStringLiteral("project_settings"), i18n("Project Settings…"), this, SLOT(slotEditProjectSettings()),
-              QIcon::fromTheme(QStringLiteral("configure")));
-
-    addAction(QStringLiteral("project_render"), i18n("Render…"), this, SLOT(slotRenderProject()), QIcon::fromTheme(QStringLiteral("media-record")),
-              Qt::CTRL | Qt::Key_Return);
-
-    addAction(QStringLiteral("stop_project_render"), i18n("Stop Render"), this, SLOT(slotStopRenderProject()),
-              QIcon::fromTheme(QStringLiteral("media-record")));
-
-    addAction(QStringLiteral("project_clean"), i18n("Remove Unused Media"), this, SLOT(slotCleanProject()), QIcon::fromTheme(QStringLiteral("edit-clear-all")));
-
-    QAction *resetAction = new QAction(QIcon::fromTheme(QStringLiteral("view-refresh")), i18n("Reset Configuration…"), this);
-    addAction(QStringLiteral("reset_config"), resetAction);
-    connect(resetAction, &QAction::triggered, this, [&]() { slotRestart(true); });
-
-    m_playZoneFromCursor =
-        addAction(QStringLiteral("monitor_play_zone_cursor"), i18n("Play Zone From Cursor"), pCore->monitorManager(), SLOT(slotPlayZoneFromCursor()),
-                  QIcon::fromTheme(QStringLiteral("media-playback-start")), QKeySequence(), QStringLiteral("navandplayback"));
-
-    m_playZone = addAction(QStringLiteral("monitor_play_zone"), i18n("Play Zone"), pCore->monitorManager(), SLOT(slotPlayZone()),
-                           QIcon::fromTheme(QStringLiteral("media-playback-start")), Qt::CTRL | Qt::Key_Space, QStringLiteral("navandplayback"));
-    m_loopZone = addAction(QStringLiteral("monitor_loop_zone"), i18n("Loop Zone"), pCore->monitorManager(), SLOT(slotLoopZone()),
-                           QIcon::fromTheme(QStringLiteral("media-playback-start")), Qt::CTRL | Qt::SHIFT | Qt::Key_Space, QStringLiteral("navandplayback"));
-    m_loopClip = new QAction(QIcon::fromTheme(QStringLiteral("media-playback-start")), i18n("Loop Selected Clip"), this);
-    addAction(QStringLiteral("monitor_loop_clip"), m_loopClip);
-    m_loopClip->setEnabled(false);
-
-    addAction(QStringLiteral("transcode_clip"), i18n("Transcode Clips…"), this, SLOT(slotTranscodeClip()), QIcon::fromTheme(QStringLiteral("edit-copy")));
-    QAction *exportAction = new QAction(QIcon::fromTheme(QStringLiteral("document-export")), i18n("OpenTimelineIO E&xport…"), this);
-    m_otioExport = new OtioExport(this);
-    connect(exportAction, &QAction::triggered, m_otioExport, &OtioExport::slotExport);
-    addAction(QStringLiteral("export_project"), exportAction);
-    QAction *importAction = new QAction(QIcon::fromTheme(QStringLiteral("document-import")), i18n("OpenTimelineIO &Import…"), this);
-    m_otioImport = new OtioImport(this);
-    connect(importAction, &QAction::triggered, m_otioImport, &OtioImport::slotImport);
-    addAction(QStringLiteral("import_project"), importAction);
-
-    QAction *importAepAction = new QAction(QIcon::fromTheme(QStringLiteral("document-import")), i18n("Import AE &Preset…"), this);
-    connect(importAepAction, &QAction::triggered, this, &MainWindow::slotImportAepPreset);
-    addAction(QStringLiteral("import_ae_preset"), importAepAction);
-
-    addAction(QStringLiteral("archive_project"), i18n("Archive Project…"), this, SLOT(slotArchiveProject()),
-              QIcon::fromTheme(QStringLiteral("document-save-all")));
-    addAction(QStringLiteral("switch_monitor"), i18n("Switch Monitor"), this, SLOT(slotSwitchMonitors()), QIcon(), Qt::Key_T);
-    addAction(QStringLiteral("focus_timecode"), i18n("Focus Timecode"), this, SLOT(slotFocusTimecode()), QIcon(), Qt::Key_Equal);
-    addAction(QStringLiteral("expand_timeline_clip"), i18n("Expand Clip"), this, SLOT(slotExpandClip()), QIcon::fromTheme(QStringLiteral("document-open")));
-
-    QAction *overlayInfo = new QAction(QIcon::fromTheme(QStringLiteral("help-hint")), i18n("Monitor Info Overlay"), this);
-    addAction(QStringLiteral("monitor_overlay"), overlayInfo, {}, QStringLiteral("monitor"));
-    overlayInfo->setCheckable(true);
-    overlayInfo->setData(Monitor::InfoOverlay);
-
-    QAction *overlayTCInfo = new QAction(QIcon::fromTheme(QStringLiteral("help-hint")), i18n("Monitor Overlay Timecode"), this);
-    addAction(QStringLiteral("monitor_overlay_tc"), overlayTCInfo, {}, QStringLiteral("monitor"));
-    overlayTCInfo->setCheckable(true);
-    overlayTCInfo->setData(Monitor::TimecodeOverlay);
-
-    QAction *overlayFpsInfo = new QAction(QIcon::fromTheme(QStringLiteral("help-hint")), i18n("Monitor Overlay Playback Fps"), this);
-    addAction(QStringLiteral("monitor_overlay_fps"), overlayFpsInfo, {}, QStringLiteral("monitor"));
-    overlayFpsInfo->setCheckable(true);
-    overlayFpsInfo->setData(Monitor::PlaybackFpsOverlay);
-
-    QAction *overlayMarkerInfo = new QAction(QIcon::fromTheme(QStringLiteral("help-hint")), i18n("Monitor Overlay Markers"), this);
-    addAction(QStringLiteral("monitor_overlay_markers"), overlayMarkerInfo, {}, QStringLiteral("monitor"));
-    overlayMarkerInfo->setCheckable(true);
-    overlayMarkerInfo->setData(Monitor::MarkersOverlay);
-
-    QAction *overlayAudioInfo = new QAction(QIcon::fromTheme(QStringLiteral("help-hint")), i18n("Monitor Overlay Audio Waveform"), this);
-    addAction(QStringLiteral("monitor_overlay_audiothumb"), overlayAudioInfo, {}, QStringLiteral("monitor"));
-    overlayAudioInfo->setCheckable(true);
-    overlayAudioInfo->setData(Monitor::AudioWaveformOverlay);
-
-    QAction *overlayClipJobs = new QAction(QIcon::fromTheme(QStringLiteral("help-hint")), i18n("Monitor Overlay Clip Jobs"), this);
-    addAction(QStringLiteral("monitor_overlay_clipjobs"), overlayClipJobs, {}, QStringLiteral("monitor"));
-    overlayClipJobs->setCheckable(true);
-    overlayClipJobs->setData(Monitor::ClipJobsOverlay);
-
-    connect(overlayInfo, &QAction::toggled, this, [&, overlayTCInfo, overlayFpsInfo, overlayMarkerInfo, overlayAudioInfo, overlayClipJobs](bool toggled) {
-        overlayTCInfo->setEnabled(toggled);
-        overlayFpsInfo->setEnabled(toggled);
-        overlayMarkerInfo->setEnabled(toggled);
-        overlayAudioInfo->setEnabled(toggled);
-        overlayClipJobs->setEnabled(toggled);
-    });
-
-    // Monitor resolution scaling
-    KActionCategory *resolutionActionCategory = new KActionCategory(i18n("Preview Resolution"), actionCollection());
-    m_scaleGroup = new QActionGroup(this);
-    m_scaleGroup->setExclusive(true);
-    m_scaleGroup->setEnabled(!KdenliveSettings::external_display());
-    QAction *scale_no = new QAction(i18n("Full Resolution (1:1)"), m_scaleGroup);
-    addAction(QStringLiteral("scale_no_preview"), scale_no, QKeySequence(), resolutionActionCategory);
-    scale_no->setCheckable(true);
-    scale_no->setData(0);
-    QAction *scale_1 = new QAction(i18n("1080p"), m_scaleGroup);
-    addAction(QStringLiteral("scale_1_preview"), scale_1, QKeySequence(), resolutionActionCategory);
-    scale_1->setCheckable(true);
-    scale_1->setData(1);
-    QAction *scale_2 = new QAction(i18n("720p"), m_scaleGroup);
-    addAction(QStringLiteral("scale_2_preview"), scale_2, QKeySequence(), resolutionActionCategory);
-    scale_2->setCheckable(true);
-    scale_2->setData(2);
-    QAction *scale_4 = new QAction(i18n("540p"), m_scaleGroup);
-    addAction(QStringLiteral("scale_4_preview"), scale_4, QKeySequence(), resolutionActionCategory);
-    scale_4->setCheckable(true);
-    scale_4->setData(4);
-    QAction *scale_8 = new QAction(i18n("360p"), m_scaleGroup);
-    addAction(QStringLiteral("scale_8_preview"), scale_8, QKeySequence(), resolutionActionCategory);
-    scale_8->setCheckable(true);
-    scale_8->setData(8);
-    QAction *scale_16 = new QAction(i18n("270p"), m_scaleGroup);
-    addAction(QStringLiteral("scale_16_preview"), scale_16, QKeySequence(), resolutionActionCategory);
-    scale_16->setCheckable(true);
-    scale_16->setData(16);
-    connect(pCore->monitorManager(), &MonitorManager::scalingChanged, this, [scale_1, scale_2, scale_4, scale_8, scale_16, scale_no]() {
-        switch (KdenliveSettings::previewScaling()) {
-        case 1:
-            scale_1->setChecked(true);
-            break;
-        case 2:
-            scale_2->setChecked(true);
-            break;
-        case 4:
-            scale_4->setChecked(true);
-            break;
-        case 8:
-            scale_8->setChecked(true);
-            break;
-        case 16:
-            scale_16->setChecked(true);
-            break;
-        default:
-            scale_no->setChecked(true);
-            break;
-        }
-    });
-    Q_EMIT pCore->monitorManager()->scalingChanged();
-    connect(m_scaleGroup, &QActionGroup::triggered, this, [](QAction *ac) {
-        int scaling = ac->data().toInt();
-        KdenliveSettings::setPreviewScaling(scaling);
-        // Clear timeline selection so that any qml monitor scene is reset
-        Q_EMIT pCore->monitorManager()->updatePreviewScaling();
-    });
-
-    QAction *dropFrames = new QAction(QIcon(), i18n("Real Time (drop frames)"), this);
-    dropFrames->setCheckable(true);
-    dropFrames->setChecked(KdenliveSettings::monitor_dropframes());
-    addAction(QStringLiteral("mlt_realtime"), dropFrames);
-    connect(dropFrames, &QAction::toggled, this, &MainWindow::slotSwitchDropFrames);
-
-    QAction *insertBinZone = addAction(QStringLiteral("insert_project_tree"), i18n("Insert Zone in Project Bin"), this, SLOT(slotInsertZoneToTree()),
-                                       QIcon::fromTheme(QStringLiteral("kdenlive-add-clip")), Qt::CTRL | Qt::Key_I);
-    insertBinZone->setWhatsThis(xi18nc("@info:whatsthis", "Creates a new clip in the project bin from the defined zone."));
-
-    // TODO: Make these 2 shortcuts context aware to avoid conflict with media browser
-    addAction(QStringLiteral("monitor_seek_snap_backward"), i18n("Go to Previous Snap Point"), this, SLOT(slotSnapRewind()),
-              QIcon::fromTheme(QStringLiteral("media-seek-backward")), Qt::ALT | Qt::Key_Left, QStringLiteral("navandplayback"));
-    addAction(QStringLiteral("monitor_seek_snap_forward"), i18n("Go to Next Snap Point"), this, SLOT(slotSnapForward()),
-              QIcon::fromTheme(QStringLiteral("media-seek-forward")), Qt::ALT | Qt::Key_Right, QStringLiteral("navandplayback"));
-
-    addAction(QStringLiteral("seek_clip_start"), i18n("Go to Clip Start"), this, SLOT(slotClipStart()), QIcon::fromTheme(QStringLiteral("media-seek-backward")),
-              Qt::Key_Home, QStringLiteral("navandplayback"));
-    addAction(QStringLiteral("seek_clip_end"), i18n("Go to Clip End"), this, SLOT(slotClipEnd()), QIcon::fromTheme(QStringLiteral("media-seek-forward")),
-              Qt::Key_End, QStringLiteral("navandplayback"));
-    addAction(QStringLiteral("monitor_seek_guide_backward"), i18n("Go to Previous Marker"), this, SLOT(slotGuideRewind()),
-              QIcon::fromTheme(QStringLiteral("media-seek-backward")), Qt::CTRL | Qt::Key_Left, QStringLiteral("navandplayback"));
-    addAction(QStringLiteral("monitor_seek_guide_forward"), i18n("Go to Next Marker"), this, SLOT(slotGuideForward()),
-              QIcon::fromTheme(QStringLiteral("media-seek-forward")), Qt::CTRL | Qt::Key_Right, QStringLiteral("navandplayback"));
-    addAction(QStringLiteral("align_playhead"), i18n("Align Playhead to Mouse Position"), this, SLOT(slotAlignPlayheadToMousePos()), QIcon(), Qt::Key_P,
-              QStringLiteral("navandplayback"));
-
-    addAction(QStringLiteral("grab_item"), i18n("Grab Current Item"), this, SLOT(slotGrabItem()), QIcon::fromTheme(QStringLiteral("transform-move")),
-              Qt::SHIFT | Qt::Key_G);
-
-    QAction *overwriteZone = addAction(QStringLiteral("overwrite_to_in_point"), i18n("Overwrite Clip Zone in Timeline"), this, SLOT(slotInsertClipOverwrite()),
-                                       QIcon::fromTheme(QStringLiteral("timeline-overwrite")), Qt::Key_B);
-    overwriteZone->setWhatsThis(xi18nc("@info:whatsthis", "When clicked the zone of the clip currently selected in the project bin is inserted at the playhead "
-                                                          "position in the active timeline. Clips at the insert position are cut and overwritten."));
-    QAction *insertZone = addAction(QStringLiteral("insert_to_in_point"), i18n("Insert Clip Zone in Timeline"), this, SLOT(slotInsertClipInsert()),
-                                    QIcon::fromTheme(QStringLiteral("timeline-insert")), Qt::Key_V);
-    insertZone->setWhatsThis(xi18nc("@info:whatsthis", "When clicked the zone of the clip currently selected in the project bin is inserted at the playhead "
-                                                       "position in the active timeline. Clips at the insert position are cut and shifted to the right."));
-    QAction *extractZone = addAction(QStringLiteral("remove_extract"), i18n("Extract Timeline Zone"), this, SLOT(slotExtractZone()),
-                                     QIcon::fromTheme(QStringLiteral("timeline-extract")), Qt::SHIFT | Qt::Key_X);
-    extractZone->setWhatsThis(xi18nc("@info:whatsthis", "Click to delete the timeline zone from the timeline. All clips to the right are shifted left."));
-    QAction *liftZone = addAction(QStringLiteral("remove_lift"), i18n("Lift Timeline Zone"), this, SLOT(slotLiftZone()),
-                                  QIcon::fromTheme(QStringLiteral("timeline-lift")), Qt::Key_Z);
-    liftZone->setWhatsThis(xi18nc("@info:whatsthis", "Click to delete the timeline zone from the timeline. All clips to the right stay in position."));
-    QAction *addPreviewZone = addAction(QStringLiteral("set_render_timeline_zone"), i18n("Add Preview Zone"), this, SLOT(slotDefinePreviewRender()),
-                                        QIcon::fromTheme(QStringLiteral("preview-add-zone")));
-    addPreviewZone->setWhatsThis(xi18nc("@info:whatsthis", "Add the currently defined timeline/selection zone as a preview render zone"));
-    QAction *removePreviewZone = addAction(QStringLiteral("unset_render_timeline_zone"), i18n("Remove Preview Zone"), this, SLOT(slotRemovePreviewRender()),
-                                           QIcon::fromTheme(QStringLiteral("preview-remove-zone")));
-    removePreviewZone->setWhatsThis(xi18nc(
-        "@info:whatsthis",
-        "Removes the currently defined timeline/selection zone from the preview render zone. Note that this can leave gaps in the preview render zones."));
-    QAction *removeAllPreviewZone = addAction(QStringLiteral("clear_render_timeline_zone"), i18n("Remove All Preview Zones"), this,
-                                              SLOT(slotClearPreviewRender()), QIcon::fromTheme(QStringLiteral("preview-remove-all")));
-    removeAllPreviewZone->setWhatsThis(xi18nc("@info:whatsthis", "Remove all preview render zones."));
-    QAction *startPreviewRender = addAction(QStringLiteral("prerender_timeline_zone"), i18n("Start Preview Render"), this, SLOT(slotPreviewRender()),
-                                            QIcon::fromTheme(QStringLiteral("preview-render-on")), QKeySequence(Qt::SHIFT | Qt::Key_Return));
-    startPreviewRender->setWhatsThis(xi18nc("@info:whatsthis",
-                                            "Click to start the rendering of all preview zones (recommended for areas with complex and many effects).<nl/>"
-                                            "Click on the down-arrow icon to get a list of options (for example: add preview render zone, remove all zones)."));
-    addAction(QStringLiteral("stop_prerender_timeline"), i18n("Stop Preview Render"), this, SLOT(slotStopPreviewRender()),
-              QIcon::fromTheme(QStringLiteral("preview-render-off")));
-
-    addAction(QStringLiteral("select_timeline_zone"), i18n("Adjust Timeline Zone to Selection"), this, SLOT(slotSelectTimelineZone()),
-              QIcon::fromTheme(QStringLiteral("edit-select")), Qt::SHIFT | Qt::Key_Z);
-    addAction(QStringLiteral("select_timeline_clip"), i18n("Select Clip"), this, SLOT(slotSelectTimelineClip()),
-              QIcon::fromTheme(QStringLiteral("edit-select")), Qt::Key_Plus);
-    addAction(QStringLiteral("deselect_timeline_clip"), i18n("Deselect Clip"), this, SLOT(slotDeselectTimelineClip()),
-              QIcon::fromTheme(QStringLiteral("edit-select")), Qt::Key_Minus);
-    addAction(QStringLiteral("select_add_timeline_clip"), i18n("Add Clip to Selection"), this, SLOT(slotSelectAddTimelineClip()),
-              QIcon::fromTheme(QStringLiteral("edit-select")), Qt::ALT | Qt::Key_Plus);
-    addAction(QStringLiteral("select_timeline_transition"), i18n("Select Transition"), this, SLOT(slotSelectTimelineTransition()),
-              QIcon::fromTheme(QStringLiteral("edit-select")), Qt::SHIFT | Qt::Key_Plus);
-    addAction(QStringLiteral("deselect_timeline_transition"), i18n("Deselect Transition"), this, SLOT(slotDeselectTimelineTransition()),
-              QIcon::fromTheme(QStringLiteral("edit-select")), Qt::SHIFT | Qt::Key_Minus);
-    addAction(QStringLiteral("select_add_timeline_transition"), i18n("Add Transition to Selection"), this, SLOT(slotSelectAddTimelineTransition()),
-              QIcon::fromTheme(QStringLiteral("edit-select")), Qt::ALT | Qt::SHIFT | Qt::Key_Plus);
-
-    addAction(QStringLiteral("delete_all_clip_markers"), i18n("Delete All Markers"), this, SLOT(slotDeleteAllClipMarkers()),
-              QIcon::fromTheme(QStringLiteral("edit-delete")));
-    addAction(QStringLiteral("add_marker_guide_quickly"), i18n("Add Marker Quickly"), this, SLOT(slotAddMarkerGuideQuickly()),
-              QIcon::fromTheme(QStringLiteral("bookmark-new")), QKeySequence(Qt::KeypadModifier | Qt::Key_Asterisk));
-
-    QAction *addMarkerWithCategory1 =
-        addAction(QStringLiteral("add_marker_guide_1"), i18n("Add Marker Category 1"), this, SLOT(slotAddMarkerWithCategory()),
-                  QIcon::fromTheme(QStringLiteral("bookmark-new")), QKeySequence(Qt::KeypadModifier | Qt::Key_1), QStringLiteral("guidecategorynumber"));
-    addMarkerWithCategory1->setData(1);
-    QAction *addMarkerWithCategory2 =
-        addAction(QStringLiteral("add_marker_guide_2"), i18n("Add Marker Category 2"), this, SLOT(slotAddMarkerWithCategory()),
-                  QIcon::fromTheme(QStringLiteral("bookmark-new")), QKeySequence(Qt::KeypadModifier | Qt::Key_2), QStringLiteral("guidecategorynumber"));
-    addMarkerWithCategory2->setData(2);
-    QAction *addMarkerWithCategory3 =
-        addAction(QStringLiteral("add_marker_guide_3"), i18n("Add Marker Category 3"), this, SLOT(slotAddMarkerWithCategory()),
-                  QIcon::fromTheme(QStringLiteral("bookmark-new")), QKeySequence(Qt::KeypadModifier | Qt::Key_3), QStringLiteral("guidecategorynumber"));
-    addMarkerWithCategory3->setData(3);
-    QAction *addMarkerWithCategory4 =
-        addAction(QStringLiteral("add_marker_guide_4"), i18n("Add Marker Category 4"), this, SLOT(slotAddMarkerWithCategory()),
-                  QIcon::fromTheme(QStringLiteral("bookmark-new")), QKeySequence(Qt::KeypadModifier | Qt::Key_4), QStringLiteral("guidecategorynumber"));
-    addMarkerWithCategory4->setData(4);
-    QAction *addMarkerWithCategory5 =
-        addAction(QStringLiteral("add_marker_guide_5"), i18n("Add Marker Category 5"), this, SLOT(slotAddMarkerWithCategory()),
-                  QIcon::fromTheme(QStringLiteral("bookmark-new")), QKeySequence(Qt::KeypadModifier | Qt::Key_5), QStringLiteral("guidecategorynumber"));
-    addMarkerWithCategory5->setData(5);
-    QAction *addMarkerWithCategory6 =
-        addAction(QStringLiteral("add_marker_guide_6"), i18n("Add Marker Category 6"), this, SLOT(slotAddMarkerWithCategory()),
-                  QIcon::fromTheme(QStringLiteral("bookmark-new")), QKeySequence(Qt::KeypadModifier | Qt::Key_6), QStringLiteral("guidecategorynumber"));
-    addMarkerWithCategory6->setData(6);
-    QAction *addMarkerWithCategory7 =
-        addAction(QStringLiteral("add_marker_guide_7"), i18n("Add Marker Category 7"), this, SLOT(slotAddMarkerWithCategory()),
-                  QIcon::fromTheme(QStringLiteral("bookmark-new")), QKeySequence(Qt::KeypadModifier | Qt::Key_7), QStringLiteral("guidecategorynumber"));
-    addMarkerWithCategory7->setData(7);
-    QAction *addMarkerWithCategory8 =
-        addAction(QStringLiteral("add_marker_guide_8"), i18n("Add Marker Category 8"), this, SLOT(slotAddMarkerWithCategory()),
-                  QIcon::fromTheme(QStringLiteral("bookmark-new")), QKeySequence(Qt::KeypadModifier | Qt::Key_8), QStringLiteral("guidecategorynumber"));
-    addMarkerWithCategory8->setData(8);
-    QAction *addMarkerWithCategory9 =
-        addAction(QStringLiteral("add_marker_guide_9"), i18n("Add Marker Category 9"), this, SLOT(slotAddMarkerWithCategory()),
-                  QIcon::fromTheme(QStringLiteral("bookmark-new")), QKeySequence(Qt::KeypadModifier | Qt::Key_9), QStringLiteral("guidecategorynumber"));
-    addMarkerWithCategory9->setData(9);
-    QAction *addMarkerWithCategory10 =
-        addAction(QStringLiteral("add_marker_guide_10"), i18n("Add Marker Category 10"), this, SLOT(slotAddMarkerWithCategory()),
-                  QIcon::fromTheme(QStringLiteral("bookmark-new")), QKeySequence(Qt::KeypadModifier | Qt::Key_0), QStringLiteral("guidecategorynumber"));
-    addMarkerWithCategory10->setData(10);
-
-    // Clip actions. We set some category info on the action data to enable/disable it contextually in timelinecontroller
-    KActionCategory *clipActionCategory = new KActionCategory(i18n("Current Selection"), actionCollection());
-
-    QAction *addMarker = addAction(QStringLiteral("add_clip_marker"), i18n("Add Marker"), this, SLOT(slotAddClipMarker()),
-                                   QIcon::fromTheme(QStringLiteral("bookmark-new")), QKeySequence(), clipActionCategory);
-    addMarker->setData('P');
-
-    QAction *delMarker = addAction(QStringLiteral("delete_clip_marker"), i18n("Delete Marker"), this, SLOT(slotDeleteClipMarker()),
-                                   QIcon::fromTheme(QStringLiteral("bookmark-remove")), QKeySequence(), clipActionCategory);
-    delMarker->setData('P');
-
-    QAction *editClipMarker = addAction(QStringLiteral("edit_clip_marker"), i18n("Edit Marker…"), this, SLOT(slotEditClipMarker()),
-                                        QIcon::fromTheme(QStringLiteral("bookmark-edit")), QKeySequence(), clipActionCategory);
-    editClipMarker->setObjectName(QStringLiteral("edit_marker"));
-    editClipMarker->setData('P');
-
-    QAction *splitAudio = addAction(QStringLiteral("clip_split"), i18n("Restore Audio"), this, SLOT(slotSplitAV()),
-                                    QIcon::fromTheme(QStringLiteral("document-new")), QKeySequence(), clipActionCategory);
-    // "S" will be handled specifically to change the action name depending on current selection
-    splitAudio->setData('S');
-    splitAudio->setEnabled(false);
-
-    QAction *extractClip = addAction(QStringLiteral("extract_clip"), i18n("Extract Clip"), this, SLOT(slotExtractClip()),
-                                     QIcon::fromTheme(QStringLiteral("timeline-extract")), QKeySequence(Qt::SHIFT | Qt::Key_Delete), clipActionCategory);
-    extractClip->setData('C');
-    extractClip->setEnabled(false);
-
-    QAction *extractToBin =
-        addAction(QStringLiteral("save_to_bin"), i18n("Save Clip Part to Bin"), this, SLOT(slotSaveZoneToBin()), QIcon(), QKeySequence(), clipActionCategory);
-    extractToBin->setData('C');
-    extractToBin->setEnabled(false);
-
-    QAction *switchEnable =
-        addAction(QStringLiteral("clip_switch"), i18n("Disable Clip"), this, SLOT(slotSwitchClip()), QIcon(), QKeySequence(), clipActionCategory);
-    // "W" will be handled specifically to change the action name depending on current selection
-    switchEnable->setData('W');
-    switchEnable->setEnabled(false);
-
-    // Audio reference
-    QAction *setAudioAlignReference = addAction(QStringLiteral("set_audio_align_ref"), i18n("Set Audio Reference"), this, SLOT(slotSetAudioAlignReference()),
-                                                QIcon(), QKeySequence(), clipActionCategory);
-    // "A" as data means this action should only be available for clips with audio
-    setAudioAlignReference->setData('A');
-    setAudioAlignReference->setEnabled(false);
-
-    QAction *alignAudio =
-        addAction(QStringLiteral("align_audio"), i18n("Align Audio to Reference"), this, SLOT(slotAlignAudio()), QIcon(), QKeySequence(), clipActionCategory);
-    // "A" as data means this action should only be available for clips with audio
-    // alignAudio->setData('A');
-    alignAudio->setEnabled(false);
-
-    // Timecode reference
-    QAction *setTimecodeReference = addAction(QStringLiteral("set_timecode_ref"), i18n("Set Timecode Reference"), this, SLOT(slotSetTimecodeReference()),
-                                              QIcon(), QKeySequence(), clipActionCategory);
-    setTimecodeReference->setEnabled(false);
-    QAction *alignTimecode = addAction(QStringLiteral("align_timecode"), i18n("Align Timecode to Reference"), this, SLOT(slotAlignTimecode()), QIcon(),
-                                       QKeySequence(), clipActionCategory);
-    alignTimecode->setEnabled(false);
-
-    QAction *act = addAction(QStringLiteral("edit_item_duration"), i18n("Edit Duration"), this, SLOT(slotEditItemDuration()),
-                             QIcon::fromTheme(QStringLiteral("measure")), QKeySequence(), clipActionCategory);
-    act->setEnabled(false);
-
-    act = addAction(QStringLiteral("edit_item_speed"), i18n("Change Speed"), this, SLOT(slotEditItemSpeed()), QIcon::fromTheme(QStringLiteral("speedometer")),
-                    QKeySequence(), clipActionCategory);
-    // "Q" as data means this action should only be available if the item is not endless and has no time remap
-    act->setData('Q');
-    act->setEnabled(false);
-
-    act = addAction(QStringLiteral("edit_item_remap"), i18n("Time Remap"), this, SLOT(slotRemapItemTime()), QIcon::fromTheme(QStringLiteral("speedometer")),
-                    QKeySequence(), clipActionCategory);
-    // "R" as data means this action should only be available if the item is not endless and has no speed effect
-    act->setData('R');
-    act->setCheckable(true);
-    act->setEnabled(false);
-
-    act = addAction(QStringLiteral("clip_in_project_tree"), i18n("Clip in Project Bin"), this, SLOT(slotClipInProjectTree()),
-                    QIcon::fromTheme(QStringLiteral("find-location")), QKeySequence(), clipActionCategory);
-    act->setEnabled(false);
-    // "C" as data means this action should only be available for clips - not for compositions
-    act->setData('C');
-    addAction(QStringLiteral("search_bin"), i18n("Search Bin Clip…"), this, SLOT(slotSearchBin()), QIcon::fromTheme(QStringLiteral("edit-find")));
-
-    addAction(QStringLiteral("cut_timeline_clip"), i18n("Cut Clip"), this, SLOT(slotCutTimelineClip()), QIcon::fromTheme(QStringLiteral("edit-cut")),
-              Qt::SHIFT | Qt::Key_R);
-
-    addAction(QStringLiteral("cut_timeline_all_clips"), i18n("Cut All Clips"), this, SLOT(slotCutTimelineAllClips()),
-              QIcon::fromTheme(QStringLiteral("edit-cut")), Qt::CTRL | Qt::SHIFT | Qt::Key_R);
-
-    addAction(QStringLiteral("delete_timeline_clip"), i18n("Delete Selected Item"), this, SLOT(slotDeleteItem()),
-              QIcon::fromTheme(QStringLiteral("edit-delete")), Qt::Key_Delete);
-
-    QAction *resizeStart = new QAction(QIcon(), i18n("Resize Item Start"), this);
-    addAction(QStringLiteral("resize_timeline_clip_start"), resizeStart, QKeySequence(Qt::Key_ParenLeft));
-    connect(resizeStart, &QAction::triggered, this, &MainWindow::slotResizeItemStart);
-
-    QAction *resizeEnd = new QAction(QIcon(), i18n("Resize Item End"), this);
-    addAction(QStringLiteral("resize_timeline_clip_end"), resizeEnd, QKeySequence(Qt::Key_ParenRight));
-    connect(resizeEnd, &QAction::triggered, this, &MainWindow::slotResizeItemEnd);
-
-    QAction *pasteEffects = addAction(QStringLiteral("paste_effects"), i18n("Paste Effects"), this, SLOT(slotPasteEffects()),
-                                      QIcon::fromTheme(QStringLiteral("edit-paste")), QKeySequence(), clipActionCategory);
-    pasteEffects->setEnabled(false);
-    // "C" as data means this action should only be available for clips - not for compositions
-    pasteEffects->setData('C');
-
-    QAction *delEffects = new QAction(QIcon::fromTheme(QStringLiteral("edit-delete")), i18n("Remove Effects"), this);
-    addAction(QStringLiteral("delete_effects"), delEffects, QKeySequence(), clipActionCategory);
-    delEffects->setEnabled(false);
-    // "C" as data means this action should only be available for clips - not for compositions
-    delEffects->setData('C');
-    connect(delEffects, &QAction::triggered, this, [this]() { getCurrentTimeline()->controller()->deleteEffects(); });
-
-    QAction *groupClip = addAction(QStringLiteral("group_clip"), i18n("Group Clips"), this, SLOT(slotGroupClips()),
-                                   QIcon::fromTheme(QStringLiteral("object-group")), Qt::CTRL | Qt::Key_G, clipActionCategory);
-    // "G" as data means this action should only be available for multiple items selection
-    groupClip->setData('G');
-    groupClip->setEnabled(false);
-
-    QAction *ungroupClip = addAction(QStringLiteral("ungroup_clip"), i18n("Ungroup Clips"), this, SLOT(slotUnGroupClips()),
-                                     QIcon::fromTheme(QStringLiteral("object-ungroup")), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_G), clipActionCategory);
-    // "U" as data means this action should only be available if selection is a group
-    ungroupClip->setData('U');
-    ungroupClip->setEnabled(false);
-
-    QAction *sentToSequence = addAction(QStringLiteral("send_sequence"), i18n("Create Sequence from Selection"), this, SLOT(slotCreateSequenceFromSelection()),
-                                        QIcon::fromTheme(QStringLiteral("bookmark-new")), QKeySequence(), clipActionCategory);
-    sentToSequence->setWhatsThis(
-        xi18nc("@info:whatsthis", "Adds the clip(s) currently selected in the timeline to a new sequence clip that can be opened in another timeline tab."));
-    sentToSequence->setData('G');
-    sentToSequence->setEnabled(false);
-
-    act = clipActionCategory->addAction(KStandardAction::Copy, this, SLOT(slotCopy()));
-    act->setEnabled(false);
-
-    act = clipActionCategory->addAction(KStandardAction::Cut, this, SLOT(slotCut()));
-    act->setEnabled(false);
-
-    KStandardAction::paste(this, SLOT(slotPaste()), actionCollection());
-
-    // Keyframe actions
-    m_assetPanel = new AssetPanel(this);
-    KActionCategory *kfActions = new KActionCategory(i18n("Effect Keyframes"), actionCollection());
-    addAction(QStringLiteral("keyframe_add"), i18n("Add/Remove Keyframe"), m_assetPanel, SLOT(slotAddRemoveKeyframe()),
-              QIcon::fromTheme(QStringLiteral("keyframe-add")), QKeySequence(), kfActions);
-    addAction(QStringLiteral("keyframe_next"), i18n("Go to next keyframe"), m_assetPanel, SLOT(slotNextKeyframe()),
-              QIcon::fromTheme(QStringLiteral("keyframe-next")), QKeySequence(), kfActions);
-    addAction(QStringLiteral("keyframe_previous"), i18n("Go to previous keyframe"), m_assetPanel, SLOT(slotPreviousKeyframe()),
-              QIcon::fromTheme(QStringLiteral("keyframe-previous")), QKeySequence(), kfActions);
-
-    kdenliveCategoryMap.insert(QStringLiteral("timelineselection"), clipActionCategory);
-
-    addAction(QStringLiteral("insert_space"), i18n("Insert Space…"), this, SLOT(slotInsertSpace()));
-    addAction(QStringLiteral("delete_space"), i18n("Remove Space"), this, SLOT(slotRemoveSpace()));
-    addAction(QStringLiteral("delete_all_spaces"), i18n("Remove All Spaces After Cursor"), this, SLOT(slotRemoveAllSpacesInTrack()));
-    addAction(QStringLiteral("delete_all_clips"), i18n("Remove All Clips After Cursor"), this, SLOT(slotRemoveAllClipsInTrack()));
-    addAction(QStringLiteral("delete_space_all_tracks"), i18n("Remove Space in All Tracks"), this, SLOT(slotRemoveSpaceInAllTracks()));
-
-    KActionCategory *timelineActions = new KActionCategory(i18n("Tracks"), actionCollection());
-    QAction *insertTrack = new QAction(QIcon(), i18nc("@action", "Insert Track…"), this);
-    connect(insertTrack, &QAction::triggered, this, &MainWindow::slotInsertTrack);
-    timelineActions->addAction(QStringLiteral("insert_track"), insertTrack);
-
-    QAction *autoTrackHeight = new QAction(QIcon(), i18n("Fit all Tracks in View"), this);
-    autoTrackHeight->setCheckable(true);
-    autoTrackHeight->setChecked(KdenliveSettings::autotrackheight());
-    connect(autoTrackHeight, &QAction::triggered, this, &MainWindow::slotAutoTrackHeight);
-    timelineActions->addAction(QStringLiteral("fit_all_tracks"), autoTrackHeight);
-
-    QAction *masterEffectStack = new QAction(QIcon::fromTheme(QStringLiteral("composite-track-on")), i18n("Sequence effects"), this);
-    connect(masterEffectStack, &QAction::triggered, this, [&]() {
-        pCore->monitorManager()->activateMonitor(Kdenlive::ProjectMonitor);
-        getCurrentTimeline()->controller()->showMasterEffects();
-    });
-    timelineActions->addAction(QStringLiteral("master_effects"), masterEffectStack);
-
-    QAction *switchTrackTarget = new QAction(QIcon(), i18n("Switch Track Target Audio Stream"), this);
-    connect(switchTrackTarget, &QAction::triggered, this, &MainWindow::slotSwitchTrackAudioStream);
-    timelineActions->addAction(QStringLiteral("switch_target_stream"), switchTrackTarget);
-    actionCollection()->setDefaultShortcut(switchTrackTarget, Qt::Key_Apostrophe);
-
-    QAction *deleteTrack = new QAction(QIcon(), i18n("Delete Track…"), this);
-    connect(deleteTrack, &QAction::triggered, this, &MainWindow::slotDeleteTrack);
-    timelineActions->addAction(QStringLiteral("delete_track"), deleteTrack);
-    deleteTrack->setData("delete_track");
-
-    QAction *showAudio = new QAction(QIcon(), i18n("Show Record Controls"), this);
-    connect(showAudio, &QAction::triggered, this, &MainWindow::slotShowTrackRec);
-    timelineActions->addAction(QStringLiteral("show_track_record"), showAudio);
-    showAudio->setCheckable(true);
-    showAudio->setData("show_track_record");
-
-    QAction *selectTrack = new QAction(QIcon(), i18n("Select All in Current Track"), this);
-    connect(selectTrack, &QAction::triggered, this, &MainWindow::slotSelectTrack);
-    timelineActions->addAction(QStringLiteral("select_track"), selectTrack);
-
-    QAction *selectAll = KStandardAction::selectAll(this, SLOT(slotSelectAllTracks()), this);
-    selectAll->setIcon(QIcon::fromTheme(QStringLiteral("edit-select-all")));
-    selectAll->setShortcutContext(Qt::WidgetWithChildrenShortcut);
-    timelineActions->addAction(QStringLiteral("select_all_tracks"), selectAll);
-
-    QAction *unselectAll = KStandardAction::deselect(this, SLOT(slotUnselectAllTracks()), this);
-    unselectAll->setIcon(QIcon::fromTheme(QStringLiteral("edit-select-none")));
-    unselectAll->setShortcutContext(Qt::WidgetWithChildrenShortcut);
-    timelineActions->addAction(QStringLiteral("unselect_all_tracks"), unselectAll);
-
-    kdenliveCategoryMap.insert(QStringLiteral("timeline"), timelineActions);
-
-    // Cached data management
-    addAction(QStringLiteral("manage_cache"), i18n("Manage Cached Data…"), this, SLOT(slotManageCache()),
-              QIcon::fromTheme(QStringLiteral("network-server-database")));
-
-    QAction *disablePreview = new QAction(i18n("Disable Timeline Preview"), this);
-    disablePreview->setCheckable(true);
-    addAction(QStringLiteral("disable_preview"), disablePreview);
-
-    addAction(QStringLiteral("add_sequence_marker"), i18n("Add/Remove Timeline Marker"), this, SLOT(slotAddGuide()),
-              QIcon::fromTheme(QStringLiteral("bookmarks")), Qt::Key_G);
-    addAction(QStringLiteral("delete_sequence_marker"), i18n("Delete Timeline Marker"), this, SLOT(slotDeleteGuide()),
-              QIcon::fromTheme(QStringLiteral("bookmark-remove")));
-    addAction(QStringLiteral("edit_sequence_marker"), i18n("Edit Timeline Marker…"), this, SLOT(slotEditGuide()),
-              QIcon::fromTheme(QStringLiteral("bookmark-edit")));
-
-    addAction(QStringLiteral("export_guides"), i18n("Export Markers…"), this, SLOT(slotExportGuides()), QIcon::fromTheme(QStringLiteral("document-export")));
-    addAction(QStringLiteral("search_guide"), i18n("Search Marker…"), this, SLOT(slotSearchGuide()), QIcon::fromTheme(QStringLiteral("edit-find")));
-
-    QAction *lockGuides =
-        addAction(QStringLiteral("lock_guides"), i18n("Timeline Markers Locked"), this, SLOT(slotLockGuides(bool)), QIcon::fromTheme(QStringLiteral("lock")));
-    lockGuides->setCheckable(true);
-    lockGuides->setChecked(KdenliveSettings::lockedGuides());
-    lockGuides->setToolTip(i18n("Lock Timeline Markers"));
-    lockGuides->setWhatsThis(xi18nc(
-        "@info:whatsthis", "Lock Timeline Markers. When locked, the markers won't move when using the spacer tool or inserting/removing blank in tracks."));
-
-    addAction(QStringLiteral("add_subtitle"), i18n("Add Subtitle"), this, SLOT(slotAddSubtitle()), QIcon::fromTheme(QStringLiteral("list-add")),
-              Qt::SHIFT | Qt::Key_S);
-    addAction(QStringLiteral("disable_subtitle"), i18n("Disable Subtitle"), this, SLOT(slotDisableSubtitle()), QIcon::fromTheme(QStringLiteral("view-hidden")));
-    addAction(QStringLiteral("lock_subtitle"), i18n("Lock Subtitle"), this, SLOT(slotLockSubtitle()), QIcon::fromTheme(QStringLiteral("lock")));
-
-    addAction(QStringLiteral("manage_subtitle"), i18n("Manage Subtitles"), this, SLOT(slotManageSubtitle()),
-              QIcon::fromTheme(QStringLiteral("settings-configure")));
-    addAction(QStringLiteral("import_subtitle"), i18n("Import Subtitle File…"), this, SLOT(slotImportSubtitle()),
-              QIcon::fromTheme(QStringLiteral("document-import")));
-    addAction(QStringLiteral("export_subtitle"), i18n("Export Subtitle File…"), this, SLOT(slotExportSubtitle()),
-              QIcon::fromTheme(QStringLiteral("document-export")));
-    addAction(QStringLiteral("delete_subtitle_clip"), i18n("Delete Subtitle"), this, SLOT(slotDeleteItem()), QIcon::fromTheme(QStringLiteral("edit-delete")));
-    addAction(QStringLiteral("audio_recognition"), i18n("Speech Recognition…"), this, SLOT(slotSpeechRecognition()),
-              QIcon::fromTheme(QStringLiteral("autocorrection")));
-
-    m_saveAction = KStandardAction::save(pCore->projectManager(), SLOT(saveFile()), actionCollection());
-    m_saveAction->setIcon(QIcon::fromTheme(QStringLiteral("document-save")));
-
-    QAction *const showMenuBarAction = KStandardAction::showMenubar(this, &MainWindow::showMenuBar, actionCollection());
-    showMenuBarAction->setWhatsThis(xi18nc("@info:whatsthis", "This switches between having a <emphasis>Menubar</emphasis> "
-                                                              "and having a <interface>Hamburger Menu</interface> button in the main Toolbar."));
-
-    KStandardAction::quit(this, &MainWindow::close, actionCollection());
-    KStandardAction::keyBindings(this, &MainWindow::slotEditKeys, actionCollection());
-    KStandardAction::preferences(this, &MainWindow::slotPreferences, actionCollection());
-    KStandardAction::configureNotifications(this, &MainWindow::configureNotifications, actionCollection());
-    KStandardAction::fullScreen(this, &MainWindow::slotFullScreen, this, actionCollection());
-
-    // cppcheck-suppress legacyUninitvar
-    QAction *undo = KStandardAction::undo(m_commandStack, SLOT(undo()), actionCollection());
-    undo->setEnabled(false);
-    connect(m_commandStack, &QUndoGroup::canUndoChanged, undo, &QAction::setEnabled);
-
-    // cppcheck-suppress legacyUninitvar
-    QAction *redo = KStandardAction::redo(m_commandStack, SLOT(redo()), actionCollection());
-    redo->setEnabled(false);
-    connect(m_commandStack, &QUndoGroup::canRedoChanged, redo, &QAction::setEnabled);
-    connect(this, &MainWindow::enableUndo, this, [this, undo, redo](bool enable) {
-        bool undoEnabled = enable;
-        if (enable && m_commandStack->activeStack()) {
-            enable = m_commandStack->activeStack()->canRedo();
-            undoEnabled = m_commandStack->activeStack()->canUndo();
-        }
-        redo->setEnabled(enable);
-        undo->setEnabled(undoEnabled);
-    });
-
-    addAction(QStringLiteral("copy_debuginfo"), i18n("Copy Debug Information"), this, SLOT(slotCopyDebugInfo()), QIcon::fromTheme(QStringLiteral("edit-copy")));
-
-    QAction *disableEffects = addAction(QStringLiteral("disable_timeline_effects"), i18n("Disable Timeline Effects"), pCore->projectManager(),
-                                        SLOT(slotDisableTimelineEffects(bool)), QIcon::fromTheme(QStringLiteral("tools-wizard")));
-    disableEffects->setData("disable_timeline_effects");
-    disableEffects->setCheckable(true);
-    disableEffects->setChecked(false);
-
-    addAction(QStringLiteral("switch_track_disabled"), i18n("Toggle Track Disabled"), pCore->projectManager(), SLOT(slotSwitchTrackDisabled()), QIcon(),
-              Qt::SHIFT | Qt::Key_H, timelineActions);
-    addAction(QStringLiteral("switch_all_track_disabled"), i18n("Toggle All Tracks Disabled"), pCore->projectManager(), SLOT(slotSwitchAllTrackDisabled()),
-              QIcon(), Qt::CTRL | Qt::SHIFT | Qt::Key_H, timelineActions);
-    addAction(QStringLiteral("switch_track_lock"), i18n("Toggle Track Lock"), pCore->projectManager(), SLOT(slotSwitchTrackLock()), QIcon(),
-              Qt::SHIFT | Qt::Key_L, timelineActions);
-    addAction(QStringLiteral("switch_all_track_lock"), i18n("Toggle All Tracks Lock"), pCore->projectManager(), SLOT(slotSwitchAllTrackLock()), QIcon(),
-              Qt::CTRL | Qt::SHIFT | Qt::Key_L, timelineActions);
-    addAction(QStringLiteral("switch_track_target"), i18n("Toggle Track Target"), pCore->projectManager(), SLOT(slotSwitchTrackTarget()), QIcon(),
-              Qt::SHIFT | Qt::Key_T, timelineActions);
-    addAction(QStringLiteral("switch_active_target"), i18n("Toggle Track Active"), pCore->projectManager(), SLOT(slotSwitchTrackActive()), QIcon(), Qt::Key_A,
-              timelineActions);
-    addAction(QStringLiteral("switch_all_targets"), i18n("Toggle All Tracks Active"), pCore->projectManager(), SLOT(slotSwitchAllTrackActive()), QIcon(),
-              Qt::SHIFT | Qt::Key_A, timelineActions);
-    addAction(QStringLiteral("activate_all_targets"), i18n("Switch All Tracks Active"), pCore->projectManager(), SLOT(slotMakeAllTrackActive()), QIcon(),
-              Qt::SHIFT | Qt::ALT | Qt::Key_A, timelineActions);
-    addAction(QStringLiteral("restore_all_sources"), i18n("Restore Current Clip Target Tracks"), pCore->projectManager(), SLOT(slotRestoreTargetTracks()), {},
-              {}, timelineActions);
-    addAction(QStringLiteral("add_project_note"), i18n("Add Project Note"), pCore->projectManager(), SLOT(slotAddProjectNote()),
-              QIcon::fromTheme(QStringLiteral("list-add")), {}, timelineActions);
-
-    // Build activate track shortcut sequences
-    QList<int> keysequence{Qt::Key_1, Qt::Key_2, Qt::Key_3, Qt::Key_4, Qt::Key_5, Qt::Key_6, Qt::Key_7, Qt::Key_8, Qt::Key_9};
-    for (int i = 1; i < 10; i++) {
-        QAction *ac = new QAction(QIcon(), i18n("Select Audio Track %1", i), this);
-        ac->setData(i - 1);
-        connect(ac, &QAction::triggered, this, &MainWindow::slotActivateAudioTrackSequence);
-        addAction(QStringLiteral("activate_audio_%1").arg(i), ac, QKeySequence(Qt::ALT | keysequence[i - 1]), timelineActions);
-        QAction *ac2 = new QAction(QIcon(), i18n("Select Video Track %1", i), this);
-        ac2->setData(i - 1);
-        connect(ac2, &QAction::triggered, this, &MainWindow::slotActivateVideoTrackSequence);
-        addAction(QStringLiteral("activate_video_%1").arg(i), ac2, QKeySequence(keysequence[i - 1]), timelineActions);
-        QAction *ac3 = new QAction(QIcon(), i18n("Select Target %1", i), this);
-        ac3->setData(i - 1);
-        connect(ac3, &QAction::triggered, this, &MainWindow::slotActivateTarget);
-        addAction(QStringLiteral("activate_target_%1").arg(i), ac3, QKeySequence(Qt::CTRL | keysequence[i - 1]), timelineActions);
-    }
-
-    // Setup effects and transitions actions.
-    KActionCategory *transitionActions = new KActionCategory(i18n("Transitions"), actionCollection());
-    auto allTransitions = TransitionsRepository::get()->getNames();
-    for (const auto &transition : std::as_const(allTransitions)) {
-        auto *transAction = new QAction(transition.first, this);
-        transAction->setData(transition.second);
-        transAction->setIconVisibleInMenu(false);
-        transitionActions->addAction("transition_" + transition.second, transAction);
-    }
-
-    // monitor actions
-    addAction(QStringLiteral("extract_frame"), i18n("Extract Frame…"), pCore->monitorManager(), SLOT(slotExtractCurrentFrame()),
-              QIcon::fromTheme(QStringLiteral("insert-image")));
-
-    addAction(QStringLiteral("extract_frame_to_project"), i18n("Extract Frame to Project…"), pCore->monitorManager(), SLOT(slotExtractCurrentFrameToProject()),
-              QIcon::fromTheme(QStringLiteral("insert-image")));
-
-    addAction(QStringLiteral("extract_frame_to_clipboard"), i18n("Extract Frame to Clipboard"), pCore->monitorManager(),
-              SLOT(slotExtractCurrentFrameToClipboard()), QIcon::fromTheme(QStringLiteral("insert-image")));
-}
-
 void MainWindow::saveOptions()
 {
     KdenliveSettings::self()->save();
     pCore->projectManager()->saveRecentFiles();
 }
 
-bool MainWindow::readOptions()
+void MainWindow::initializeOptions()
 {
     KSharedConfigPtr config = KSharedConfig::openConfig();
-    pCore->projectManager()->recentFilesAction()->loadEntries(KConfigGroup(config, "Recent Files"));
 
     if (KdenliveSettings::defaultprojectfolder().isEmpty()) {
         QDir dir(QStandardPaths::writableLocation(QStandardPaths::MoviesLocation));
@@ -2421,7 +1053,6 @@ bool MainWindow::readOptions()
     if (KdenliveSettings::guidesCategories().isEmpty()) {
         KdenliveSettings::setGuidesCategories(KdenliveDoc::getDefaultGuideCategories());
     }
-    return firstRun;
 }
 
 void MainWindow::slotRunWizard()
@@ -2446,14 +1077,13 @@ void MainWindow::slotEditProjectSettings(int ix)
     KdenliveDoc *project = pCore->currentDoc();
     QPair<int, int> p = getCurrentTimeline()->getAvTracksCount();
     int channels = project->getDocumentProperty(QStringLiteral("audioChannels"), QStringLiteral("2")).toInt();
-    ProjectSettings *w =
-        new ProjectSettings(project, project->metadata(), p.second, p.first, channels, project->projectTempFolder(), true, !project->isModified(), this);
+    std::unique_ptr<ProjectSettings> w(new ProjectSettings(project, project->metadata(), p.second, p.first, channels, true, !project->isModified(), this));
     if (ix > 0) {
         w->tabWidget->setCurrentIndex(ix);
     }
-    connect(w, &ProjectSettings::disableProxies, this, &MainWindow::slotDisableProxies);
+    connect(w.get(), &ProjectSettings::disableProxies, this, &MainWindow::slotDisableProxies);
     // connect(w, SIGNAL(disablePreview()), pCore->projectManager()->currentTimeline(), SLOT(invalidateRange()));
-    connect(w, &ProjectSettings::refreshProfiles, this, &MainWindow::slotRefreshProfiles);
+    connect(w.get(), &ProjectSettings::refreshProfiles, this, &MainWindow::slotRefreshProfiles);
 
     if (w->exec() == QDialog::Accepted) {
         QString profile = w->selectedProfile();
@@ -2476,7 +1106,7 @@ void MainWindow::slotEditProjectSettings(int ix)
             modified = true;
             project->setDocumentProperty(QStringLiteral("previewparameters"), w->previewParams());
             project->setDocumentProperty(QStringLiteral("previewextension"), w->previewExtension());
-            slotClearPreviewRender(false);
+            getCurrentTimeline()->controller()->clearPreviewRange(false);
         }
 
         bool proxiesChanged = false;
@@ -2538,29 +1168,79 @@ void MainWindow::slotEditProjectSettings(int ix)
                 m_renderWidget->updateMetadataToolTip();
             }
         }
-        QString newProjectFolder = w->storageFolder();
 
-        if (w->docFolderAsStorageFolder()) {
-            newProjectFolder = QFileInfo(project->url().toLocalFile()).absolutePath() + QStringLiteral("/cachefiles");
-        }
-        if (newProjectFolder.isEmpty()) {
-            newProjectFolder = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
-        }
-        if (newProjectFolder != project->projectTempFolder()) {
-            KMessageBox::ButtonCode answer;
-            // Project folder changed:
-            if (project->isModified()) {
-                answer = KMessageBox::warningContinueCancel(
-                    this, i18n("The current project has not been saved.<br/>This will first save the project, then move "
-                               "all temporary files from <br/><b>%1</b> to <b>%2</b>,<br>and the project file will be reloaded",
-                               project->projectTempFolder(), newProjectFolder));
+        // Check storage location for project files
+        auto storageType = w->storageType();
+        auto currentStorageInfo = project->projectTempFolder();
+        ProjectStorageType previousStorageType = currentStorageInfo.second;
+        const QString currentStorage = currentStorageInfo.first;
+        QString pathToMove;
+        KMessageBox::ButtonCode answer = KMessageBox::Cancel;
+        if (previousStorageType == storageType) {
+            if (storageType == StoreInCustomFolder) {
+                // Check if custom folder changed
+                if (QFileInfo(w->storageFolder()).absoluteFilePath() != QFileInfo(currentStorage).absoluteFilePath()) {
+                    pathToMove = w->storageFolder();
+                    answer = KMessageBox::warningContinueCancel(
+                        this, i18n("This will move all temporary files from<br/><b>%1</b> to <b>%2</b>,<br/>the project file will then be reloaded",
+                                   currentStorage, pathToMove));
+                }
+            }
+        } else {
+            qDebug() << "5555555555555555555555555555555555555\n\nDETECTING PROJECT STORAGE_: " << storageType << "\n\n5555555555555555555555";
+            if (project->url().isEmpty() && storageType == StoreWithProjectFile) {
+                // New project, first save then move
+                answer = KMessageBox::warningContinueCancel(this, i18n("Project has not been saved.<br/>This will first save the project, then move "
+                                                                       "all temporary files from <br/><b>%1</b> to the project file location and reload",
+                                                                       currentStorage));
                 if (answer == KMessageBox::Continue) {
+                    project->setDocumentProperty(QStringLiteral("storagetype"), QString::number(int(storageType)));
                     pCore->projectManager()->saveFile();
+                    /*QDir oldDir(currentStorage);
+                    QString documentId = QDir::cleanPath(project->getDocumentProperty(QStringLiteral("documentid")));
+                    bool ok;
+                    documentId.toLongLong(&ok, 10);
+                    if (!ok || documentId.isEmpty()) {
+                        KMessageBox::error(this, i18n("Cannot perform operation, invalid document id: %1", documentId));
+                        return;
+                    }
+
+                    const QString savePath = pCore->projectManager()->getSavePath();
+                    if (savePath.isEmpty()) {
+                        return;
+                    }
+                    pathToMove = QFileInfo(savePath).absolutePath() + QStringLiteral("/cachefiles");
+                    QDir newDir(pathToMove);
+                    // Update project's url, project will be saved after files are copied
+                    project->setUrl(QUrl::fromLocalFile(savePath));
+                    pCore->projectManager()->moveProjectData(storageType, oldDir.absoluteFilePath(documentId), newDir.absolutePath());*/
+                    return;
+                    // answer = KMessageBox::Cancel;
                 }
             } else {
-                answer = KMessageBox::warningContinueCancel(
-                    this, i18n("This will move all temporary files from<br/><b>%1</b> to <b>%2</b>,<br/>the project file will then be reloaded",
-                               project->projectTempFolder(), newProjectFolder));
+                qDebug() << "5555555555555555555555555555555555555\n\nDETECTING ALREADY SAVED PROJECT : " << storageType << "\n\n5555555555555555555555";
+                answer = KMessageBox::Continue;
+                if (storageType == StoreWithProjectFile) {
+                    pathToMove = QFileInfo(project->url().toLocalFile()).absolutePath() + QStringLiteral("/cachefiles");
+                } else if (storageType == StoreInCustomFolder) {
+                    pathToMove = w->storageFolder();
+                } else {
+                    pathToMove = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+                }
+                if (project->isModified()) {
+                    // Project folder changed, moving data
+                    answer = KMessageBox::warningContinueCancel(
+                        this, i18n("The current project has not been saved.<br/>This will first save the project, then move "
+                                   "all temporary files from <br/><b>%1</b> to <b>%2</b>,<br>and the project file will be reloaded",
+                                   currentStorage, pathToMove));
+                    if (answer == KMessageBox::Continue) {
+                        pCore->projectManager()->saveFile();
+                    }
+                } else {
+                    answer = KMessageBox::warningContinueCancel(
+                        this, i18n("This will move all temporary files from<br/><b>%1</b> to <b>%2</b>,<br/>the project file will then be reloaded",
+                                   currentStorage, pathToMove));
+                }
             }
             if (answer == KMessageBox::Continue) {
                 // Proceed with move
@@ -2570,13 +1250,13 @@ void MainWindow::slotEditProjectSettings(int ix)
                 if (!ok || documentId.isEmpty()) {
                     KMessageBox::error(this, i18n("Cannot perform operation, invalid document id: %1", documentId));
                 } else {
-                    QDir newDir(newProjectFolder);
-                    QDir oldDir(project->projectTempFolder());
+                    QDir newDir(pathToMove);
+                    QDir oldDir(currentStorage);
                     if (newDir.exists(documentId)) {
                         KMessageBox::error(this, i18n("Cannot perform operation, target directory already exists: %1", newDir.absoluteFilePath(documentId)));
                     } else {
                         // Proceed with the move
-                        pCore->projectManager()->moveProjectData(oldDir.absoluteFilePath(documentId), newDir.absolutePath());
+                        pCore->projectManager()->moveProjectData(storageType, oldDir.absoluteFilePath(documentId), newDir.absolutePath());
                     }
                 }
             }
@@ -2602,7 +1282,6 @@ void MainWindow::slotEditProjectSettings(int ix)
             project->setModified();
         }
     }
-    delete w;
 }
 
 void MainWindow::slotDisableProxies()
@@ -2631,13 +1310,13 @@ void MainWindow::updateProjectPath(const QString &path)
     }
 }
 
-void MainWindow::slotRenderProject()
+void MainWindow::ensureRenderWidget()
 {
     KdenliveDoc *project = pCore->currentDoc();
-
     if (!m_renderWidget && project) {
         m_renderWidget = new RenderWidget(project->useProxy(), this);
         connect(m_renderWidget, &RenderWidget::shutdown, this, &MainWindow::slotShutdown);
+        connect(m_renderWidget, &RenderWidget::closeAfterRender, this, &MainWindow::slotCloseAfterRender);
         connect(m_renderWidget, &RenderWidget::selectedRenderProfile, this, &MainWindow::slotSetDocumentRenderProfile);
         connect(m_renderWidget, &RenderWidget::abortProcess, this, &MainWindow::abortRenderJob);
         connect(pCore.get(), &Core::gotMissingClipsCount, m_renderWidget, &RenderWidget::updateMissingClipsCount);
@@ -2647,7 +1326,11 @@ void MainWindow::slotRenderProject()
         m_renderWidget->updateDocumentPath();
         m_renderWidget->setRenderProfile(project->getRenderProperties());
     }
+}
 
+void MainWindow::slotRenderProject()
+{
+    ensureRenderWidget();
     slotCheckRenderStatus();
     if (m_renderWidget) {
         m_renderWidget->showNormal();
@@ -2662,9 +1345,10 @@ void MainWindow::slotRenderProject()
 
 void MainWindow::slotCheckRenderStatus()
 {
-    // Stub: missing-clip check was removed upstream when the render
-    // widget lost its missingClips() method.  Kept as a no-op because
-    // the slot is still connected from slotUpdateRenderWidgetStuff().
+    // Make sure there are no missing clips
+    // TODO
+    /*if (m_renderWidget)
+        m_renderWidget->missingClips(pCore->bin()->hasMissingClips());*/
 }
 
 void MainWindow::setRenderingProgress(const QString &url, int progress, int frame)
@@ -2711,3139 +1395,6 @@ void MainWindow::scriptRender(const QString &url)
     Q_UNUSED(url)
     slotRenderProject();
     m_renderWidget->slotPrepareExport(true);
-}
-
-// ── Render with parameters ────────────────────────────────────────────────
-
-bool MainWindow::scriptRenderWithParams(const QString &outputFile, const QString &presetName,
-                                         int inFrame, int outFrame,
-                                         const QStringList &paramKeys, const QStringList &paramValues)
-{
-    Q_UNUSED(outputFile) Q_UNUSED(presetName) Q_UNUSED(inFrame) Q_UNUSED(outFrame)
-    Q_UNUSED(paramKeys) Q_UNUSED(paramValues)
-    // TODO: implement when RenderPresetRepository API is public
-    return false;
-}
-
-QStringList MainWindow::scriptGetRenderPresets()
-{
-    // TODO: implement when RenderPresetRepository API is public
-    return {};
-}
-
-QVariantList MainWindow::scriptGetRenderJobs()
-{
-    // TODO: implement when render job list API is public
-    return {};
-}
-
-bool MainWindow::scriptAbortRenderJob(const QString &outputPath)
-{
-    if (outputPath.isEmpty()) return false;
-    Q_EMIT abortRenderJob(outputPath);
-    return true;
-}
-
-// ── Scripting API Implementation (D-Bus: org.kde.kdenlive.scripting) ────────
-
-// ── Project Management ─────────────────────────────────────────────────────
-
-QString MainWindow::scriptNewProject(const QString &name)
-{
-    Q_UNUSED(name)
-    // Kdenlive creates "untitled" projects; we trigger new file and return the name
-    pCore->projectManager()->newFile(false);
-    if (pCore->currentDoc()) {
-        return pCore->currentDoc()->url().fileName();
-    }
-    return QString();
-}
-
-bool MainWindow::scriptOpenProject(const QString &filePath)
-{
-    if (filePath.isEmpty()) return false;
-    pCore->projectManager()->openFile(QUrl::fromLocalFile(filePath));
-    return pCore->currentDoc() != nullptr;
-}
-
-bool MainWindow::scriptSaveProject()
-{
-    if (!pCore->currentDoc()) return false;
-    pCore->projectManager()->saveFile();
-    return true;
-}
-
-bool MainWindow::scriptSaveProjectAs(const QString &filePath)
-{
-    if (!pCore->currentDoc() || filePath.isEmpty()) return false;
-    pCore->projectManager()->saveFileAs(filePath);
-    return true;
-}
-
-bool MainWindow::scriptUndo(int steps)
-{
-    if (!m_commandStack || !m_commandStack->activeStack()) return false;
-    int done = 0;
-    for (int i = 0; i < steps; ++i) {
-        if (!m_commandStack->activeStack()->canUndo()) break;
-        m_commandStack->activeStack()->undo();
-        ++done;
-    }
-    return done > 0;
-}
-
-bool MainWindow::scriptRedo(int steps)
-{
-    if (!m_commandStack || !m_commandStack->activeStack()) return false;
-    int done = 0;
-    for (int i = 0; i < steps; ++i) {
-        if (!m_commandStack->activeStack()->canRedo()) break;
-        m_commandStack->activeStack()->redo();
-        ++done;
-    }
-    return done > 0;
-}
-
-QString MainWindow::scriptUndoStatus()
-{
-    if (!m_commandStack || !m_commandStack->activeStack()) {
-        return QStringLiteral("can_undo=false;can_redo=false;undo_text=;redo_text=;index=0;count=0");
-    }
-    auto *stack = m_commandStack->activeStack();
-    return QStringLiteral("can_undo=%1;can_redo=%2;undo_text=%3;redo_text=%4;index=%5;count=%6")
-        .arg(stack->canUndo() ? QStringLiteral("true") : QStringLiteral("false"), stack->canRedo() ? QStringLiteral("true") : QStringLiteral("false"),
-             stack->undoText(), stack->redoText(), QString::number(stack->index()), QString::number(stack->count()));
-}
-
-QString MainWindow::scriptGetProjectName()
-{
-    if (!pCore->currentDoc()) return QString();
-    return pCore->currentDoc()->url().fileName();
-}
-
-QString MainWindow::scriptGetProjectPath()
-{
-    if (!pCore->currentDoc()) return QString();
-    return pCore->currentDoc()->url().toLocalFile();
-}
-
-double MainWindow::scriptGetProjectFps()
-{
-    return pCore->getCurrentFps();
-}
-
-int MainWindow::scriptGetProjectResolutionWidth()
-{
-    if (!pCore->currentDoc()) return 0;
-    return pCore->currentDoc()->width();
-}
-
-int MainWindow::scriptGetProjectResolutionHeight()
-{
-    if (!pCore->currentDoc()) return 0;
-    return pCore->currentDoc()->height();
-}
-
-QString MainWindow::scriptGetProjectProperty(const QString &key)
-{
-    if (!pCore->currentDoc()) return QString();
-    return pCore->currentDoc()->getDocumentProperty(key);
-}
-
-bool MainWindow::scriptSetProjectProperty(const QString &key, const QString &value)
-{
-    if (!pCore->currentDoc()) return false;
-    pCore->currentDoc()->setDocumentProperty(key, value);
-    return true;
-}
-
-// ── Project Profile ───────────────────────────────────────────────────────
-
-bool MainWindow::scriptSetProjectProfile(int width, int height, int fpsNum, int fpsDen)
-{
-    if (!pCore->currentDoc()) return false;
-    if (width <= 0 || height <= 0 || fpsNum <= 0 || fpsDen <= 0) return false;
-
-    // Create a ProfileParam with the requested parameters
-    std::unique_ptr<ProfileParam> newProfile(new ProfileParam(
-        width, height, fpsNum, fpsDen,
-        width, height,   // display aspect ratio (square pixels assumed)
-        1, 1,            // sample aspect ratio
-        709,             // colorspace (ITU-R 709)
-        false            // progressive (not interlaced)
-    ));
-    newProfile->m_description = QStringLiteral("%1x%2 %3/%4fps").arg(width).arg(height).arg(fpsNum).arg(fpsDen);
-
-    // Try to find matching existing profile
-    QString matchingPath = ProfileRepository::get()->findMatchingProfile(newProfile.get());
-
-    if (matchingPath.isEmpty()) {
-        // Save as custom profile
-        matchingPath = ProfileRepository::get()->saveProfile(newProfile.get());
-    }
-
-    if (matchingPath.isEmpty()) return false;
-
-    pCore->setCurrentProfile(matchingPath);
-    pCore->currentDoc()->resetProfile(true);
-    return true;
-}
-
-// ── Copy/Cut/Paste ───────────────────────────────────────────────────────
-
-int MainWindow::scriptCopyClips()
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->controller()) return -1;
-    return timeline->controller()->copyItem();
-}
-
-bool MainWindow::scriptCutClips()
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->controller()) return false;
-    timeline->controller()->cutItem();
-    return true;
-}
-
-bool MainWindow::scriptPasteClips(int position, int trackId)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->controller()) return false;
-    return timeline->controller()->pasteItem(position, trackId);
-}
-
-// ── Media Pool (Bin) ───────────────────────────────────────────────────────
-
-QStringList MainWindow::scriptImportMedia(const QStringList &filePaths, const QString &folderId)
-{
-    QStringList binIds;
-    if (!pCore->currentDoc()) return binIds;
-
-    auto model = pCore->projectItemModel();
-    QString folder = folderId;
-    if (folder == QStringLiteral("-1")) {
-        folder = model->getRootFolder()->clipId();
-    }
-
-    for (const QString &path : filePaths) {
-        // Check if clip already exists in bin
-        QStringList existing = model->getClipByUrl(QFileInfo(path));
-        if (!existing.isEmpty()) {
-            binIds.append(existing.first());
-            continue;
-        }
-        // Import new clip
-        ClipCreator::createClipFromFile(path, folder, model);
-        // Retrieve the newly created bin ID
-        QStringList newIds = model->getClipByUrl(QFileInfo(path));
-        if (!newIds.isEmpty()) {
-            binIds.append(newIds.first());
-        }
-    }
-    return binIds;
-}
-
-QString MainWindow::scriptCreateFolder(const QString &name, const QString &parentId)
-{
-    if (!pCore->currentDoc()) return QString();
-
-    auto model = pCore->projectItemModel();
-    QString parent = parentId;
-    if (parent == QStringLiteral("-1")) {
-        parent = model->getRootFolder()->clipId();
-    }
-
-    QString newId;
-    Fun undo = []() { return true; };
-    Fun redo = []() { return true; };
-    if (model->requestAddFolder(newId, name, parent, undo, redo)) {
-        pCore->pushUndo(undo, redo, i18n("Create folder"));
-        return newId;
-    }
-    return QString();
-}
-
-QStringList MainWindow::scriptGetAllClipIds()
-{
-    QStringList result;
-    if (!pCore->currentDoc()) return result;
-
-    auto model = pCore->projectItemModel();
-    std::vector<QString> ids = model->getAllClipIds();
-    for (const QString &id : ids) {
-        result.append(id);
-    }
-    return result;
-}
-
-QStringList MainWindow::scriptGetFolderClipIds(const QString &folderId)
-{
-    QStringList result;
-    if (!pCore->currentDoc()) return result;
-
-    auto model = pCore->projectItemModel();
-    // Get folder and iterate its children
-    auto folder = model->getFolderByBinId(folderId);
-    if (!folder) return result;
-
-    int count = folder->childCount();
-    for (int i = 0; i < count; i++) {
-        auto child = std::static_pointer_cast<AbstractProjectItem>(folder->child(i));
-        if (child && child->itemType() == AbstractProjectItem::ClipItem) {
-            result.append(child->clipId());
-        }
-    }
-    return result;
-}
-
-int MainWindow::scriptGetProjectDuration()
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return 0;
-    return timeline->model()->duration();
-}
-
-QString MainWindow::scriptGetProjectColorSpace()
-{
-    if (!pCore->currentDoc()) return QString();
-    // Color space is stored as a project property
-    return pCore->currentDoc()->getDocumentProperty(QStringLiteral("color_space"), QStringLiteral("709"));
-}
-
-bool MainWindow::scriptSetProjectColorSpace(const QString &colorSpace)
-{
-    if (!pCore->currentDoc()) return false;
-    pCore->currentDoc()->setDocumentProperty(QStringLiteral("color_space"), colorSpace);
-    return true;
-}
-
-int MainWindow::scriptGetProjectAudioSampleRate()
-{
-    if (!pCore->currentDoc()) return 0;
-    // MLT profiles do not store audio sample rate (sample_aspect_num() is SAR, not audio).
-    // Kdenlive uses 48000 Hz as the default audio sample rate for capture and processing.
-    // Return the capture sample rate from settings, which defaults to 48000.
-    return KdenliveSettings::audiocapturesamplerate();
-}
-
-QVariantMap MainWindow::scriptGetClipProperties(const QString &binId)
-{
-    QVariantMap props;
-    if (!pCore->currentDoc()) return props;
-
-    auto clip = pCore->projectItemModel()->getClipByBinID(binId);
-    if (!clip) return props;
-
-    // Use cached AbstractProjectItem members instead of ClipController methods
-    // that acquire m_producerLock. The producer lock can deadlock when called
-    // from the main thread (D-Bus handler) while a background thread holds the
-    // write lock and waits for the main event loop.
-    props[QStringLiteral("name")] = clip->getData(AbstractProjectItem::DataName);
-    props[QStringLiteral("type")] = clip->getData(AbstractProjectItem::ClipType);
-    props[QStringLiteral("url")] = clip->clipUrl();
-    props[QStringLiteral("id")] = binId;
-
-    // Duration: convert cached timecode string to frames.
-    // Format is SMPTE: "HH:MM:SS:FF" or "HH:MM:SS;FF" (drop-frame).
-    QString durationStr = clip->getData(AbstractProjectItem::DataDuration).toString();
-    int fps = qRound(pCore->getCurrentFps());
-    if (!durationStr.isEmpty() && fps > 0) {
-        // Replace semicolons (drop-frame separator) with colons for uniform parsing
-        QString normalized = durationStr.replace(QLatin1Char(';'), QLatin1Char(':'));
-        QStringList parts = normalized.split(QLatin1Char(':'));
-        if (parts.size() == 4) {
-            props[QStringLiteral("duration")] = parts[0].toInt() * 3600 * fps + parts[1].toInt() * 60 * fps + parts[2].toInt() * fps + parts[3].toInt();
-        } else {
-            props[QStringLiteral("duration")] = 0;
-        }
-    } else {
-        props[QStringLiteral("duration")] = 0;
-    }
-
-    return props;
-}
-
-bool MainWindow::scriptDeleteBinClip(const QString &binId)
-{
-    if (!pCore->currentDoc()) return false;
-
-    auto model = pCore->projectItemModel();
-    auto clip = model->getClipByBinID(binId);
-    if (!clip) return false;
-
-    Fun undo = []() { return true; };
-    Fun redo = []() { return true; };
-    bool result = model->requestBinClipDeletion(clip, undo, redo);
-    if (result) {
-        pCore->pushUndo(undo, redo, i18n("Delete clip"));
-    }
-    return result;
-}
-
-bool MainWindow::scriptRelinkBinClip(const QString &binId, const QString &newFilePath)
-{
-    if (!QFile::exists(newFilePath)) {
-        qWarning() << "scriptRelinkBinClip: file does not exist:" << newFilePath;
-        return false;
-    }
-    auto clip = pCore->projectItemModel()->getClipByBinID(binId);
-    if (!clip) {
-        qWarning() << "scriptRelinkBinClip: clip not found:" << binId;
-        return false;
-    }
-    clip->setProducerProperty(QStringLiteral("resource"), newFilePath);
-    clip->setProducerProperty(QStringLiteral("kdenlive:originalurl"), newFilePath);
-    clip->reloadProducer(false, false, false);
-    return true;
-}
-
-QString MainWindow::scriptCreateTitleClip(const QString &titleXml, int durationFrames, const QString &clipName, const QString &parentFolderId)
-{
-    if (!pCore->currentDoc()) return QStringLiteral("-1");
-    auto model = pCore->projectItemModel();
-    QString folder = parentFolderId;
-    if (folder == QStringLiteral("-1")) folder = model->getRootFolder()->clipId();
-
-    std::unordered_map<QString, QString> properties;
-    properties[QStringLiteral("xmldata")] = titleXml;
-
-    return ClipCreator::createTitleClip(properties, durationFrames, clipName.isEmpty() ? i18n("Title clip") : clipName, folder, model);
-}
-
-QString MainWindow::scriptGetTitleXml(const QString &binId)
-{
-    if (!pCore->currentDoc()) return QString();
-    auto clip = pCore->projectItemModel()->getClipByBinID(binId);
-    if (!clip) return QString();
-    return clip->getProducerProperty(QStringLiteral("xmldata"));
-}
-
-bool MainWindow::scriptSetTitleXml(const QString &binId, const QString &newXml)
-{
-    if (!pCore->currentDoc()) return false;
-    auto clip = pCore->projectItemModel()->getClipByBinID(binId);
-    if (!clip) return false;
-    clip->setProducerProperty(QStringLiteral("xmldata"), newXml);
-    clip->reloadProducer(false, false, false);
-    return true;
-}
-
-bool MainWindow::scriptRenameBinClip(const QString &binId, const QString &newName)
-{
-    if (!pCore->currentDoc()) return false;
-    if (newName.isEmpty()) return false;
-    auto clip = pCore->projectItemModel()->getClipByBinID(binId);
-    if (!clip) return false;
-    return clip->rename(newName, 0);
-}
-
-bool MainWindow::scriptMoveBinClip(const QString &binId, const QString &targetFolderId)
-{
-    if (!pCore->currentDoc()) return false;
-    auto item = pCore->projectItemModel()->getItemByBinId(binId);
-    if (!item) return false;
-    auto currentParent = item->parent();
-    if (!currentParent) return false;
-    QString oldParentId = std::static_pointer_cast<AbstractProjectItem>(currentParent)->clipId();
-    if (oldParentId == targetFolderId) return true; // already in target folder
-    // Verify target folder exists
-    auto targetFolder = pCore->projectItemModel()->getFolderByBinId(targetFolderId);
-    if (!targetFolder) return false;
-    QMap<QString, std::pair<QString, QString>> idsMap;
-    idsMap.insert(binId, {targetFolderId, oldParentId});
-    auto *moveCommand = new QUndoCommand();
-    new MoveBinClipCommand(pCore->bin(), idsMap, moveCommand);
-    pCore->currentDoc()->commandStack()->push(moveCommand);
-    return true;
-}
-
-QVariantMap MainWindow::scriptGetClipMetadata(const QString &binId)
-{
-    QVariantMap meta;
-    if (!pCore->currentDoc()) return meta;
-
-    auto clip = pCore->projectItemModel()->getClipByBinID(binId);
-    if (!clip) return meta;
-
-    meta[QStringLiteral("id")] = binId;
-    meta[QStringLiteral("name")] = clip->getData(AbstractProjectItem::DataName);
-    meta[QStringLiteral("type")] = clip->getData(AbstractProjectItem::ClipType);
-    meta[QStringLiteral("url")] = clip->clipUrl();
-
-    // File info
-    QFileInfo fileInfo(clip->clipUrl());
-    if (fileInfo.exists()) {
-        meta[QStringLiteral("fileSize")] = fileInfo.size();
-        meta[QStringLiteral("fileName")] = fileInfo.fileName();
-    }
-
-    // Try to get codec/resolution info from producer properties (safe, no lock)
-    // TODO: verify getProducerProperty is safe in all contexts (reads from cached Mlt::Properties)
-    meta[QStringLiteral("videoCodec")] = clip->getProducerProperty(QStringLiteral("meta.media.0.codec.name"));
-    meta[QStringLiteral("audioCodec")] = clip->getProducerProperty(QStringLiteral("meta.media.1.codec.name"));
-    meta[QStringLiteral("width")] = clip->getProducerProperty(QStringLiteral("meta.media.width"));
-    meta[QStringLiteral("height")] = clip->getProducerProperty(QStringLiteral("meta.media.height"));
-    meta[QStringLiteral("frameRate")] = clip->getProducerProperty(QStringLiteral("meta.media.frame_rate_num"));
-    meta[QStringLiteral("sampleRate")] = clip->getProducerProperty(QStringLiteral("meta.media.1.codec.sample_rate"));
-    meta[QStringLiteral("channels")] = clip->getProducerProperty(QStringLiteral("meta.media.1.codec.channels"));
-
-    // Duration from cached data (safe approach from scriptGetClipProperties)
-    QString durationStr = clip->getData(AbstractProjectItem::DataDuration).toString();
-    int fps = qRound(pCore->getCurrentFps());
-    if (!durationStr.isEmpty() && fps > 0) {
-        QString normalized = durationStr.replace(QLatin1Char(';'), QLatin1Char(':'));
-        QStringList parts = normalized.split(QLatin1Char(':'));
-        if (parts.size() == 4) {
-            meta[QStringLiteral("durationFrames")] = parts[0].toInt() * 3600 * fps + parts[1].toInt() * 60 * fps + parts[2].toInt() * fps + parts[3].toInt();
-        }
-    }
-    meta[QStringLiteral("durationTimecode")] = durationStr;
-
-    return meta;
-}
-
-// ── Timeline ───────────────────────────────────────────────────────────────
-
-int MainWindow::scriptGetTrackCount(const QString &trackType)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return 0;
-
-    QPair<int, int> counts = timeline->model()->getAVtracksCount();
-    if (trackType == QStringLiteral("audio")) {
-        return counts.second;
-    }
-    return counts.first; // video
-}
-
-QVariantMap MainWindow::scriptGetTrackInfo(int trackIndex)
-{
-    QVariantMap info;
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return info;
-
-    auto model = timeline->model();
-    QList<int> trackIds = model->getTracksIds(false); // video
-    QList<int> audioIds = model->getTracksIds(true);  // audio
-    QList<int> allIds;
-    allIds.append(trackIds);
-    allIds.append(audioIds);
-
-    if (trackIndex < 0 || trackIndex >= allIds.size()) return info;
-
-    int trackId = allIds.at(trackIndex);
-    info[QStringLiteral("id")] = trackId;
-    info[QStringLiteral("name")] = model->getTrackTagById(trackId);
-    info[QStringLiteral("audio")] = model->isAudioTrack(trackId);
-    info[QStringLiteral("position")] = model->getTrackPosition(trackId);
-    return info;
-}
-
-QVariantList MainWindow::scriptGetAllTracksInfo()
-{
-    QVariantList result;
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return result;
-
-    auto model = timeline->model();
-    QList<int> videoIds = model->getTracksIds(false);
-    QList<int> audioIds = model->getTracksIds(true);
-
-    for (int trackId : videoIds) {
-        QVariantMap info;
-        info[QStringLiteral("id")] = trackId;
-        info[QStringLiteral("name")] = model->getTrackTagById(trackId);
-        info[QStringLiteral("audio")] = false;
-        info[QStringLiteral("position")] = model->getTrackPosition(trackId);
-        int hide = model->getTrackProperty(trackId, QStringLiteral("hide")).toInt();
-        info[QStringLiteral("mute")] = bool(hide & 2);
-        info[QStringLiteral("hidden")] = bool(hide & 1);
-        result.append(info);
-    }
-    for (int trackId : audioIds) {
-        QVariantMap info;
-        info[QStringLiteral("id")] = trackId;
-        info[QStringLiteral("name")] = model->getTrackTagById(trackId);
-        info[QStringLiteral("audio")] = true;
-        info[QStringLiteral("position")] = model->getTrackPosition(trackId);
-        int hide = model->getTrackProperty(trackId, QStringLiteral("hide")).toInt();
-        info[QStringLiteral("mute")] = bool(hide & 2);
-        info[QStringLiteral("hidden")] = bool(hide & 1);
-        result.append(info);
-    }
-    return result;
-}
-
-int MainWindow::scriptAddTrack(const QString &name, bool audioTrack)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return -1;
-
-    int newId = -1;
-    int pos = timeline->model()->getTracksCount();
-    bool success = timeline->model()->requestTrackInsertion(pos, newId, name, audioTrack);
-    return success ? newId : -1;
-}
-
-bool MainWindow::scriptDeleteTrack(int trackId)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-    return timeline->model()->requestTrackDeletion(trackId);
-}
-
-bool MainWindow::scriptInsertSpace(int trackId, int position, int duration, bool allTracks)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-    if (duration <= 0) return false;
-
-    int targetTrack = allTracks ? -1 : trackId;
-    int cid = timeline->controller()->requestSpacerStartOperation(targetTrack, position);
-    if (cid == -1) return false;
-
-    int start = timeline->model()->getItemPosition(cid);
-    return timeline->controller()->requestSpacerEndOperation(cid, start, start + duration, targetTrack, {}, -1);
-}
-
-bool MainWindow::scriptRemoveSpace(int trackId, int position, bool allTracks)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-    return TimelineFunctions::requestDeleteBlankAt(timeline->model(), trackId, position, allTracks);
-}
-
-int MainWindow::scriptInsertClip(const QString &binClipId, int trackId, int position)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return -1;
-
-    int newClipId = -1;
-    bool success = timeline->model()->requestClipInsertion(binClipId, trackId, position, newClipId,
-                                                           true, // logUndo
-                                                           true, // refreshView
-                                                           false // useTargets
-    );
-    return success ? newClipId : -1;
-}
-
-QVariantList MainWindow::scriptInsertClipsSequentially(const QStringList &binClipIds, int trackId, int startPosition)
-{
-    QVariantList result;
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return result;
-
-    int position = startPosition;
-    for (const QString &binId : binClipIds) {
-        int newClipId = -1;
-        bool success = timeline->model()->requestClipInsertion(binId, trackId, position, newClipId, true, true, false);
-        if (success && newClipId >= 0) {
-            result.append(newClipId);
-            // Advance position by the clip's duration
-            int duration = timeline->model()->getClipPlaytime(newClipId);
-            position += duration;
-        } else {
-            result.append(-1);
-        }
-    }
-    return result;
-}
-
-bool MainWindow::scriptMoveClip(int clipId, int trackId, int position)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-
-    return timeline->model()->requestClipMove(clipId, trackId, position,
-                                              true,  // moveMirrorTracks
-                                              true,  // updateView
-                                              true); // logUndo
-}
-
-int MainWindow::scriptResizeClip(int clipId, int newDuration, bool fromRight)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return -1;
-
-    return timeline->model()->requestItemResize(clipId, newDuration, fromRight, true);
-}
-
-bool MainWindow::scriptDeleteTimelineClip(int clipId)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-
-    return timeline->model()->requestItemDeletion(clipId, true);
-}
-
-QVariantList MainWindow::scriptGetClipsOnTrack(int trackId)
-{
-    QVariantList result;
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return result;
-
-    auto model = timeline->model();
-    // Get all clips in range [0, max) on this track
-    std::unordered_set<int> clipIds = model->getItemsInRange(trackId, 0, -1, false);
-    for (int cid : clipIds) {
-        if (!model->isClip(cid)) continue;
-        QVariantMap info;
-        info[QStringLiteral("id")] = cid;
-        info[QStringLiteral("position")] = model->getClipPosition(cid);
-        info[QStringLiteral("duration")] = model->getClipPlaytime(cid);
-        info[QStringLiteral("trackId")] = model->getClipTrackId(cid);
-        info[QStringLiteral("in")] = model->getClipIn(cid);
-        QString binId = model->getClipBinId(cid);
-        info[QStringLiteral("binId")] = binId;
-        // Resolve human-readable name and source URL from bin
-        if (!binId.isEmpty() && pCore->bin()) {
-            info[QStringLiteral("name")] = pCore->bin()->getBinClipName(binId);
-        }
-        auto clip = pCore->projectItemModel()->getClipByBinID(binId);
-        if (clip) {
-            info[QStringLiteral("url")] = clip->clipUrl();
-        }
-        result.append(info);
-    }
-    return result;
-}
-
-QVariantMap MainWindow::scriptGetTimelineClipInfo(int clipId)
-{
-    QVariantMap info;
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return info;
-
-    auto model = timeline->model();
-    if (!model->isClip(clipId)) return info;
-
-    info[QStringLiteral("id")] = clipId;
-    info[QStringLiteral("position")] = model->getClipPosition(clipId);
-    info[QStringLiteral("duration")] = model->getClipPlaytime(clipId);
-    info[QStringLiteral("trackId")] = model->getClipTrackId(clipId);
-    auto inOut = model->getClipInOut(clipId);
-    info[QStringLiteral("in")] = inOut.first;
-    info[QStringLiteral("out")] = inOut.second;
-    QString binId = model->getClipBinId(clipId);
-    info[QStringLiteral("binId")] = binId;
-
-    // Resolve bin clip name and source URL
-    if (!binId.isEmpty() && pCore->bin()) {
-        info[QStringLiteral("name")] = pCore->bin()->getBinClipName(binId);
-    }
-    auto clip = pCore->projectItemModel()->getClipByBinID(binId);
-    if (clip) {
-        info[QStringLiteral("url")] = clip->clipUrl();
-        info[QStringLiteral("maxDuration")] = (int)clip->frameDuration();
-    }
-    return info;
-}
-
-bool MainWindow::scriptSlipClip(int clipId, int offset)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->controller()) return false;
-    auto model = timeline->model();
-    if (!model || !model->isClip(clipId)) return false;
-
-    // Save and replace selection
-    QList<int> prevSel = timeline->controller()->selection();
-    timeline->controller()->selectItems({clipId});
-
-    // Perform slip
-    model->requestSlipSelection(offset, true);
-
-    // Restore selection
-    if (prevSel.isEmpty()) {
-        timeline->controller()->selectItems(QList<int>());
-    } else {
-        timeline->controller()->selectItems(prevSel);
-    }
-
-    return true;
-}
-
-bool MainWindow::scriptCutClip(int clipId, int position)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-
-    return TimelineFunctions::requestClipCut(timeline->model(), clipId, position);
-}
-
-// ── Ripple/Roll/Slide Editing ─────────────────────────────────────────────
-
-bool MainWindow::scriptRippleDelete(int clipId)
-{
-    // Delete clip and close the gap (ripple delete)
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-    if (!timeline->model()->isClip(clipId)) return false;
-
-    int position = timeline->model()->getClipPosition(clipId);
-    int duration = timeline->model()->getClipPlaytime(clipId);
-
-    // Delete the clip first
-    Fun undo = []() { return true; };
-    Fun redo = []() { return true; };
-    bool deleted = timeline->model()->requestItemDeletion(clipId, true);
-    if (!deleted) return false;
-
-    // Remove the gap left behind using removeSpace
-    QPoint zone(position, position + duration);
-    bool spaceRemoved = TimelineFunctions::removeSpace(timeline->model(), zone, undo, redo);
-    if (spaceRemoved) {
-        pCore->pushUndo(undo, redo, i18n("Ripple delete"));
-    }
-    return deleted;
-}
-
-bool MainWindow::scriptRippleTrim(int clipId, int delta, bool fromRight)
-{
-    // Trim clip and shift all following clips by delta
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-    if (!timeline->model()->isClip(clipId)) return false;
-
-    int position = timeline->model()->getClipPosition(clipId);
-    int duration = timeline->model()->getClipPlaytime(clipId);
-    int newDuration = duration + delta;
-    if (newDuration < 1) return false;
-
-    Fun undo = []() { return true; };
-    Fun redo = []() { return true; };
-
-    // Resize the clip
-    bool ok = timeline->model()->requestItemResize(clipId, newDuration, fromRight, true);
-    if (!ok) return false;
-
-    // Shift subsequent clips by delta to maintain ripple behavior
-    if (delta < 0) {
-        // Clip got shorter — remove the gap
-        int gapStart = position + newDuration;
-        if (!fromRight) {
-            // Trimmed from left: gap is before clip at new position
-            int newPosition = timeline->model()->getClipPosition(clipId);
-            gapStart = newPosition + newDuration;
-        }
-        QPoint zone(gapStart, gapStart + (-delta));
-        TimelineFunctions::removeSpace(timeline->model(), zone, undo, redo);
-    } else if (delta > 0) {
-        // Clip got longer — insert space to push subsequent clips
-        int spaceStart = position + duration;  // old end position
-        if (!fromRight) {
-            spaceStart = position;
-        }
-        QPoint zone(spaceStart, spaceStart + delta);
-        TimelineFunctions::requestInsertSpace(timeline->model(), zone, undo, redo);
-    }
-
-    pCore->pushUndo(undo, redo, i18n("Ripple trim"));
-    return true;
-}
-
-bool MainWindow::scriptRollEdit(int clipId, int delta)
-{
-    // Move edit point between two adjacent clips (trim both)
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-    if (!timeline->model()->isClip(clipId)) return false;
-
-    auto model = timeline->model();
-    int trackId = model->getClipTrackId(clipId);
-    int position = model->getClipPosition(clipId);
-    int duration = model->getClipPlaytime(clipId);
-    int clipEnd = position + duration;
-
-    // Find the adjacent clip to the right
-    int nextClipId = model->getClipByPosition(trackId, clipEnd);
-    if (nextClipId < 0 || !model->isClip(nextClipId)) return false;
-
-    int nextDuration = model->getClipPlaytime(nextClipId);
-
-    // Validate: new durations must be positive
-    int newDuration = duration + delta;
-    int newNextDuration = nextDuration - delta;
-    if (newDuration < 1 || newNextDuration < 1) return false;
-
-    // Resize current clip from right edge
-    int result1 = model->requestItemResize(clipId, newDuration, true, false);
-    if (result1 < 0) return false;
-
-    // Resize next clip from left edge
-    int result2 = model->requestItemResize(nextClipId, newNextDuration, false, true);
-    if (result2 < 0) {
-        // Revert first resize
-        model->requestItemResize(clipId, duration, true, false);
-        return false;
-    }
-    return true;
-}
-
-bool MainWindow::scriptSlideEdit(int clipId, int delta)
-{
-    // Move clip without changing its duration (adjust neighbor trim points)
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-    if (!timeline->model()->isClip(clipId)) return false;
-
-    auto model = timeline->model();
-    int trackId = model->getClipTrackId(clipId);
-    int position = model->getClipPosition(clipId);
-    int duration = model->getClipPlaytime(clipId);
-
-    // Find adjacent clips
-    int prevClipId = (position > 0) ? model->getClipByPosition(trackId, position - 1) : -1;
-    int nextClipId = model->getClipByPosition(trackId, position + duration);
-
-    // Validate we have at least one neighbor to adjust
-    if (prevClipId < 0 && nextClipId < 0) return false;
-
-    // Check that neighbors can absorb the delta
-    if (prevClipId >= 0 && model->isClip(prevClipId)) {
-        int prevDur = model->getClipPlaytime(prevClipId);
-        if (prevDur + delta < 1) return false;
-    }
-    if (nextClipId >= 0 && model->isClip(nextClipId)) {
-        int nextDur = model->getClipPlaytime(nextClipId);
-        if (nextDur - delta < 1) return false;
-    }
-
-    // Adjust previous clip (extend/shrink right edge)
-    if (prevClipId >= 0 && model->isClip(prevClipId)) {
-        int prevDur = model->getClipPlaytime(prevClipId);
-        model->requestItemResize(prevClipId, prevDur + delta, true, false);
-    }
-
-    // Move the clip itself
-    model->requestClipMove(clipId, trackId, position + delta, true, true, false);
-
-    // Adjust next clip (shrink/extend left edge)
-    if (nextClipId >= 0 && model->isClip(nextClipId)) {
-        int nextDur = model->getClipPlaytime(nextClipId);
-        model->requestItemResize(nextClipId, nextDur - delta, false, true);
-    }
-
-    return true;
-}
-
-// ── Transitions & Mixes ───────────────────────────────────────────────────
-
-bool MainWindow::scriptAddMix(int clipIdA, int clipIdB, int durationFrames)
-{
-    Q_UNUSED(clipIdA)
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-
-    // Use the mix request — Kdenlive creates same-track mixes via the second clip
-    int trackId = timeline->model()->getClipTrackId(clipIdB);
-    int posB = timeline->model()->getClipPosition(clipIdB);
-    std::pair<int, int> clipIds = {clipIdA, clipIdB};
-    std::pair<int, int> mixDurations = {durationFrames / 2, durationFrames - durationFrames / 2};
-
-    Fun undo = []() { return true; };
-    Fun redo = []() { return true; };
-    bool success = timeline->model()->requestClipMix(QStringLiteral("luma"), clipIds, mixDurations, trackId, posB, true, true, true, undo, redo, false);
-    if (success) {
-        pCore->pushUndo(undo, redo, i18n("Add mix"));
-    }
-    return success;
-}
-
-int MainWindow::scriptAddComposition(const QString &transitionId, int trackId, int position, int duration)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return -1;
-
-    int newId = -1;
-    bool success = timeline->model()->requestCompositionInsertion(transitionId, trackId, position, duration, nullptr, newId, true);
-    return success ? newId : -1;
-}
-
-bool MainWindow::scriptRemoveMix(int clipId)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-
-    return timeline->model()->requestItemDeletion(clipId, true);
-}
-
-QVariantList MainWindow::scriptGetAvailableTransitions()
-{
-    // Same as scriptGetCompositionTypes — transitions and compositions share the same repository
-    QVariantList result;
-    auto allTransitions = TransitionsRepository::get()->getNames();
-    for (const auto &pair : allTransitions) {
-        QVariantMap info;
-        info[QStringLiteral("id")] = pair.first;
-        info[QStringLiteral("name")] = pair.second;
-        result.append(info);
-    }
-    return result;
-}
-
-QVariantMap MainWindow::scriptGetMixParams(int clipId)
-{
-    QVariantMap result;
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return result;
-    if (!timeline->model()->isClip(clipId)) return result;
-
-    auto model = timeline->model();
-    int trackId = model->getClipTrackId(clipId);
-    int mixDuration = model->getMixDuration(clipId);
-
-    result[QStringLiteral("clipId")] = clipId;
-    result[QStringLiteral("trackId")] = trackId;
-    result[QStringLiteral("duration")] = mixDuration;
-
-    if (mixDuration > 0) {
-        std::pair<int, int> mixInOut = model->getMixInOut(clipId);
-        int mixCut = model->getMixCutPos(clipId);
-        result[QStringLiteral("mixIn")] = mixInOut.first;
-        result[QStringLiteral("mixOut")] = mixInOut.second;
-        result[QStringLiteral("mixCut")] = mixCut;
-    }
-
-    return result;
-}
-
-bool MainWindow::scriptSetMixDuration(int clipId, int newDuration)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-    if (!timeline->model()->isClip(clipId)) return false;
-    if (newDuration < 1) return false;
-
-    auto model = timeline->model();
-    int currentDuration = model->getMixDuration(clipId);
-    if (currentDuration <= 0) return false;  // No mix on this clip
-
-    // Use requestResizeMix with center alignment
-    model->requestResizeMix(clipId, newDuration, MixAlignment::AlignCenter);
-    // Verify it took effect
-    int resultDuration = model->getMixDuration(clipId);
-    return resultDuration > 0;
-}
-
-// ── Compositions ──────────────────────────────────────────────────────────
-
-QVariantList MainWindow::scriptGetCompositions()
-{
-    QVariantList result;
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return result;
-
-    auto model = timeline->model();
-    const QList<int> ids = model->getCompositionIds();
-    for (int compoId : ids) {
-        QVariantMap info;
-        info[QStringLiteral("id")] = compoId;
-        info[QStringLiteral("trackId")] = model->getCompositionTrackId(compoId);
-        info[QStringLiteral("position")] = model->getCompositionPosition(compoId);
-        info[QStringLiteral("duration")] = model->getCompositionPlaytime(compoId);
-        auto paramModel = model->getCompositionParameterModel(compoId);
-        if (paramModel) {
-            info[QStringLiteral("type")] = paramModel->getAssetId();
-        }
-        result.append(info);
-    }
-    return result;
-}
-
-QVariantMap MainWindow::scriptGetCompositionInfo(int compoId)
-{
-    QVariantMap result;
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return result;
-    if (!timeline->model()->isComposition(compoId)) return result;
-
-    auto model = timeline->model();
-    result[QStringLiteral("id")] = compoId;
-    result[QStringLiteral("trackId")] = model->getCompositionTrackId(compoId);
-    result[QStringLiteral("position")] = model->getCompositionPosition(compoId);
-    result[QStringLiteral("duration")] = model->getCompositionPlaytime(compoId);
-    auto paramModel = model->getCompositionParameterModel(compoId);
-    if (paramModel) {
-        result[QStringLiteral("type")] = paramModel->getAssetId();
-    }
-    return result;
-}
-
-bool MainWindow::scriptMoveComposition(int compoId, int trackId, int position)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-    if (!timeline->model()->isComposition(compoId)) return false;
-    return timeline->model()->requestCompositionMove(compoId, trackId, position, true, true);
-}
-
-int MainWindow::scriptResizeComposition(int compoId, int newDuration, bool fromRight)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return -1;
-    if (!timeline->model()->isComposition(compoId)) return -1;
-    return timeline->model()->requestItemResize(compoId, newDuration, fromRight, true);
-}
-
-bool MainWindow::scriptDeleteComposition(int compoId)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-    if (!timeline->model()->isComposition(compoId)) return false;
-    return timeline->model()->requestItemDeletion(compoId, true);
-}
-
-QVariantList MainWindow::scriptGetCompositionTypes()
-{
-    QVariantList result;
-    auto allTransitions = TransitionsRepository::get()->getNames();
-    for (const auto &pair : allTransitions) {
-        QVariantMap info;
-        info[QStringLiteral("id")] = pair.first;
-        info[QStringLiteral("name")] = pair.second;
-        result.append(info);
-    }
-    return result;
-}
-
-bool MainWindow::scriptSetCompositionParam(int compoId, const QString &paramName, const QString &paramValue)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-    if (!timeline->model()->isComposition(compoId)) return false;
-
-    auto paramModel = timeline->model()->getCompositionParameterModel(compoId);
-    if (!paramModel) return false;
-    paramModel->setParameter(paramName, paramValue, true);
-    return true;
-}
-
-QString MainWindow::scriptGetCompositionParam(int compoId, const QString &paramName)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return QString();
-    if (!timeline->model()->isComposition(compoId)) return QString();
-
-    auto paramModel = timeline->model()->getCompositionParameterModel(compoId);
-    if (!paramModel) return QString();
-    return paramModel->getParam(paramName);
-}
-
-// ── Effects ───────────────────────────────────────────────────────────────
-
-QVariantList MainWindow::scriptGetAvailableEffects()
-{
-    QVariantList result;
-    auto allEffects = EffectsRepository::get()->getNames();
-    for (const auto &pair : allEffects) {
-        QVariantMap info;
-        info[QStringLiteral("id")] = pair.first;
-        info[QStringLiteral("name")] = pair.second;
-        info[QStringLiteral("type")] = EffectsRepository::get()->isAudioEffect(pair.first) ? QStringLiteral("audio") : QStringLiteral("video");
-        result.append(info);
-    }
-    return result;
-}
-
-bool MainWindow::scriptAddClipEffect(int clipId, const QString &effectId, const QStringList &paramKeys, const QStringList &paramValues)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-    if (!timeline->model()->isClip(clipId)) return false;
-
-    QMap<QString, QString> params;
-    int count = qMin(paramKeys.size(), paramValues.size());
-    for (int i = 0; i < count; ++i) {
-        params.insert(paramKeys.at(i), paramValues.at(i));
-    }
-
-    auto stack = timeline->model()->getClipEffectStackModel(clipId);
-    if (!stack) return false;
-    return stack->appendEffect(effectId, false, params);
-}
-
-bool MainWindow::scriptRemoveClipEffect(int clipId, const QString &effectId)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-    if (!timeline->model()->isClip(clipId)) return false;
-
-    auto stack = timeline->model()->getClipEffectStackModel(clipId);
-    if (!stack || !stack->hasFilter(effectId)) return false;
-    Fun undo = []() { return true; };
-    Fun redo = []() { return true; };
-    QString effectName;
-    stack->removeEffectWithUndo(effectId, effectName, -1, undo, redo);
-    return !effectName.isEmpty();
-}
-
-QString MainWindow::scriptGetClipEffects(int clipId)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return QString();
-    if (!timeline->model()->isClip(clipId)) return QString();
-
-    auto stack = timeline->model()->getClipEffectStackModel(clipId);
-    if (!stack) return QString();
-    return stack->effectNames();
-}
-
-bool MainWindow::scriptSetEffectParam(int clipId, const QString &effectId, const QString &paramName, const QString &paramValue)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-    if (!timeline->model()->isClip(clipId)) return false;
-
-    auto stack = timeline->model()->getClipEffectStackModel(clipId);
-    if (!stack) return false;
-    auto asset = stack->getAssetModelById(effectId);
-    if (!asset) return false;
-    asset->setParameter(paramName, paramValue, true);
-    return true;
-}
-
-QString MainWindow::scriptGetEffectParam(int clipId, const QString &effectId, const QString &paramName)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return QString();
-    if (!timeline->model()->isClip(clipId)) return QString();
-
-    auto stack = timeline->model()->getClipEffectStackModel(clipId);
-    if (!stack) return QString();
-    auto asset = stack->getAssetModelById(effectId);
-    if (!asset) return QString();
-    return asset->getParam(paramName);
-}
-
-bool MainWindow::scriptSetEffectExpression(int clipId, const QString &effectId, const QString &paramName, const QString &expression, double baseValue)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-    if (!timeline->model()->isClip(clipId)) return false;
-
-    auto stack = timeline->model()->getClipEffectStackModel(clipId);
-    if (!stack) return false;
-    auto asset = stack->getAssetModelById(effectId);
-    if (!asset) return false;
-    asset->setExpressionBaseValue(paramName, baseValue);
-    asset->setExpression(paramName, expression);
-    return true;
-}
-
-bool MainWindow::scriptClearEffectExpression(int clipId, const QString &effectId, const QString &paramName)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-    if (!timeline->model()->isClip(clipId)) return false;
-
-    auto stack = timeline->model()->getClipEffectStackModel(clipId);
-    if (!stack) return false;
-    auto asset = stack->getAssetModelById(effectId);
-    if (!asset) return false;
-    asset->clearExpression(paramName);
-    // Sync keyframe model with the restored MLT value
-    auto kfModel = asset->getKeyframeModel();
-    if (kfModel) {
-        kfModel->refresh();
-    }
-    Q_EMIT asset->rebuildEffect(asset);
-    return true;
-}
-
-QString MainWindow::scriptCopyClipEffects(int clipId)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return QString();
-    if (!timeline->model()->isClip(clipId)) return QString();
-
-    auto stack = timeline->model()->getClipEffectStackModel(clipId);
-    if (!stack) return QString();
-
-    QDomDocument doc;
-    QDomElement xml = stack->toXml(doc);
-    doc.appendChild(xml);
-    return doc.toString(-1);
-}
-
-bool MainWindow::scriptPasteClipEffects(int targetClipId, const QString &effectsXml)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-    if (!timeline->model()->isClip(targetClipId)) return false;
-
-    auto stack = timeline->model()->getClipEffectStackModel(targetClipId);
-    if (!stack) return false;
-
-    QDomDocument doc;
-    if (!doc.setContent(effectsXml)) return false;
-
-    Fun undo = []() { return true; };
-    Fun redo = []() { return true; };
-    bool result = stack->fromXml(doc.documentElement(), undo, redo);
-    if (result) {
-        pCore->pushUndo(undo, redo, i18n("Paste effects"));
-    }
-    return result;
-}
-
-// ── Effect Keyframes ──────────────────────────────────────────────────────
-
-static std::shared_ptr<KeyframeModelList> getEffectKeyframeModelAt(const std::shared_ptr<EffectStackModel> &stack, int effectIndex)
-{
-    if (!stack || effectIndex < 0 || effectIndex >= stack->rowCount()) return nullptr;
-    auto effect = std::static_pointer_cast<EffectItemModel>(stack->getEffectStackRow(effectIndex));
-    if (!effect) return nullptr;
-    return effect->getKeyframeModel();
-}
-
-static QString keyframeTypeName(int type)
-{
-    switch (type) {
-    case mlt_keyframe_linear:
-        return QStringLiteral("linear");
-    case mlt_keyframe_discrete:
-        return QStringLiteral("discrete");
-    case mlt_keyframe_smooth_natural:
-        return QStringLiteral("smooth");
-    case mlt_keyframe_bounce_in:
-        return QStringLiteral("bounce_in");
-    case mlt_keyframe_bounce_out:
-        return QStringLiteral("bounce_out");
-    case mlt_keyframe_cubic_in:
-        return QStringLiteral("cubic_in");
-    case mlt_keyframe_cubic_out:
-        return QStringLiteral("cubic_out");
-    case mlt_keyframe_exponential_in:
-        return QStringLiteral("exponential_in");
-    case mlt_keyframe_exponential_out:
-        return QStringLiteral("exponential_out");
-    case mlt_keyframe_circular_in:
-        return QStringLiteral("circular_in");
-    case mlt_keyframe_circular_out:
-        return QStringLiteral("circular_out");
-    case mlt_keyframe_elastic_in:
-        return QStringLiteral("elastic_in");
-    case mlt_keyframe_elastic_out:
-        return QStringLiteral("elastic_out");
-    default:
-        return QStringLiteral("linear");
-    }
-}
-
-QVariantList MainWindow::scriptGetEffectKeyframes(int clipId, int effectIndex)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return {};
-    if (!timeline->model()->isClip(clipId)) return {};
-
-    auto stack = timeline->model()->getClipEffectStackModel(clipId);
-    auto listModel = getEffectKeyframeModelAt(stack, effectIndex);
-    if (!listModel) return {};
-
-    double fps = pCore->getCurrentFps();
-    // Get the first (primary) keyframe model from the list
-    KeyframeModel *kfModel = listModel->getKeyModel();
-    if (!kfModel) return {};
-
-    QList<GenTime> positions = kfModel->getKeyframePos();
-    QVariantList result;
-    for (const GenTime &pos : positions) {
-        bool ok = false;
-        Keyframe kf = kfModel->getKeyframe(pos, &ok);
-        if (!ok) continue;
-        QVariantMap m;
-        m[QStringLiteral("frame")] = pos.frames(fps);
-        m[QStringLiteral("type")] = keyframeTypeName(static_cast<int>(kf.second));
-        m[QStringLiteral("value")] = kfModel->getInterpolatedValue(pos).toString();
-        result.append(m);
-    }
-    return result;
-}
-
-bool MainWindow::scriptAddEffectKeyframe(int clipId, int effectIndex, int frame, double normalizedValue, int keyframeType)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-    if (!timeline->model()->isClip(clipId)) return false;
-
-    auto stack = timeline->model()->getClipEffectStackModel(clipId);
-    auto listModel = getEffectKeyframeModelAt(stack, effectIndex);
-    if (!listModel) return false;
-
-    if (keyframeType >= 0) {
-        double fps = pCore->getCurrentFps();
-        return listModel->addKeyframe(GenTime(frame, fps), static_cast<KeyframeType::KeyframeEnum>(keyframeType));
-    }
-    return listModel->addKeyframe(frame, normalizedValue);
-}
-
-bool MainWindow::scriptRemoveEffectKeyframe(int clipId, int effectIndex, int frame)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-    if (!timeline->model()->isClip(clipId)) return false;
-
-    auto stack = timeline->model()->getClipEffectStackModel(clipId);
-    auto listModel = getEffectKeyframeModelAt(stack, effectIndex);
-    if (!listModel) return false;
-
-    double fps = pCore->getCurrentFps();
-    return listModel->removeKeyframe(GenTime(frame, fps));
-}
-
-bool MainWindow::scriptUpdateEffectKeyframe(int clipId, int effectIndex, int oldFrame, int newFrame, double normalizedValue)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-    if (!timeline->model()->isClip(clipId)) return false;
-
-    auto stack = timeline->model()->getClipEffectStackModel(clipId);
-    auto listModel = getEffectKeyframeModelAt(stack, effectIndex);
-    if (!listModel) return false;
-
-    double fps = pCore->getCurrentFps();
-    QVariant val = (normalizedValue >= 0) ? QVariant(normalizedValue) : QVariant();
-    return listModel->updateKeyframe(GenTime(oldFrame, fps), GenTime(newFrame, fps), val);
-}
-
-// ── Effect Keyframes by parameter name ───────────────────────────────────
-
-static std::pair<std::shared_ptr<KeyframeModelList>, KeyframeModel *> getEffectKeyframeByParam(
-    const std::shared_ptr<EffectStackModel> &stack, const QString &effectId, const QString &paramName)
-{
-    if (!stack) return {nullptr, nullptr};
-    int row = stack->effectRow(effectId);
-    if (row < 0) return {nullptr, nullptr};
-    auto effect = std::static_pointer_cast<EffectItemModel>(stack->getEffectStackRow(row));
-    if (!effect) return {nullptr, nullptr};
-    auto listModel = effect->getKeyframeModel();
-    if (!listModel) return {nullptr, nullptr};
-    if (paramName.isEmpty()) {
-        return {listModel, listModel->getKeyModel()};
-    }
-    QModelIndex paramIndex = effect->getParamIndexFromName(paramName);
-    if (!paramIndex.isValid()) return {nullptr, nullptr};
-    KeyframeModel *kfModel = listModel->getKeyModel(QPersistentModelIndex(paramIndex));
-    if (!kfModel) return {nullptr, nullptr};
-    return {listModel, kfModel};
-}
-
-QVariantList MainWindow::scriptGetEffectKeyframesByParam(int clipId, const QString &effectId, const QString &paramName)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return {};
-    if (!timeline->model()->isClip(clipId)) return {};
-
-    auto stack = timeline->model()->getClipEffectStackModel(clipId);
-    auto [listModel, kfModel] = getEffectKeyframeByParam(stack, effectId, paramName);
-    if (!kfModel) return {};
-
-    double fps = pCore->getCurrentFps();
-    QList<GenTime> positions = kfModel->getKeyframePos();
-    QVariantList result;
-    for (const GenTime &pos : positions) {
-        bool ok = false;
-        Keyframe kf = kfModel->getKeyframe(pos, &ok);
-        if (!ok) continue;
-        QVariantMap m;
-        m[QStringLiteral("frame")] = pos.frames(fps);
-        m[QStringLiteral("type")] = keyframeTypeName(static_cast<int>(kf.second));
-        m[QStringLiteral("value")] = kfModel->getInterpolatedValue(pos).toString();
-        result.append(m);
-    }
-    return result;
-}
-
-bool MainWindow::scriptAddEffectKeyframeByParam(int clipId, const QString &effectId, const QString &paramName,
-                                                 int frame, const QString &value, int keyframeType)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-    if (!timeline->model()->isClip(clipId)) return false;
-
-    auto stack = timeline->model()->getClipEffectStackModel(clipId);
-    auto [listModel, kfModel] = getEffectKeyframeByParam(stack, effectId, paramName);
-    if (!kfModel || !listModel) return false;
-
-    double fps = pCore->getCurrentFps();
-    GenTime pos(frame, fps);
-    auto type = (keyframeType >= 0) ? static_cast<KeyframeType::KeyframeEnum>(keyframeType) : KeyframeType::Linear;
-    if (!listModel->addKeyframe(pos, type)) return false;
-    if (!value.isEmpty()) {
-        kfModel->updateKeyframe(pos, QVariant(value));
-    }
-    return true;
-}
-
-bool MainWindow::scriptRemoveEffectKeyframeByParam(int clipId, const QString &effectId, const QString &paramName, int frame)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-    if (!timeline->model()->isClip(clipId)) return false;
-
-    auto stack = timeline->model()->getClipEffectStackModel(clipId);
-    auto [listModel, kfModel] = getEffectKeyframeByParam(stack, effectId, paramName);
-    if (!kfModel || !listModel) return false;
-
-    double fps = pCore->getCurrentFps();
-    return listModel->removeKeyframe(GenTime(frame, fps));
-}
-
-// ── Time Remap (speed ramping) ────────────────────────────────────────────
-
-bool MainWindow::scriptEnableTimeRemap(int clipId, bool enable)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-    if (!timeline->model()->isClip(clipId)) return false;
-    return timeline->model()->requestClipTimeRemap(clipId, enable);
-}
-
-QVariantMap MainWindow::scriptGetTimeRemap(int clipId)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return {};
-    if (!timeline->model()->isClip(clipId)) return {};
-
-    auto clip = timeline->model()->getClipPtr(clipId);
-    if (!clip) return {};
-
-    QVariantMap result;
-    result[QStringLiteral("enabled")] = clip->hasTimeRemap();
-
-    if (clip->hasTimeRemap()) {
-        QMap<QString, QString> vals = clip->getRemapValues();
-        result[QStringLiteral("time_map")] = vals.value(QStringLiteral("time_map"));
-        result[QStringLiteral("pitch")] = vals.value(QStringLiteral("pitch"), QStringLiteral("0")).toInt();
-        result[QStringLiteral("image_mode")] = vals.value(QStringLiteral("image_mode"), QStringLiteral("nearest"));
-    }
-    return result;
-}
-
-bool MainWindow::scriptSetTimeRemap(int clipId, const QString &timeMap, int pitch, const QString &imageMode)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-    if (!timeline->model()->isClip(clipId)) return false;
-
-    auto clip = timeline->model()->getClipPtr(clipId);
-    if (!clip || !clip->hasTimeRemap()) return false;
-
-    if (!timeMap.isEmpty()) {
-        clip->setRemapValue(QStringLiteral("time_map"), timeMap);
-    }
-    clip->setRemapValue(QStringLiteral("pitch"), QString::number(pitch));
-    if (!imageMode.isEmpty()) {
-        clip->setRemapValue(QStringLiteral("image_mode"), imageMode);
-    }
-    return true;
-}
-
-// ── Speed ─────────────────────────────────────────────────────────────────
-
-bool MainWindow::scriptSetClipSpeed(int clipId, double speed, bool pitchCompensate)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-    if (!timeline->model()->isClip(clipId)) return false;
-    // speed is percentage: 100=normal, 50=half, 200=double
-    return timeline->model()->requestClipTimeWarp(clipId, speed, pitchCompensate, true);
-}
-
-// ── Clip Transform Keyframes ──────────────────────────────────────────────
-
-QVariantList MainWindow::scriptGetClipTransformKeyframes(int clipId)
-{
-    QVariantList result;
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return result;
-    if (!timeline->model()->isClip(clipId)) return result;
-
-    auto stack = timeline->model()->getClipEffectStackModel(clipId);
-    if (!stack || !stack->hasFilter(QStringLiteral("qtblend"))) return result;
-    auto asset = stack->getAssetModelById(QStringLiteral("qtblend"));
-    if (!asset) return result;
-
-    // Get the KeyframeModelList, then the first KeyframeModel (rect param)
-    auto kfModelList = asset->getKeyframeModel();
-    if (!kfModelList) return result;
-    auto *kfModel = kfModelList->getKeyModel();
-    if (!kfModel) return result;
-
-    for (int i = 0; i < kfModel->rowCount(); ++i) {
-        QModelIndex idx = kfModel->index(i, 0);
-        QVariantMap kf;
-        kf[QStringLiteral("frame")] = kfModel->data(idx, Qt::UserRole);  // FrameRole
-        kf[QStringLiteral("value")] = kfModel->data(idx, Qt::DisplayRole);  // ValueRole
-        result.append(kf);
-    }
-    return result;
-}
-
-bool MainWindow::scriptSetClipTransform(int clipId, int frame, int x, int y, int width, int height, double opacity)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-    if (!timeline->model()->isClip(clipId)) return false;
-
-    auto stack = timeline->model()->getClipEffectStackModel(clipId);
-    if (!stack) return false;
-    // Ensure qtblend effect exists
-    if (!stack->hasFilter(QStringLiteral("qtblend"))) {
-        stack->appendEffect(QStringLiteral("qtblend"), false);
-    }
-    auto asset = stack->getAssetModelById(QStringLiteral("qtblend"));
-    if (!asset) return false;
-
-    // Build rect value in animation format: "frame=x y w h opacity"
-    // where opacity is 0-100 (percentage)
-    int intOpacity = qBound(0, static_cast<int>(opacity * 100.0), 100);
-    QString newKf = QStringLiteral("%1=%2 %3 %4 %5 %6").arg(frame).arg(x).arg(y).arg(width).arg(height).arg(intOpacity);
-
-    // Read existing rect value and merge keyframes
-    QString existingValue;
-    for (int i = 0; i < asset->rowCount(); ++i) {
-        QModelIndex idx = asset->index(i, 0);
-        QString paramName = asset->data(idx, AssetParameterModel::NameRole).toString();
-        if (paramName == QLatin1String("rect")) {
-            existingValue = asset->data(idx, AssetParameterModel::ValueRole).toString();
-            break;
-        }
-    }
-
-    // Parse existing keyframes into a map (frame -> "x y w h op")
-    QMap<int, QString> keyframes;
-    if (!existingValue.isEmpty() && existingValue.contains(QLatin1Char('='))) {
-        const QStringList parts = existingValue.split(QLatin1Char(';'), Qt::SkipEmptyParts);
-        for (const QString &part : parts) {
-            int eqPos = part.indexOf(QLatin1Char('='));
-            if (eqPos > 0) {
-                bool ok;
-                int kfFrame = part.left(eqPos).toInt(&ok);
-                if (ok) {
-                    keyframes[kfFrame] = part.mid(eqPos + 1);
-                }
-            }
-        }
-    }
-
-    // Insert/update the new keyframe
-    keyframes[frame] = QStringLiteral("%1 %2 %3 %4 %5").arg(x).arg(y).arg(width).arg(height).arg(intOpacity);
-
-    // Build combined animation string sorted by frame
-    QStringList result;
-    for (auto it = keyframes.constBegin(); it != keyframes.constEnd(); ++it) {
-        result.append(QStringLiteral("%1=%2").arg(it.key()).arg(it.value()));
-    }
-    QString rectValue = result.join(QLatin1Char(';'));
-
-    // Set the combined animation value
-    asset->setParameter(QStringLiteral("rect"), rectValue, true);
-    return true;
-}
-
-bool MainWindow::scriptRemoveClipTransformKeyframe(int clipId, int frame)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-    if (!timeline->model()->isClip(clipId)) return false;
-
-    auto stack = timeline->model()->getClipEffectStackModel(clipId);
-    if (!stack || !stack->hasFilter(QStringLiteral("qtblend"))) return false;
-    auto asset = stack->getAssetModelById(QStringLiteral("qtblend"));
-    if (!asset) return false;
-
-    auto kfModelList = asset->getKeyframeModel();
-    if (!kfModelList) return false;
-
-    GenTime pos(frame, pCore->getCurrentFps());
-    return kfModelList->removeKeyframe(pos);
-}
-
-// ── Clip Properties ───────────────────────────────────────────────────────
-
-// TODO: Verify that getClipEffectStackModel + qtblend approach matches
-// Kdenlive's internal opacity handling. The qtblend filter's "opacity"
-// param is 0-100 internally.
-double MainWindow::scriptGetClipOpacity(int clipId)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return -1.0;
-    if (!timeline->model()->isClip(clipId)) return -1.0;
-
-    auto stack = timeline->model()->getClipEffectStackModel(clipId);
-    if (!stack) return 1.0;
-
-    // Look for qtblend effect and read its opacity param
-    for (int i = 0; i < stack->rowCount(); ++i) {
-        auto effect = std::static_pointer_cast<EffectItemModel>(stack->getEffectStackRow(i));
-        if (effect && effect->getAssetId() == QLatin1String("qtblend")) {
-            QString val = effect->filter().get("opacity");
-            return val.isEmpty() ? 1.0 : val.toDouble() / 100.0;
-        }
-    }
-    return 1.0;
-}
-
-bool MainWindow::scriptSetClipOpacity(int clipId, double opacity)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-    if (!timeline->model()->isClip(clipId)) return false;
-
-    auto stack = timeline->model()->getClipEffectStackModel(clipId);
-    if (!stack) return false;
-
-    // Look for existing qtblend effect
-    for (int i = 0; i < stack->rowCount(); ++i) {
-        auto effect = std::static_pointer_cast<EffectItemModel>(stack->getEffectStackRow(i));
-        if (effect && effect->getAssetId() == QLatin1String("qtblend")) {
-            int intOpacity = qBound(0, static_cast<int>(opacity * 100.0), 100);
-            effect->filter().set("opacity", intOpacity);
-            return true;
-        }
-    }
-    // No qtblend found — add one with opacity param
-    int intOpacity = qBound(0, static_cast<int>(opacity * 100.0), 100);
-    QMap<QString, QString> params;
-    params[QStringLiteral("opacity")] = QString::number(intOpacity);
-    return stack->appendEffect(QStringLiteral("qtblend"), false, params);
-}
-
-// TODO: Verify that requestClipEnableState exists in TimelineModel.
-// Alternative: timeline->model()->setClipStatus() or direct property access.
-bool MainWindow::scriptIsClipEnabled(int clipId)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-    if (!timeline->model()->isClip(clipId)) return false;
-
-    auto clip = timeline->model()->getClipPtr(clipId);
-    if (!clip) return false;
-    return clip->clipState() == PlaylistState::Disabled ? false : true;
-}
-
-bool MainWindow::scriptSetClipEnabled(int clipId, bool enabled)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-    if (!timeline->model()->isClip(clipId)) return false;
-
-    auto clip = timeline->model()->getClipPtr(clipId);
-    if (!clip) return false;
-
-    PlaylistState::ClipState newState;
-    if (enabled) {
-        int tid = clip->getCurrentTrackId();
-        bool isAudio = timeline->model()->isAudioTrack(tid);
-        newState = isAudio ? PlaylistState::AudioOnly : PlaylistState::VideoOnly;
-    } else {
-        newState = PlaylistState::Disabled;
-    }
-
-    Fun undo = []() { return true; };
-    Fun redo = []() { return true; };
-    bool success = TimelineFunctions::changeClipState(timeline->model(), clipId, newState, undo, redo);
-    if (success) {
-        pCore->pushUndo(undo, redo, enabled ? i18n("Enable clip") : i18n("Disable clip"));
-    }
-    return success;
-}
-
-QString MainWindow::scriptGetClipColor(int clipId)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return QString();
-    if (!timeline->model()->isClip(clipId)) return QString();
-
-    auto clip = timeline->model()->getClipPtr(clipId);
-    if (!clip) return QString();
-    return clip->clipTag();
-}
-
-bool MainWindow::scriptSetClipColor(int clipId, const QString &colorTag)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-    if (!timeline->model()->isClip(clipId)) return false;
-
-    auto clip = timeline->model()->getClipPtr(clipId);
-    if (!clip) return false;
-    QString binId = clip->binId();
-    auto binClip = pCore->projectItemModel()->getClipByBinID(binId);
-    if (!binClip) return false;
-    binClip->setTags(colorTag);
-    return true;
-}
-
-// ── Audio ─────────────────────────────────────────────────────────────────
-
-bool MainWindow::scriptSplitAudio(int clipId)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-    if (!timeline->model()->isClip(clipId)) return false;
-
-    QList<int> audioTracks = timeline->model()->getActiveAudioTrackIndexes();
-    if (audioTracks.isEmpty()) return false;
-
-    return TimelineFunctions::requestSplitAudio(timeline->model(), clipId, audioTracks);
-}
-
-bool MainWindow::scriptSetClipVolume(int clipId, double dB)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-    if (!timeline->model()->isClip(clipId)) return false;
-
-    auto stack = timeline->model()->getClipEffectStackModel(clipId);
-    if (!stack) return false;
-
-    // Find built-in volume effect (added by appendAudioBuildInEffects)
-    for (int i = 0; i < stack->rowCount(); ++i) {
-        auto effect = std::static_pointer_cast<EffectItemModel>(stack->getEffectStackRow(i));
-        if (effect && effect->getAssetId() == QLatin1String("volume") && effect->isBuiltIn()) {
-            effect->filter().set("level", dB);
-            effect->filter().set("disable", 0); // enable it
-            return true;
-        }
-    }
-    // No built-in volume found — add a regular volume effect
-    QMap<QString, QString> params;
-    params[QStringLiteral("level")] = QString::number(dB);
-    return stack->appendEffect(QStringLiteral("volume"), false, params);
-}
-
-double MainWindow::scriptGetClipVolume(int clipId)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return 0.0;
-    if (!timeline->model()->isClip(clipId)) return 0.0;
-
-    auto stack = timeline->model()->getClipEffectStackModel(clipId);
-    if (!stack) return 0.0;
-
-    for (int i = 0; i < stack->rowCount(); ++i) {
-        auto effect = std::static_pointer_cast<EffectItemModel>(stack->getEffectStackRow(i));
-        if (effect && effect->getAssetId() == QLatin1String("volume")) {
-            if (effect->filter().get_int("disable") == 1) return 0.0; // disabled = unity
-            return effect->filter().get_double("level");
-        }
-    }
-    return 0.0; // no volume effect = unity gain
-}
-
-bool MainWindow::scriptSetAudioFade(int clipId, int fadeInFrames, int fadeOutFrames)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-    if (!timeline->model()->isClip(clipId)) return false;
-
-    auto stack = timeline->model()->getClipEffectStackModel(clipId);
-    if (!stack) return false;
-
-    bool ok = true;
-    if (fadeInFrames >= 0) {
-        ok = stack->adjustFadeLength(fadeInFrames, true, true, false, true) && ok;
-    }
-    if (fadeOutFrames >= 0) {
-        ok = stack->adjustFadeLength(fadeOutFrames, false, true, false, true) && ok;
-    }
-    return ok;
-}
-
-bool MainWindow::scriptSetClipPan(int clipId, double pan)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-    if (!timeline->model()->isClip(clipId)) return false;
-
-    auto stack = timeline->model()->getClipEffectStackModel(clipId);
-    if (!stack) return false;
-
-    // Ensure audiopan effect exists
-    if (!stack->hasFilter(QStringLiteral("audiopan"))) {
-        stack->appendEffect(QStringLiteral("audiopan"), false);
-    }
-    auto asset = stack->getAssetModelById(QStringLiteral("audiopan"));
-    if (!asset) return false;
-
-    // Pan value: 0.0 = full left, 0.5 = center, 1.0 = full right
-    double normalized = qBound(0.0, (pan + 100.0) / 200.0, 1.0);
-    asset->setParameter(QStringLiteral("start"), QString::number(normalized, 'f', 3), true);
-    return true;
-}
-
-double MainWindow::scriptGetClipPan(int clipId)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return 0.0;
-    if (!timeline->model()->isClip(clipId)) return 0.0;
-
-    auto stack = timeline->model()->getClipEffectStackModel(clipId);
-    if (!stack || !stack->hasFilter(QStringLiteral("audiopan"))) return 0.0;
-    auto asset = stack->getAssetModelById(QStringLiteral("audiopan"));
-    if (!asset) return 0.0;
-
-    QString val = asset->getParam(QStringLiteral("start"));
-    if (val.isEmpty()) return 0.0;
-    // Convert 0.0-1.0 back to -100..+100
-    return (val.toDouble() * 200.0) - 100.0;
-}
-
-bool MainWindow::scriptSetTrackMute(int trackId, bool mute)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-
-    auto model = timeline->model();
-    int currentHide = model->getTrackProperty(trackId, QStringLiteral("hide")).toInt();
-    int newHide;
-    if (mute) {
-        newHide = currentHide | 2; // set audio-mute bit
-    } else {
-        newHide = currentHide & ~2; // clear audio-mute bit
-    }
-    model->setTrackProperty(trackId, QStringLiteral("hide"), QString::number(newHide));
-    return true;
-}
-
-bool MainWindow::scriptGetTrackMute(int trackId)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-    return timeline->model()->getTrackProperty(trackId, QStringLiteral("hide")).toInt() & 2;
-}
-
-bool MainWindow::scriptSetTrackLocked(int trackId, bool locked)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-    timeline->model()->setTrackLockedState(trackId, locked);
-    return true;
-}
-
-bool MainWindow::scriptGetTrackLocked(int trackId)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-    return timeline->model()->trackIsLocked(trackId);
-}
-
-bool MainWindow::scriptSetTrackHidden(int trackId, bool hidden)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-
-    auto model = timeline->model();
-    int currentHide = model->getTrackProperty(trackId, QStringLiteral("hide")).toInt();
-    int newHide;
-    if (hidden) {
-        newHide = currentHide | 1; // set video-hide bit
-    } else {
-        newHide = currentHide & ~1; // clear video-hide bit
-    }
-    model->setTrackProperty(trackId, QStringLiteral("hide"), QString::number(newHide));
-    return true;
-}
-
-bool MainWindow::scriptGetTrackHidden(int trackId)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-    return timeline->model()->getTrackProperty(trackId, QStringLiteral("hide")).toInt() & 1;
-}
-
-// ── Track Properties ──────────────────────────────────────────────────────
-
-QString MainWindow::scriptGetTrackName(int trackId)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return QString();
-    return timeline->model()->getTrackProperty(trackId, QStringLiteral("kdenlive:track_name")).toString();
-}
-
-bool MainWindow::scriptSetTrackName(int trackId, const QString &name)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-    timeline->model()->setTrackProperty(trackId, QStringLiteral("kdenlive:track_name"), name);
-    return true;
-}
-
-int MainWindow::scriptGetTrackColor(int trackId)
-{
-    // Kdenlive does not store per-track colors as properties.
-    // Track colors are computed from the Qt palette in QML (Timeline.qml getTrackColor()).
-    // There is no kdenlive:track_color or similar MLT property to read.
-    Q_UNUSED(trackId);
-    return -1;
-}
-
-bool MainWindow::scriptSetTrackColor(int trackId, int color)
-{
-    // Kdenlive does not support per-track custom colors.
-    // Track colors are theme-derived (palette-based) in QML, not stored as properties.
-    Q_UNUSED(trackId);
-    Q_UNUSED(color);
-    return false;
-}
-
-bool MainWindow::scriptGetTrackSolo(int trackId)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-    // Solo = all other audio tracks muted, this one not
-    // Check via track property
-    return timeline->model()->getTrackProperty(trackId, QStringLiteral("kdenlive:solo")).toInt() != 0;
-}
-
-bool MainWindow::scriptSetTrackSolo(int trackId, bool solo)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-    // TODO: Verify kdenlive:solo property exists in TimelineModel
-    timeline->model()->setTrackProperty(trackId, QStringLiteral("kdenlive:solo"), solo ? QStringLiteral("1") : QStringLiteral("0"));
-    return true;
-}
-
-QVariantList MainWindow::scriptGetAudioLevels(const QString &binId, int stream, int downsample, int mode)
-{
-    QVariantList result;
-    auto clip = pCore->projectItemModel()->getClipByBinID(binId);
-    if (!clip) return result;
-
-    QVector<int16_t> levels = clip->audioFrameCache(stream);
-    if (levels.isEmpty()) return result;
-
-    int16_t maxVal = clip->getAudioMax(stream);
-    if (maxVal <= 0) maxVal = 1;
-
-    int step = qMax(1, downsample);
-    double normMax = double(maxVal);
-
-    for (int i = 0; i < levels.size(); i += step) {
-        int end = qMin(i + step, levels.size());
-        if (mode == 1) {
-            // RMS mode
-            double sumSq = 0.0;
-            int count = 0;
-            for (int j = i; j < end; ++j) {
-                double v = double(levels[j]) / normMax;
-                sumSq += v * v;
-                ++count;
-            }
-            result.append(count > 0 ? std::sqrt(sumSq / count) : 0.0);
-        } else {
-            // Peak mode (default)
-            int16_t peak = 0;
-            for (int j = i; j < end; ++j) {
-                peak = qMax(peak, qAbs(levels[j]));
-            }
-            result.append(double(peak) / normMax);
-        }
-    }
-    return result;
-}
-
-// ── Markers & Guides ──────────────────────────────────────────────────────
-
-bool MainWindow::scriptAddGuide(int frame, const QString &comment, int category)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-
-    auto guideModel = timeline->model()->getGuideModel();
-    if (!guideModel) return false;
-
-    double fps = pCore->getCurrentFps();
-    GenTime pos(frame, fps);
-    return guideModel->addMarker(pos, comment, category);
-}
-
-QVariantList MainWindow::scriptGetGuides()
-{
-    QVariantList result;
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return result;
-
-    auto guideModel = timeline->model()->getGuideModel();
-    if (!guideModel) return result;
-
-    double fps = pCore->getCurrentFps();
-    // MarkerListModel stores markers sorted by GenTime
-    QList<CommentedTime> markers = guideModel->getAllMarkers();
-    for (const CommentedTime &marker : markers) {
-        QVariantMap m;
-        m[QStringLiteral("frame")] = marker.time().frames(fps);
-        m[QStringLiteral("comment")] = marker.comment();
-        m[QStringLiteral("category")] = marker.markerType();
-        result.append(m);
-    }
-    return result;
-}
-
-bool MainWindow::scriptDeleteGuide(int frame)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-
-    auto guideModel = timeline->model()->getGuideModel();
-    if (!guideModel) return false;
-
-    double fps = pCore->getCurrentFps();
-    GenTime pos(frame, fps);
-    return guideModel->removeMarker(pos);
-}
-
-bool MainWindow::scriptDeleteGuidesByCategory(int category)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-
-    auto guideModel = timeline->model()->getGuideModel();
-    if (!guideModel) return false;
-
-    double fps = pCore->getCurrentFps();
-    QList<CommentedTime> markers = guideModel->getAllMarkers();
-    bool anyDeleted = false;
-    for (const CommentedTime &marker : markers) {
-        if (marker.markerType() == category) {
-            if (guideModel->removeMarker(marker.time())) {
-                anyDeleted = true;
-            }
-        }
-    }
-    return anyDeleted;
-}
-
-// ── Clip-level Markers ───────────────────────────────────────────────────
-
-bool MainWindow::scriptAddClipMarker(const QString &binId, int frame, const QString &comment, int category)
-{
-    auto clip = pCore->projectItemModel()->getClipByBinID(binId);
-    if (!clip) return false;
-    auto markerModel = clip->getMarkerModel();
-    if (!markerModel) return false;
-    double fps = pCore->getCurrentFps();
-    GenTime pos(frame, fps);
-    return markerModel->addMarker(pos, comment, category);
-}
-
-QVariantList MainWindow::scriptGetClipMarkers(const QString &binId)
-{
-    QVariantList result;
-    auto clip = pCore->projectItemModel()->getClipByBinID(binId);
-    if (!clip) return result;
-    auto markerModel = clip->getMarkerModel();
-    if (!markerModel) return result;
-    double fps = pCore->getCurrentFps();
-    QList<CommentedTime> markers = markerModel->getAllMarkers();
-    for (const CommentedTime &marker : markers) {
-        QVariantMap m;
-        m[QStringLiteral("frame")] = marker.time().frames(fps);
-        m[QStringLiteral("comment")] = marker.comment();
-        m[QStringLiteral("category")] = marker.markerType();
-        result.append(m);
-    }
-    return result;
-}
-
-bool MainWindow::scriptDeleteClipMarker(const QString &binId, int frame)
-{
-    auto clip = pCore->projectItemModel()->getClipByBinID(binId);
-    if (!clip) return false;
-    auto markerModel = clip->getMarkerModel();
-    if (!markerModel) return false;
-    double fps = pCore->getCurrentFps();
-    GenTime pos(frame, fps);
-    return markerModel->removeMarker(pos);
-}
-
-bool MainWindow::scriptDeleteClipMarkersByCategory(const QString &binId, int category)
-{
-    auto clip = pCore->projectItemModel()->getClipByBinID(binId);
-    if (!clip) return false;
-    auto markerModel = clip->getMarkerModel();
-    if (!markerModel) return false;
-    QList<CommentedTime> markers = markerModel->getAllMarkers();
-    bool anyDeleted = false;
-    for (const CommentedTime &marker : markers) {
-        if (marker.markerType() == category) {
-            if (markerModel->removeMarker(marker.time())) {
-                anyDeleted = true;
-            }
-        }
-    }
-    return anyDeleted;
-}
-
-// ── Playback & Monitor ────────────────────────────────────────────────────
-
-void MainWindow::scriptSeek(int frame)
-{
-    if (m_projectMonitor) {
-        m_projectMonitor->slotSeek(frame);
-    }
-}
-
-int MainWindow::scriptGetPosition()
-{
-    if (m_projectMonitor) {
-        return m_projectMonitor->position();
-    }
-    return -1;
-}
-
-void MainWindow::scriptPlay()
-{
-    if (pCore->monitorManager()) {
-        pCore->monitorManager()->slotPlay();
-    }
-}
-
-void MainWindow::scriptPause()
-{
-    if (pCore->monitorManager()) {
-        pCore->monitorManager()->slotPause();
-    }
-}
-
-bool MainWindow::scriptSetPlaybackSpeed(double speed)
-{
-    if (!m_projectMonitor) return false;
-    if (qFuzzyIsNull(speed)) {
-        m_projectMonitor->slotPlay(); // toggle play/pause
-        return true;
-    }
-    if (speed > 0) {
-        m_projectMonitor->slotForward(speed);
-    } else {
-        m_projectMonitor->slotRewind(-speed);
-    }
-    return true;
-}
-
-double MainWindow::scriptGetPlaybackSpeed()
-{
-    if (!m_projectMonitor) return 0.0;
-    auto *proxy = m_projectMonitor->getControllerProxy();
-    if (!proxy) return 0.0;
-    return proxy->property("speed").toDouble();
-}
-
-// ── Timeline Navigation ──────────────────────────────────────────────────
-
-// TODO: Verify getAllMarkers() returns sorted CommentedTime list — confirm during compilation
-int MainWindow::scriptGoToNextMarker()
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->controller()) return -1;
-
-    auto model = timeline->model()->getGuideModel();
-    if (!model) return -1;
-
-    int currentPos = pCore->getMonitorPosition();
-    // Get all guides sorted by frame
-    auto guides = model->getAllMarkers();
-    for (const auto &marker : guides) {
-        int frame = marker.time().frames(pCore->getCurrentFps());
-        if (frame > currentPos) {
-            pCore->seekMonitor(Kdenlive::ProjectMonitor, frame);
-            return frame;
-        }
-    }
-    return -1; // No next marker
-}
-
-int MainWindow::scriptGoToPreviousMarker()
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->controller()) return -1;
-
-    auto model = timeline->model()->getGuideModel();
-    if (!model) return -1;
-
-    int currentPos = pCore->getMonitorPosition();
-    auto guides = model->getAllMarkers();
-    int prevFrame = -1;
-    for (const auto &marker : guides) {
-        int frame = marker.time().frames(pCore->getCurrentFps());
-        if (frame < currentPos) {
-            prevFrame = frame;
-        } else {
-            break;
-        }
-    }
-    if (prevFrame >= 0) {
-        pCore->seekMonitor(Kdenlive::ProjectMonitor, prevFrame);
-    }
-    return prevFrame;
-}
-
-// TODO removed — using verified getItemsInRange API
-int MainWindow::scriptGoToNextEdit()
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->controller()) return -1;
-
-    int currentPos = pCore->getMonitorPosition();
-    int nextEdit = -1;
-    auto model = timeline->model();
-
-    // Iterate all tracks (video + audio)
-    QList<int> allTracks;
-    allTracks.append(model->getTracksIds(false)); // video
-    allTracks.append(model->getTracksIds(true));  // audio
-    for (int tid : allTracks) {
-        std::unordered_set<int> clipIds = model->getItemsInRange(tid, 0, -1, false);
-        for (int cid : clipIds) {
-            if (!model->isClip(cid)) continue;
-            int pos = model->getClipPosition(cid);
-            int endPos = pos + model->getClipPlaytime(cid);
-
-            if (pos > currentPos && (nextEdit < 0 || pos < nextEdit)) {
-                nextEdit = pos;
-            }
-            if (endPos > currentPos && (nextEdit < 0 || endPos < nextEdit)) {
-                nextEdit = endPos;
-            }
-        }
-    }
-
-    if (nextEdit >= 0) {
-        pCore->seekMonitor(Kdenlive::ProjectMonitor, nextEdit);
-    }
-    return nextEdit;
-}
-
-int MainWindow::scriptGoToPreviousEdit()
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->controller()) return -1;
-
-    int currentPos = pCore->getMonitorPosition();
-    int prevEdit = -1;
-    auto model = timeline->model();
-
-    QList<int> allTracks;
-    allTracks.append(model->getTracksIds(false));
-    allTracks.append(model->getTracksIds(true));
-    for (int tid : allTracks) {
-        std::unordered_set<int> clipIds = model->getItemsInRange(tid, 0, -1, false);
-        for (int cid : clipIds) {
-            if (!model->isClip(cid)) continue;
-            int pos = model->getClipPosition(cid);
-            int endPos = pos + model->getClipPlaytime(cid);
-
-            if (pos < currentPos && pos > prevEdit) {
-                prevEdit = pos;
-            }
-            if (endPos < currentPos && endPos > prevEdit) {
-                prevEdit = endPos;
-            }
-        }
-    }
-
-    if (prevEdit >= 0) {
-        pCore->seekMonitor(Kdenlive::ProjectMonitor, prevEdit);
-    }
-    return prevEdit;
-}
-
-QVariantList MainWindow::scriptDetectScenes(const QString &binClipId, double threshold, int minDuration)
-{
-    QVariantList result;
-
-    // 1. Get clip from bin by ID
-    auto clip = pCore->projectItemModel()->getClipByBinID(binClipId);
-    if (!clip) {
-        qWarning() << "scriptDetectScenes: clip not found:" << binClipId;
-        return result;
-    }
-
-    // 2. Get source file path
-    QString sourceUrl = clip->url();
-    if (sourceUrl.isEmpty()) {
-        qWarning() << "scriptDetectScenes: clip has no source URL";
-        return result;
-    }
-
-    // 3. Build FFmpeg command (from SceneSplitTask logic)
-    QString ffmpegPath = KdenliveSettings::ffmpegpath();
-    QStringList args;
-    args << QStringLiteral("-y") << QStringLiteral("-loglevel") << QStringLiteral("info") << QStringLiteral("-i") << sourceUrl << QStringLiteral("-filter:v")
-         << QStringLiteral("select='gt(scene,%1)',showinfo").arg(threshold) << QStringLiteral("-vsync") << QStringLiteral("vfr") << QStringLiteral("-f")
-         << QStringLiteral("null") << QStringLiteral("-");
-
-    // 4. Run FFmpeg synchronously
-    QProcess process;
-    process.start(ffmpegPath, args);
-    process.waitForFinished(-1);
-
-    // 5. Parse output for scene-change timestamps
-    QString output = process.readAllStandardError();
-    QStringList lines = output.split(QLatin1Char('\n'));
-
-    double fps = pCore->getCurrentFps();
-    QList<double> timestamps;
-
-    for (const QString &line : lines) {
-        if (line.contains(QStringLiteral("[Parsed_showinfo"))) {
-            int pos = line.indexOf(QStringLiteral("pts_time:"));
-            if (pos > -1) {
-                QString timeStr = line.mid(pos + 9);
-                int endPos = timeStr.indexOf(QLatin1Char(' '));
-                if (endPos > -1) {
-                    timeStr = timeStr.left(endPos);
-                }
-                bool ok;
-                double time = timeStr.toDouble(&ok);
-                if (ok) {
-                    if (minDuration > 0 && !timestamps.isEmpty()) {
-                        double minSecs = minDuration / fps;
-                        if (time - timestamps.last() < minSecs) {
-                            continue;
-                        }
-                    }
-                    timestamps.append(time);
-                }
-            }
-        }
-    }
-
-    // 6. Convert to QVariantList for D-Bus serialization
-    for (double t : timestamps) {
-        result.append(t);
-    }
-
-    return result;
-}
-
-bool MainWindow::scriptFillFrame(int clipId)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-    if (!timeline->model()->isClip(clipId)) return false;
-
-    // Get bin clip to read source resolution
-    const QString binId = timeline->model()->getClipBinId(clipId);
-    auto binClip = pCore->projectItemModel()->getClipByBinID(binId);
-    if (!binClip) return false;
-
-    const QSize srcSize = binClip->frameSize();
-    const int srcW = srcSize.width();
-    const int srcH = srcSize.height();
-    if (srcW <= 0 || srcH <= 0) return false;
-
-    // Project resolution
-    const int projW = pCore->getCurrentProfile()->width();
-    const int projH = pCore->getCurrentProfile()->height();
-
-    // Already matches — no fill needed
-    if (srcW == projW && srcH == projH) return true;
-
-    // Scale-to-fill: uniform scale so the smaller dimension fills the frame
-    const double scale = qMax(double(projW) / srcW, double(projH) / srcH);
-    const int w = qRound(srcW * scale);
-    const int h = qRound(srcH * scale);
-    const int x = (projW - w) / 2;
-    const int y = (projH - h) / 2;
-
-    const QString rect = QStringLiteral("%1 %2 %3 %4 1").arg(x).arg(y).arg(w).arg(h);
-
-    // Apply qtblend effect with calculated rect
-    QMap<QString, QString> params;
-    params.insert(QStringLiteral("rect"), rect);
-    params.insert(QStringLiteral("distort"), QStringLiteral("1"));
-
-    auto stack = timeline->model()->getClipEffectStackModel(clipId);
-    if (!stack) return false;
-    return stack->appendEffect(QStringLiteral("qtblend"), false, params);
-}
-
-QString MainWindow::scriptRenderBinFrame(const QString &binId, int frame, int width, int height, const QString &outputPath)
-{
-    // 1. Get clip from bin
-    auto clip = pCore->projectItemModel()->getClipByBinID(binId);
-    if (!clip) {
-        qWarning() << "scriptRenderBinFrame: clip not found:" << binId;
-        return QString();
-    }
-
-    QString sourceUrl = clip->url();
-    if (sourceUrl.isEmpty()) {
-        qWarning() << "scriptRenderBinFrame: clip has no source URL";
-        return QString();
-    }
-
-    // 2. Create producer and render frame
-    Mlt::Producer producer(pCore->getProjectProfile(), sourceUrl.toUtf8().constData());
-    if (!producer.is_valid()) {
-        qWarning() << "scriptRenderBinFrame: invalid producer for" << sourceUrl;
-        return QString();
-    }
-
-    QImage img = KThumb::getFrame(&producer, frame, width, height);
-    if (img.isNull()) {
-        qWarning() << "scriptRenderBinFrame: got null image";
-        return QString();
-    }
-
-    // 3. Scale to requested size (aspect-preserving) and save
-    if (img.width() != width || img.height() != height) {
-        img = img.scaled(width, height, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-    }
-
-    if (!img.save(outputPath, "JPEG", 90)) {
-        qWarning() << "scriptRenderBinFrame: failed to save" << outputPath;
-        return QString();
-    }
-
-    return outputPath;
-}
-
-QString MainWindow::scriptRenderTimelineFrame(int frame, int width, int height, const QString &outputPath)
-{
-    // 1. Get the timeline tractor (composited producer with all tracks, effects, transitions)
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) {
-        qWarning() << "scriptRenderTimelineFrame: no active timeline";
-        return QString();
-    }
-
-    Mlt::Tractor *tractor = timeline->model()->tractor();
-    if (!tractor || !tractor->is_valid()) {
-        qWarning() << "scriptRenderTimelineFrame: invalid tractor";
-        return QString();
-    }
-
-    // 2. Render the composited frame
-    QImage img = KThumb::getFrame(tractor, frame, width, height);
-    if (img.isNull()) {
-        qWarning() << "scriptRenderTimelineFrame: got null image";
-        return QString();
-    }
-
-    // 3. Scale and save
-    if (img.width() != width || img.height() != height) {
-        img = img.scaled(width, height, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-    }
-
-    if (!img.save(outputPath, "JPEG", 90)) {
-        qWarning() << "scriptRenderTimelineFrame: failed to save" << outputPath;
-        return QString();
-    }
-
-    return outputPath;
-}
-
-QString MainWindow::scriptCaptureWindow(int maxSize, const QString &outputPath)
-{
-    QPixmap pixmap = grab();
-    if (pixmap.isNull()) {
-        qWarning() << "scriptCaptureWindow: grab() returned null";
-        return QString();
-    }
-
-    QImage img = pixmap.toImage();
-    if (img.isNull()) {
-        qWarning() << "scriptCaptureWindow: toImage() returned null";
-        return QString();
-    }
-
-    if (maxSize > 0 && (img.width() > maxSize || img.height() > maxSize)) {
-        img = img.scaled(maxSize, maxSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-    }
-
-    if (!img.save(outputPath, "JPEG", 90)) {
-        qWarning() << "scriptCaptureWindow: failed to save" << outputPath;
-        return QString();
-    }
-
-    return outputPath;
-}
-
-QString MainWindow::scriptGetPanelGeometries()
-{
-    QJsonArray panels;
-
-    // Main window geometry
-    QRect mainGeo = geometry();
-    QJsonObject mainObj;
-    mainObj[QStringLiteral("name")] = QStringLiteral("main_window");
-    mainObj[QStringLiteral("title")] = QStringLiteral("Main Window");
-    mainObj[QStringLiteral("x")] = mainGeo.x();
-    mainObj[QStringLiteral("y")] = mainGeo.y();
-    mainObj[QStringLiteral("width")] = mainGeo.width();
-    mainObj[QStringLiteral("height")] = mainGeo.height();
-    mainObj[QStringLiteral("visible")] = true;
-    panels.append(mainObj);
-
-    // All dock widgets
-    auto docks = mainDockWindow->findChildren<KDDockWidgets::QtWidgets::DockWidget *>();
-    for (auto *dock : docks) {
-        QJsonObject obj;
-        obj[QStringLiteral("name")] = dock->objectName();
-        obj[QStringLiteral("title")] = dock->title();
-        bool vis = dock->isVisible();
-        obj[QStringLiteral("visible")] = vis;
-        if (vis) {
-            // Map dock widget coordinates to main window coordinates
-            QPoint topLeft = dock->mapToGlobal(QPoint(0, 0)) - this->mapToGlobal(QPoint(0, 0));
-            obj[QStringLiteral("x")] = topLeft.x();
-            obj[QStringLiteral("y")] = topLeft.y();
-            obj[QStringLiteral("width")] = dock->width();
-            obj[QStringLiteral("height")] = dock->height();
-        } else {
-            obj[QStringLiteral("x")] = 0;
-            obj[QStringLiteral("y")] = 0;
-            obj[QStringLiteral("width")] = 0;
-            obj[QStringLiteral("height")] = 0;
-        }
-        panels.append(obj);
-    }
-
-    QJsonDocument doc(panels);
-    return QString::fromUtf8(doc.toJson(QJsonDocument::Compact));
-}
-
-// ── Subtitles Scripting API ────────────────────────────────────────────────
-
-QVariantList MainWindow::scriptGetSubtitles()
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return {};
-    if (!timeline->model()->hasSubtitleModel()) return {};
-    auto subModel = timeline->model()->getSubtitleModel();
-    double fps = pCore->getCurrentFps();
-    auto allSubs = subModel->getAllSubtitles();
-    QVariantList result;
-    for (const auto &sub : allSubs) {
-        int layer = sub.first.first;
-        GenTime start = sub.first.second;
-        const SubtitleEvent &event = sub.second;
-        QVariantMap m;
-        m[QStringLiteral("id")] = subModel->getIdForStartPos(layer, start);
-        m[QStringLiteral("layer")] = layer;
-        m[QStringLiteral("startFrame")] = start.frames(fps);
-        m[QStringLiteral("endFrame")] = event.endTime().frames(fps);
-        m[QStringLiteral("text")] = event.text();
-        m[QStringLiteral("styleName")] = event.styleName();
-        result.append(m);
-    }
-    return result;
-}
-
-int MainWindow::scriptAddSubtitle(int startFrame, int endFrame, const QString &text, int layer)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return -1;
-    bool created = false;
-    if (!timeline->model()->hasSubtitleModel()) {
-        timeline->model()->createSubtitleModel();
-        created = true;
-    }
-    auto subModel = timeline->model()->getSubtitleModel();
-    if (created) {
-        // Ensure QML view is connected to the new subtitle model
-        pCore->subtitleWidget()->setModel(subModel);
-        timeline->connectSubtitleModel(true);
-        KdenliveSettings::setShowSubtitles(true);
-    }
-    double fps = pCore->getCurrentFps();
-    GenTime startPos(startFrame, fps);
-    GenTime endPos(endFrame, fps);
-    SubtitleEvent event(true, endPos, subModel->getLayerDefaultStyle(layer), QString(), 0, 0, 0, QString(), text);
-    Fun undo = []() { return true; };
-    Fun redo = []() { return true; };
-    if (subModel->addSubtitle({layer, startPos}, event, undo, redo)) {
-        pCore->pushUndo(undo, redo, i18n("Add subtitle"));
-        // Force QML DelegateModel to pick up the new row
-        Q_EMIT subModel->layoutChanged();
-        return subModel->getIdForStartPos(layer, startPos);
-    }
-    return -1;
-}
-
-bool MainWindow::scriptEditSubtitle(int subtitleId, const QString &newText)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model() || !timeline->model()->hasSubtitleModel()) return false;
-    return timeline->model()->getSubtitleModel()->editSubtitle(subtitleId, newText);
-}
-
-bool MainWindow::scriptMoveSubtitle(int subtitleId, int newStartFrame)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model() || !timeline->model()->hasSubtitleModel()) return false;
-    auto subModel = timeline->model()->getSubtitleModel();
-    double fps = pCore->getCurrentFps();
-    GenTime newPos(newStartFrame, fps);
-    int layer = subModel->getLayerForId(subtitleId);
-    return subModel->moveSubtitle(subtitleId, layer, newPos, true, true);
-}
-
-bool MainWindow::scriptResizeSubtitle(int subtitleId, int newDuration, bool fromRight)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model() || !timeline->model()->hasSubtitleModel()) return false;
-    return timeline->model()->getSubtitleModel()->requestResize(subtitleId, newDuration, fromRight);
-}
-
-bool MainWindow::scriptImportSubtitle(const QString &filePath, int offset, const QString &encoding)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-    if (!QFile::exists(filePath)) return false;
-    bool created = false;
-    if (!timeline->model()->hasSubtitleModel()) {
-        timeline->model()->createSubtitleModel();
-        created = true;
-    }
-    auto subModel = timeline->model()->getSubtitleModel();
-    if (created) {
-        pCore->subtitleWidget()->setModel(subModel);
-        timeline->connectSubtitleModel(true);
-        KdenliveSettings::setShowSubtitles(true);
-    }
-    double fps = pCore->getCurrentFps();
-    QByteArray enc = encoding.isEmpty() ? QByteArrayLiteral("UTF-8") : encoding.toUtf8();
-    subModel->importSubtitle(filePath, offset, true, fps, fps, enc);
-    return true;
-}
-
-bool MainWindow::scriptDeleteSubtitle(int subtitleId)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model() || !timeline->model()->hasSubtitleModel()) return false;
-    return timeline->model()->getSubtitleModel()->removeSubtitle(subtitleId);
-}
-
-bool MainWindow::scriptExportSubtitles(const QString &filePath)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model() || !timeline->model()->hasSubtitleModel()) return false;
-    auto subModel = timeline->model()->getSubtitleModel();
-    int ix = pCore->currentDoc()->getSequenceProperty(timeline->model()->uuid(), QStringLiteral("kdenlive:activeSubtitleIndex"), QStringLiteral("0")).toInt();
-    subModel->copySubtitle(filePath, ix, false, false);
-    return QFile::exists(filePath);
-}
-
-// ── Speech Recognition ───────────────────────────────────────────────────
-
-bool MainWindow::scriptSpeechRecognition()
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->controller()) return false;
-    slotSpeechRecognition();
-    return true;
-}
-
-// ── Subtitle Styles ──────────────────────────────────────────────────────
-
-static QVariantMap subtitleStyleToMap(const QString &name, const SubtitleStyle &s)
-{
-    QVariantMap m;
-    m[QStringLiteral("name")] = name;
-    m[QStringLiteral("fontName")] = s.fontName();
-    m[QStringLiteral("fontSize")] = s.fontSize();
-    m[QStringLiteral("primaryColour")] = s.primaryColour().name(QColor::HexArgb);
-    m[QStringLiteral("secondaryColour")] = s.secondaryColour().name(QColor::HexArgb);
-    m[QStringLiteral("outlineColour")] = s.outlineColour().name(QColor::HexArgb);
-    m[QStringLiteral("backColour")] = s.backColour().name(QColor::HexArgb);
-    m[QStringLiteral("bold")] = s.bold();
-    m[QStringLiteral("italic")] = s.italic();
-    m[QStringLiteral("underline")] = s.underline();
-    m[QStringLiteral("strikeOut")] = s.strikeOut();
-    m[QStringLiteral("scaleX")] = s.scaleX();
-    m[QStringLiteral("scaleY")] = s.scaleY();
-    m[QStringLiteral("spacing")] = s.spacing();
-    m[QStringLiteral("angle")] = s.angle();
-    m[QStringLiteral("borderStyle")] = s.borderStyle();
-    m[QStringLiteral("outline")] = s.outline();
-    m[QStringLiteral("shadow")] = s.shadow();
-    m[QStringLiteral("alignment")] = s.alignment();
-    m[QStringLiteral("marginL")] = s.marginL();
-    m[QStringLiteral("marginR")] = s.marginR();
-    m[QStringLiteral("marginV")] = s.marginV();
-    return m;
-}
-
-static void applyStyleOverrides(SubtitleStyle &style, const QStringList &keys, const QStringList &values)
-{
-    int count = qMin(keys.size(), values.size());
-    for (int i = 0; i < count; ++i) {
-        const QString &k = keys.at(i);
-        const QString &v = values.at(i);
-        if (k == QLatin1String("fontName"))
-            style.setFontName(v);
-        else if (k == QLatin1String("fontSize"))
-            style.setFontSize(v.toDouble());
-        else if (k == QLatin1String("primaryColour"))
-            style.setPrimaryColour(QColor(v));
-        else if (k == QLatin1String("secondaryColour"))
-            style.setSecondaryColour(QColor(v));
-        else if (k == QLatin1String("outlineColour"))
-            style.setOutlineColour(QColor(v));
-        else if (k == QLatin1String("backColour"))
-            style.setBackColour(QColor(v));
-        else if (k == QLatin1String("bold"))
-            style.setBold(v == QLatin1String("true") || v == QLatin1String("1"));
-        else if (k == QLatin1String("italic"))
-            style.setItalic(v == QLatin1String("true") || v == QLatin1String("1"));
-        else if (k == QLatin1String("underline"))
-            style.setUnderline(v == QLatin1String("true") || v == QLatin1String("1"));
-        else if (k == QLatin1String("strikeOut"))
-            style.setStrikeOut(v == QLatin1String("true") || v == QLatin1String("1"));
-        else if (k == QLatin1String("scaleX"))
-            style.setScaleX(v.toDouble());
-        else if (k == QLatin1String("scaleY"))
-            style.setScaleY(v.toDouble());
-        else if (k == QLatin1String("spacing"))
-            style.setSpacing(v.toDouble());
-        else if (k == QLatin1String("angle"))
-            style.setAngle(v.toDouble());
-        else if (k == QLatin1String("borderStyle"))
-            style.setBorderStyle(v.toInt());
-        else if (k == QLatin1String("outline"))
-            style.setOutline(v.toDouble());
-        else if (k == QLatin1String("shadow"))
-            style.setShadow(v.toDouble());
-        else if (k == QLatin1String("alignment"))
-            style.setAlignment(v.toInt());
-        else if (k == QLatin1String("marginL"))
-            style.setMarginL(v.toInt());
-        else if (k == QLatin1String("marginR"))
-            style.setMarginR(v.toInt());
-        else if (k == QLatin1String("marginV"))
-            style.setMarginV(v.toInt());
-    }
-}
-
-QVariantList MainWindow::scriptGetSubtitleStyles(bool global)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return {};
-    if (!timeline->model()->hasSubtitleModel()) return {};
-    auto subModel = timeline->model()->getSubtitleModel();
-    const auto &styles = subModel->getAllSubtitleStyles(global);
-    QVariantList result;
-    for (const auto &pair : styles) {
-        result.append(subtitleStyleToMap(pair.first, pair.second));
-    }
-    return result;
-}
-
-bool MainWindow::scriptSetSubtitleStyle(const QString &name, const QStringList &keys, const QStringList &values, bool global)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-    if (!timeline->model()->hasSubtitleModel()) return false;
-    auto subModel = timeline->model()->getSubtitleModel();
-
-    // Start from existing style or defaults
-    const auto &styles = subModel->getAllSubtitleStyles(global);
-    SubtitleStyle style;
-    auto it = styles.find(name);
-    if (it != styles.end()) {
-        style = it->second;
-    }
-
-    applyStyleOverrides(style, keys, values);
-    subModel->setSubtitleStyle(name, style, global);
-    Q_EMIT subModel->layoutChanged();
-    return true;
-}
-
-bool MainWindow::scriptDeleteSubtitleStyle(const QString &name, bool global)
-{
-    if (name == QLatin1String("Default")) return false;
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-    if (!timeline->model()->hasSubtitleModel()) return false;
-    auto subModel = timeline->model()->getSubtitleModel();
-    subModel->deleteSubtitleStyle(name, global);
-    Q_EMIT subModel->layoutChanged();
-    return true;
-}
-
-bool MainWindow::scriptSetSubtitleStyleName(int subtitleId, const QString &styleName)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-    if (!timeline->model()->hasSubtitleModel()) return false;
-    auto subModel = timeline->model()->getSubtitleModel();
-    subModel->setStyleName(subtitleId, styleName);
-    Q_EMIT subModel->layoutChanged();
-    return true;
-}
-
-// ── Sequences ─────────────────────────────────────────────────────────────
-
-QString MainWindow::scriptCreateSequence(const QString &name, int audioTracks, int videoTracks,
-                                          const QString &parentFolder)
-{
-    if (!pCore->currentDoc()) return QStringLiteral("-1");
-
-    int aTracks = (audioTracks <= 0) ? KdenliveSettings::audiotracks() : audioTracks;
-    int vTracks = (videoTracks <= 0) ? KdenliveSettings::videotracks() : videoTracks;
-
-    Fun undo = []() { return true; };
-    Fun redo = []() { return true; };
-
-    QString binId = ClipCreator::createPlaylistClipWithUndo(
-        name, {aTracks, vTracks}, parentFolder, pCore->projectItemModel(), undo, redo);
-
-    if (binId != QStringLiteral("-1")) {
-        pCore->pushUndo(undo, redo, i18n("Create sequence"));
-    }
-    return binId;
-}
-
-QVariantList MainWindow::scriptGetSequences()
-{
-    KdenliveDoc *project = pCore->currentDoc();
-    if (!project) return {};
-    QList<QUuid> uuids = project->getTimelinesUuids();
-    QUuid activeUuid;
-    if (getCurrentTimeline()) {
-        activeUuid = getCurrentTimeline()->getUuid();
-    }
-    QVariantList result;
-    for (const QUuid &uuid : uuids) {
-        auto model = project->getTimeline(uuid, true);
-        if (!model) continue;
-        QVariantMap m;
-        m[QStringLiteral("uuid")] = uuid.toString(QUuid::WithoutBraces);
-        m[QStringLiteral("name")] = model->tractor() ? QString(model->tractor()->get("kdenlive:clipname")) : QString();
-        m[QStringLiteral("duration")] = model->duration();
-        m[QStringLiteral("tracks")] = model->getTracksCount();
-        m[QStringLiteral("active")] = (uuid == activeUuid);
-        result.append(m);
-    }
-    return result;
-}
-
-QVariantMap MainWindow::scriptGetActiveSequence()
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return {};
-    KdenliveDoc *project = pCore->currentDoc();
-    if (!project) return {};
-    QUuid uuid = timeline->getUuid();
-    auto model = timeline->model();
-    QVariantMap m;
-    m[QStringLiteral("uuid")] = uuid.toString(QUuid::WithoutBraces);
-    m[QStringLiteral("name")] = model->tractor() ? QString(model->tractor()->get("kdenlive:clipname")) : QString();
-    m[QStringLiteral("duration")] = model->duration();
-    m[QStringLiteral("tracks")] = model->getTracksCount();
-    return m;
-}
-
-bool MainWindow::scriptSetActiveSequence(const QString &uuid)
-{
-    QUuid targetUuid = QUuid::fromString(uuid);
-    if (targetUuid.isNull()) return false;
-    // First try to raise an already-open tab
-    if (raiseTimeline(targetUuid)) {
-        return true;
-    }
-    // Tab not open — find the bin clip for this sequence and open it
-    KdenliveDoc *project = pCore->currentDoc();
-    if (!project) return false;
-    // Search all bin clips for one matching this UUID
-    auto binModel = pCore->projectItemModel();
-    std::vector<QString> allIds = binModel->getAllClipIds();
-    for (const QString &binId : allIds) {
-        auto clip = binModel->getClipByBinID(binId);
-        if (clip && clip->getSequenceUuid() == targetUuid) {
-            return pCore->projectManager()->openTimeline(binId, -1, targetUuid, -1);
-        }
-    }
-    return false;
-}
-
-// ── Zones ─────────────────────────────────────────────────────────────────
-
-QVariantMap MainWindow::scriptGetZone()
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->controller()) return {};
-    QVariantMap m;
-    m[QStringLiteral("zoneIn")] = timeline->controller()->zoneIn();
-    m[QStringLiteral("zoneOut")] = timeline->controller()->zoneOut();
-    return m;
-}
-
-bool MainWindow::scriptSetZone(int inFrame, int outFrame)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->controller()) return false;
-    timeline->controller()->setZone(QPoint(inFrame, outFrame), true);
-    return true;
-}
-
-bool MainWindow::scriptSetZoneIn(int inFrame)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->controller()) return false;
-    timeline->controller()->setZoneIn(inFrame);
-    return true;
-}
-
-bool MainWindow::scriptSetZoneOut(int outFrame)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->controller()) return false;
-    timeline->controller()->setZoneOut(outFrame);
-    return true;
-}
-
-bool MainWindow::scriptExtractZone(int inFrame, int outFrame, bool liftOnly)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->controller()) return false;
-    timeline->controller()->extractZone(QPoint(inFrame, outFrame), liftOnly);
-    return true;
-}
-
-// ── Groups ────────────────────────────────────────────────────────────────
-
-int MainWindow::scriptGroupClips(const QList<int> &itemIds)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return -1;
-
-    std::unordered_set<int> ids(itemIds.begin(), itemIds.end());
-    if (static_cast<int>(ids.size()) < 2) return -1;
-
-    return timeline->model()->requestClipsGroup(ids, true, GroupType::Normal);
-}
-
-bool MainWindow::scriptUngroupClips(int itemId)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-    if (!timeline->model()->isInGroup(itemId)) return false;
-
-    return timeline->model()->requestClipUngroup(itemId, true);
-}
-
-QVariantMap MainWindow::scriptGetGroupInfo(int itemId)
-{
-    QVariantMap result;
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return result;
-
-    auto model = timeline->model();
-
-    bool inGroup = model->isInGroup(itemId);
-    result[QStringLiteral("isInGroup")] = inGroup;
-    result[QStringLiteral("isGroup")] = model->isGroup(itemId);
-
-    if (!inGroup) {
-        // Item is not grouped — return minimal info, avoid calling getType on a leaf
-        result[QStringLiteral("rootId")] = itemId;
-        result[QStringLiteral("groupType")] = QStringLiteral("Leaf");
-        result[QStringLiteral("members")] = QVariantList();
-        return result;
-    }
-
-    int rootId = model->getGroupRootId(itemId);
-    result[QStringLiteral("rootId")] = rootId;
-    result[QStringLiteral("groupType")] = groupTypeToStr(model->getGroupType(rootId));
-
-    // Collect leaf members (clips/compositions) of the root group
-    std::unordered_set<int> leaves = model->getGroupElements(itemId);
-    QVariantList memberList;
-    memberList.reserve(int(leaves.size()));
-    for (int leaf : leaves) {
-        QVariantMap member;
-        member[QStringLiteral("id")] = leaf;
-        if (model->isClip(leaf)) {
-            member[QStringLiteral("type")] = QStringLiteral("clip");
-            member[QStringLiteral("trackId")] = model->getClipTrackId(leaf);
-            member[QStringLiteral("position")] = model->getClipPosition(leaf);
-        } else if (model->isComposition(leaf)) {
-            member[QStringLiteral("type")] = QStringLiteral("composition");
-            member[QStringLiteral("trackId")] = model->getCompositionTrackId(leaf);
-            member[QStringLiteral("position")] = model->getCompositionPosition(leaf);
-        }
-        memberList.append(member);
-    }
-    result[QStringLiteral("members")] = memberList;
-
-    return result;
-}
-
-bool MainWindow::scriptRemoveFromGroup(int itemId)
-{
-    auto timeline = getCurrentTimeline();
-    if (!timeline || !timeline->model()) return false;
-    if (!timeline->model()->isInGroup(itemId)) return false;
-
-    return timeline->model()->requestRemoveFromGroup(itemId, true);
-}
-
-// ── Proxy Clips ───────────────────────────────────────────────────────────
-
-QVariantMap MainWindow::scriptGetClipProxyStatus(const QString &binId)
-{
-    QVariantMap result;
-    if (!pCore->currentDoc()) return result;
-
-    auto clip = pCore->projectItemModel()->getClipByBinID(binId);
-    if (!clip) return result;
-
-    result[QStringLiteral("supportsProxy")] = clip->supportsProxy();
-    result[QStringLiteral("hasProxy")] = clip->hasProxy();
-    QString proxyPath = clip->getProducerProperty(QStringLiteral("kdenlive:proxy"));
-    result[QStringLiteral("proxyPath")] = proxyPath;
-    result[QStringLiteral("originalUrl")] = clip->getProducerProperty(QStringLiteral("kdenlive:originalurl"));
-    ObjectId oid(KdenliveObjectType::BinClip, binId.toInt(), QUuid());
-    result[QStringLiteral("isGenerating")] = pCore->taskManager.hasPendingJob(oid, AbstractTask::PROXYJOB);
-    return result;
-}
-
-bool MainWindow::scriptSetClipProxy(const QString &binId, bool enabled)
-{
-    if (!pCore->currentDoc()) return false;
-
-    auto clip = pCore->projectItemModel()->getClipByBinID(binId);
-    if (!clip) return false;
-    if (!clip->supportsProxy()) return false;
-
-    QList<std::shared_ptr<ProjectClip>> clipList{clip};
-    pCore->currentDoc()->slotProxyCurrentItem(enabled, clipList);
-    return true;
-}
-
-bool MainWindow::scriptDeleteClipProxy(const QString &binId)
-{
-    if (!pCore->currentDoc()) return false;
-
-    auto clip = pCore->projectItemModel()->getClipByBinID(binId);
-    if (!clip) return false;
-    if (!clip->supportsProxy()) return false;
-
-    clip->deleteProxy(true);
-    return true;
-}
-
-bool MainWindow::scriptRebuildClipProxy(const QString &binId)
-{
-    if (!pCore->currentDoc()) return false;
-
-    auto clip = pCore->projectItemModel()->getClipByBinID(binId);
-    if (!clip) return false;
-    if (!clip->supportsProxy()) return false;
-
-    QList<std::shared_ptr<ProjectClip>> clipList{clip};
-    pCore->currentDoc()->slotProxyCurrentItem(true, clipList, true);
-    return true;
 }
 
 #ifndef NODBUS
@@ -5916,21 +1467,6 @@ void MainWindow::connectDocument()
     slotSwitchTimelineZone(project->getDocumentProperty(QStringLiteral("enableTimelineZone")).toInt() == 1);
     slotUpdateProjectDuration(getCurrentTimeline()->model()->duration() - 1);
     const QUuid uuid = getCurrentTimeline()->getUuid();
-
-    int activeTrackPosition = project->getSequenceProperty(uuid, QStringLiteral("activeTrack"), QString::number(-1)).toInt();
-    if (activeTrackPosition == -2) {
-        // Subtitle model track always has ID == -2
-        getCurrentTimeline()->controller()->setActiveTrack(-2);
-    } else if (activeTrackPosition > -1 && activeTrackPosition < getCurrentTimeline()->model()->getTracksCount()) {
-        // otherwise, convert the position to a track ID
-        getCurrentTimeline()->controller()->setActiveTrack(getCurrentTimeline()->model()->getTrackIndexFromPosition(activeTrackPosition));
-    } else {
-        qWarning() << "[BUG] \"activeTrack\" property is" << activeTrackPosition << "but track count is only"
-                   << getCurrentTimeline()->model()->getTracksCount();
-        // set it to some valid track instead
-        getCurrentTimeline()->controller()->setActiveTrack(getCurrentTimeline()->model()->getTrackIndexFromPosition(0));
-    }
-
     m_clipMonitor->updateDocumentUuid();
     pCore->guidesList()->refreshDar();
     connect(m_projectMonitor, &Monitor::multitrackView, getCurrentTimeline()->controller(), &TimelineController::slotMultitrackView, Qt::UniqueConnection);
@@ -6047,7 +1583,11 @@ void MainWindow::slotEditKeys()
     // Update the shortcut conflicts list bewtween mainwindow and media browser
     connect(dialog, &KShortcutsDialog::saved, this, [this] {
         pCore->mediaBrowser()->detectShortcutConflicts();
-        factory()->refreshActionProperties();
+        guiFactory()->refreshActionProperties();
+        // Drop cached data
+        guiFactory()->removeClient(this);
+        guiFactory()->addClient(this);
+        saveNewToolbarConfig();
     });
     dialog->configure(true);
 }
@@ -6196,34 +1736,65 @@ void MainWindow::slotShowTimelineTags()
     getCurrentTimeline()->model()->_resetView();
 }
 
-void MainWindow::slotDeleteItem()
+void MainWindow::slotMouseZoomOnPlayhead()
 {
-    if (QApplication::focusWidget() != nullptr) {
-        for (auto &bin : m_binWidgets) {
-            if (bin->isAncestorOf(QApplication::focusWidget())) {
-                bin->slotDeleteClip();
-                return;
+    KdenliveSettings::setTimelinemousezoomonplayhead(!KdenliveSettings::timelinemousezoomonplayhead());
+    m_buttonMouseZoomOnPlayhead->setChecked(KdenliveSettings::timelinemousezoomonplayhead());
+}
+
+QAction *MainWindow::focusedDeleteAction() const
+{
+    QWidget *focus = QApplication::focusWidget();
+    if (focus != nullptr) {
+        for (auto *bin : m_binWidgets) {
+            if (bin->isAncestorOf(focus)) {
+                auto *action = bin->findChild<QAction *>(QStringLiteral("delete_clip"));
+                Q_ASSERT(action);
+                return action;
+            }
+        }
+        if (pCore->textEditWidget()->isAncestorOf(focus)) {
+            auto *editor = pCore->textEditWidget()->findChild<VideoTextEdit *>();
+            Q_ASSERT(editor);
+            return editor->deleteAction;
+        }
+        for (QWidget *widget = focus; widget != nullptr && widget != this; widget = widget->parentWidget()) {
+            if (widget == m_effectStackDock) {
+                // This command has no shared action presentation.
+                return nullptr;
+            }
+            if (widget == pCore->guidesList()) {
+                return nullptr;
             }
         }
     }
-    if (QApplication::focusWidget() != nullptr && pCore->textEditWidget()->isAncestorOf(QApplication::focusWidget())) {
-        pCore->textEditWidget()->deleteItem();
-    } else {
-        QWidget *widget = QApplication::focusWidget();
-        while ((widget != nullptr) && widget != this) {
-            if (widget == m_effectStackDock) {
-                m_assetPanel->deleteCurrentEffect();
-                return;
-            }
-            if (widget == pCore->guidesList()) {
-                pCore->guidesList()->removeGuide();
-                return;
-            }
-            widget = widget->parentWidget();
-        }
+    return actionCollection()->action(QStringLiteral("delete_timeline_selection"));
+}
 
-        // effect stack has no focus
-        getCurrentTimeline()->controller()->deleteSelectedClips();
+void MainWindow::updateDeleteAction()
+{
+    QObject::disconnect(m_deleteActionStateConnection);
+    QAction *target = focusedDeleteAction();
+    QAction *generic = actionCollection()->action(QStringLiteral("delete_selected_item"));
+    // The effect stack handles availability in its direct deletion command.
+    generic->setEnabled(!target || target->isEnabled());
+    if (target) {
+        m_deleteActionStateConnection = connect(target, &QAction::changed, this, [generic, target]() { generic->setEnabled(target->isEnabled()); });
+    }
+}
+
+void MainWindow::slotDeleteItem()
+{
+    QWidget *focus = QApplication::focusWidget();
+    if (focus && (focus == pCore->guidesList() || pCore->guidesList()->isAncestorOf(focus))) {
+        pCore->guidesList()->removeGuide();
+        return;
+    }
+    QAction *target = focusedDeleteAction();
+    if (!target) {
+        m_assetPanel->deleteCurrentEffect();
+    } else if (target->isEnabled()) {
+        target->trigger();
     }
 }
 
@@ -6265,7 +1836,7 @@ void MainWindow::slotDeleteClipMarker(bool allowGuideDeletion)
     clip->getMarkerModel()->getMarker(pos, &markerFound);
     if (!markerFound) {
         if (allowGuideDeletion && m_projectMonitor->isActive()) {
-            slotDeleteGuide();
+            actionCollection()->action(QStringLiteral("delete_sequence_marker"))->trigger();
         } else {
             m_messageLabel->setMessage(i18n("No marker found at cursor time"), ErrorMessage);
         }
@@ -6288,6 +1859,16 @@ void MainWindow::slotDeleteAllClipMarkers()
         return;
     }
     bool ok = clip->getMarkerModel()->removeAllMarkers();
+    if (!ok) {
+        m_messageLabel->setMessage(i18n("An error occurred while deleting markers"), ErrorMessage);
+        return;
+    }
+}
+
+void MainWindow::slotDeleteAllSequenceMarkers()
+{
+    auto model = pCore->currentDoc()->getGuideModel(pCore->currentTimelineId());
+    bool ok = model->removeAllMarkers();
     if (!ok) {
         m_messageLabel->setMessage(i18n("An error occurred while deleting markers"), ErrorMessage);
         return;
@@ -6382,36 +1963,6 @@ void MainWindow::slotAddMarkerWithCategory()
     KdenliveSettings::setDefault_marker_type(currentCategory);
 }
 
-void MainWindow::slotAddGuide()
-{
-    getCurrentTimeline()->controller()->switchGuide(-1, false, true);
-}
-
-void MainWindow::slotInsertSpace()
-{
-    getCurrentTimeline()->controller()->insertSpace();
-}
-
-void MainWindow::slotRemoveSpace()
-{
-    getCurrentTimeline()->controller()->removeSpace(-1, -1, false);
-}
-
-void MainWindow::slotRemoveSpaceInAllTracks()
-{
-    getCurrentTimeline()->controller()->removeSpace(-1, -1, true);
-}
-
-void MainWindow::slotRemoveAllSpacesInTrack()
-{
-    getCurrentTimeline()->controller()->removeTrackSpaces(-1, -1);
-}
-
-void MainWindow::slotRemoveAllClipsInTrack()
-{
-    getCurrentTimeline()->controller()->removeTrackClips(-1, -1);
-}
-
 void MainWindow::slotSeparateAudioChannel()
 {
     KdenliveSettings::setDisplayallchannels(!KdenliveSettings::displayallchannels());
@@ -6440,9 +1991,16 @@ void MainWindow::slotDeleteTrack()
     getCurrentTimeline()->controller()->deleteMultipleTracks(-1);
 }
 
-void MainWindow::slotSwitchTrackAudioStream()
+void MainWindow::slotMoveTrackUp()
 {
-    getCurrentTimeline()->showTargetMenu();
+    pCore->monitorManager()->activateMonitor(Kdenlive::ProjectMonitor);
+    getCurrentTimeline()->controller()->moveTrackUp();
+}
+
+void MainWindow::slotMoveTrackDown()
+{
+    pCore->monitorManager()->activateMonitor(Kdenlive::ProjectMonitor);
+    getCurrentTimeline()->controller()->moveTrackDown();
 }
 
 void MainWindow::slotShowTrackRec(bool checked)
@@ -6452,11 +2010,6 @@ void MainWindow::slotShowTrackRec(bool checked)
     } else {
         pCore->mixer()->monitorAudio(pCore->mixer()->recordTrack(), false);
     }
-}
-
-void MainWindow::slotSelectTrack()
-{
-    getCurrentTimeline()->controller()->selectCurrentTrack();
 }
 
 void MainWindow::slotSelectAllTracks()
@@ -6476,16 +2029,6 @@ void MainWindow::slotSelectAllTracks()
         }
     }
     getCurrentTimeline()->controller()->selectAll();
-}
-
-void MainWindow::slotUnselectAllTracks()
-{
-    getCurrentTimeline()->model()->requestClearSelection();
-}
-
-void MainWindow::slotEditGuide()
-{
-    getCurrentTimeline()->controller()->editGuide();
 }
 
 void MainWindow::slotSearchGuide()
@@ -6515,24 +2058,9 @@ void MainWindow::slotLockGuides(bool lock)
     KdenliveSettings::setLockedGuides(lock);
 }
 
-void MainWindow::slotDeleteGuide()
-{
-    getCurrentTimeline()->controller()->switchGuide(-1, true);
-}
-
 void MainWindow::slotDeleteAllGuides()
 {
     pCore->currentDoc()->getGuideModel(getCurrentTimeline()->getUuid())->removeAllMarkers();
-}
-
-void MainWindow::slotCutTimelineClip()
-{
-    getCurrentTimeline()->controller()->cutClipUnderCursor();
-}
-
-void MainWindow::slotCutTimelineAllClips()
-{
-    getCurrentTimeline()->controller()->cutAllClipsUnderCursor();
 }
 
 void MainWindow::slotInsertClipOverwrite()
@@ -6577,109 +2105,9 @@ void MainWindow::slotExtractZone()
     getCurrentTimeline()->controller()->extractZone(m_clipMonitor->getZoneInfo());
 }
 
-void MainWindow::slotExtractClip()
-{
-    getCurrentTimeline()->controller()->extract();
-}
-
-void MainWindow::slotSaveZoneToBin()
-{
-    getCurrentTimeline()->controller()->saveZone();
-}
-
 void MainWindow::slotLiftZone()
 {
     getCurrentTimeline()->controller()->extractZone(m_clipMonitor->getZoneInfo(), true);
-}
-
-void MainWindow::slotPreviewRender()
-{
-    if (pCore->currentDoc()) {
-        getCurrentTimeline()->controller()->startPreviewRender();
-    }
-}
-
-void MainWindow::slotStopPreviewRender()
-{
-    if (pCore->currentDoc()) {
-        getCurrentTimeline()->controller()->stopPreviewRender();
-    }
-}
-
-void MainWindow::slotDefinePreviewRender()
-{
-    if (pCore->currentDoc()) {
-        getCurrentTimeline()->controller()->addPreviewRange(true);
-    }
-}
-
-void MainWindow::slotRemovePreviewRender()
-{
-    if (pCore->currentDoc()) {
-        getCurrentTimeline()->controller()->addPreviewRange(false);
-    }
-}
-
-void MainWindow::slotClearPreviewRender(bool resetZones)
-{
-    if (pCore->currentDoc()) {
-        getCurrentTimeline()->controller()->clearPreviewRange(resetZones);
-    }
-}
-
-void MainWindow::slotSelectTimelineClip()
-{
-    getCurrentTimeline()->controller()->selectCurrentItem(KdenliveObjectType::TimelineClip, true);
-}
-
-void MainWindow::slotSelectTimelineZone()
-{
-    getCurrentTimeline()->controller()->setZoneToSelection();
-}
-void MainWindow::slotSelectTimelineTransition()
-{
-    bool res = getCurrentTimeline()->controller()->selectCurrentItem(KdenliveObjectType::TimelineComposition, true, false, false);
-    if (!res) {
-        getCurrentTimeline()->controller()->selectCurrentItem(KdenliveObjectType::TimelineMix, true);
-    }
-}
-
-void MainWindow::slotDeselectTimelineClip()
-{
-    getCurrentTimeline()->controller()->selectCurrentItem(KdenliveObjectType::TimelineClip, false);
-}
-
-void MainWindow::slotDeselectTimelineTransition()
-{
-    bool res = getCurrentTimeline()->controller()->selectCurrentItem(KdenliveObjectType::TimelineComposition, false, false, false);
-    if (!res) {
-        getCurrentTimeline()->controller()->selectCurrentItem(KdenliveObjectType::TimelineMix, false);
-    }
-}
-
-void MainWindow::slotSelectAddTimelineClip()
-{
-    getCurrentTimeline()->controller()->selectCurrentItem(KdenliveObjectType::TimelineClip, true, true);
-}
-
-void MainWindow::slotSelectAddTimelineTransition()
-{
-    getCurrentTimeline()->controller()->selectCurrentItem(KdenliveObjectType::TimelineComposition, true, true);
-}
-
-void MainWindow::slotGroupClips()
-{
-    getCurrentTimeline()->controller()->groupSelection();
-}
-
-void MainWindow::slotUnGroupClips()
-{
-    getCurrentTimeline()->controller()->unGroupSelection();
-}
-
-void MainWindow::slotEditItemDuration()
-{
-    getCurrentTimeline()->controller()->editItemDuration();
 }
 
 void MainWindow::slotAddProjectClip(const QUrl &url, const QString &folderInfo)
@@ -6744,13 +2172,13 @@ void MainWindow::addEffect(const QString &effectId)
 
 void MainWindow::slotZoomIn(bool zoomOnMouse)
 {
-    slotSetZoom(m_zoomSlider->value() - 1, zoomOnMouse);
+    slotSetZoom(m_zoomSlider->value() - 1, KdenliveSettings::timelinemousezoomonplayhead() ? false : zoomOnMouse);
     slotShowZoomSliderToolTip();
 }
 
 void MainWindow::slotZoomOut(bool zoomOnMouse)
 {
-    slotSetZoom(m_zoomSlider->value() + 1, zoomOnMouse);
+    slotSetZoom(m_zoomSlider->value() + 1, KdenliveSettings::timelinemousezoomonplayhead() ? false : zoomOnMouse);
     slotShowZoomSliderToolTip();
 }
 
@@ -6916,6 +2344,11 @@ void MainWindow::disableMulticam()
     }
 }
 
+ToolType::ProjectTool MainWindow::activeTool()
+{
+    return m_activeTool;
+}
+
 void MainWindow::slotSetTool(ToolType::ProjectTool tool)
 {
     if (m_activeTool == ToolType::MulticamTool) {
@@ -6924,9 +2357,9 @@ void MainWindow::slotSetTool(ToolType::ProjectTool tool)
         pCore->monitorManager()->slotStopMultiTrackMode();
     }
     m_activeTool = tool;
+    Q_EMIT pCore->activeToolChanged();
     if (pCore->currentDoc()) {
         showToolMessage();
-        getCurrentTimeline()->setTool(tool);
         getCurrentTimeline()->controller()->updateTrimmingMode();
     }
     if (m_activeTool == ToolType::MulticamTool) {
@@ -7058,11 +2491,6 @@ void MainWindow::slotPaste()
     getCurrentTimeline()->controller()->pasteItem();
 }
 
-void MainWindow::slotPasteEffects()
-{
-    getCurrentTimeline()->controller()->pasteEffects();
-}
-
 void MainWindow::slotClipInTimeline(const QString &clipId, const QList<int> &ids)
 {
     Q_UNUSED(clipId)
@@ -7118,7 +2546,7 @@ void MainWindow::focusTimeline()
 {
     auto tl = getCurrentTimeline();
     if (tl) {
-        tl->setFocus();
+        tl->focusTimeline();
         Q_EMIT tl->controller()->selectionChanged();
     }
 }
@@ -7188,46 +2616,6 @@ void MainWindow::hideEvent(QHideEvent * /*event*/)
     if (isMinimized() && pCore->monitorManager()) {
         pCore->monitorManager()->pauseActiveMonitor();
     }
-}
-
-void MainWindow::slotResizeItemStart()
-{
-    getCurrentTimeline()->controller()->setInPoint(m_activeTool == ToolType::RippleTool);
-}
-
-void MainWindow::slotResizeItemEnd()
-{
-    getCurrentTimeline()->controller()->setOutPoint(m_activeTool == ToolType::RippleTool);
-}
-
-void MainWindow::slotSplitAV()
-{
-    getCurrentTimeline()->controller()->splitAV();
-}
-
-void MainWindow::slotSwitchClip()
-{
-    getCurrentTimeline()->controller()->switchEnableState();
-}
-
-void MainWindow::slotSetAudioAlignReference()
-{
-    getCurrentTimeline()->controller()->setAudioRef();
-}
-
-void MainWindow::slotAlignAudio()
-{
-    getCurrentTimeline()->controller()->alignAudio();
-}
-
-void MainWindow::slotSetTimecodeReference()
-{
-    getCurrentTimeline()->controller()->setTimecodeRef();
-}
-
-void MainWindow::slotAlignTimecode()
-{
-    getCurrentTimeline()->controller()->alignTimecode();
 }
 
 void MainWindow::slotUpdateTimelineView(QAction *action)
@@ -7475,7 +2863,6 @@ void MainWindow::updateDockMenu()
     // Populate View menu with show / hide actions for dock widgets
     KActionCategory *guiActions = nullptr;
     QList<QAction *> existing;
-    const QString raise("_raise");
     if (kdenliveCategoryMap.contains(QStringLiteral("interface"))) {
         guiActions = kdenliveCategoryMap.value(QStringLiteral("interface"));
         existing = guiActions->actions();
@@ -7533,7 +2920,7 @@ void MainWindow::slotFriendlyTranscode(const QString &binId, bool checkProfile)
     ClipTranscode *d = new ClipTranscode(urls, params, QStringList(), desc, pCore->activeBin()->getCurrentFolder());
     connect(d, &ClipTranscode::addClip, [&, binId, sourceProps](const QUrl &url, const QString & /*folderInfo*/) {
         QMap<QString, QString> newProps;
-        newProps.insert(QStringLiteral("resource"), url.toLocalFile());
+        newProps.insert(QStringLiteral("resource"), QDir::cleanPath(url.toLocalFile()));
         newProps.insert(QStringLiteral("kdenlive:originalurl"), url.toLocalFile());
         newProps.insert(QStringLiteral("kdenlive:clipname"), url.fileName());
         newProps.insert(QStringLiteral("kdenlive:proxy"), QStringLiteral("-"));
@@ -7608,7 +2995,7 @@ void MainWindow::applyToolMessageStyling()
     default:
         // Use normal window background color for normal edit mode
         m_trimLabel->setStyleSheet(
-            QStringLiteral("QLabel { padding-left: 2; padding-right: 2; background-color :%1; }").arg(palette().window().color().name()));
+            QStringLiteral("QLabel { padding-left: 2; padding-right: 2; background-color :%1; }").arg(QApplication::palette().window().color().name()));
         break;
     }
 }
@@ -7632,20 +3019,30 @@ void MainWindow::slotRemoveFocus()
 
 void MainWindow::slotShutdown()
 {
-    pCore->currentDoc()->setModified(false);
+    if (pCore->currentDoc() && pCore->currentDoc()->isModified()) {
+        pCore->projectManager()->saveFile();
+    }
     // Call shutdown
 #ifndef NODBUS
     QDBusConnectionInterface *interface = QDBusConnection::sessionBus().interface();
     // org.kde.Shutdown is DBus activatable, so we can't query for it running
     if (qgetenv("XDG_CURRENT_DESKTOP") == QLatin1String("KDE")) {
-        QDBusInterface kdeShutdown(QStringLiteral("org.kde.Shutdown"), QStringLiteral("/Shutdown"), QStringLiteral("org.kde.Shutdown"));
-        kdeShutdown.call(QStringLiteral("logoutAndShutdown"));
+        QDBusInterface kdeShutdown(QStringLiteral("org.kde.LogoutPrompt"), QStringLiteral("/LogoutPrompt"), QStringLiteral("org.kde.LogoutPrompt"));
+        kdeShutdown.call(QStringLiteral("promptShutDown"));
     } else if ((interface != nullptr) && interface->isServiceRegistered(QStringLiteral("org.gnome.SessionManager"))) {
         QDBusInterface smserver(QStringLiteral("org.gnome.SessionManager"), QStringLiteral("/org/gnome/SessionManager"),
                                 QStringLiteral("org.gnome.SessionManager"));
         smserver.call(QStringLiteral("Shutdown"));
     }
 #endif
+}
+
+void MainWindow::slotCloseAfterRender()
+{
+    if (pCore->currentDoc() && pCore->currentDoc()->isModified()) {
+        pCore->projectManager()->saveFile();
+    }
+    close();
 }
 
 void MainWindow::slotSwitchMonitors()
@@ -7762,10 +3159,13 @@ void MainWindow::triggerKey(QKeyEvent *ev)
     // So on keypress events we parse keys and check for shortcuts in all existing actions
     QKeySequence seq;
     // Remove the Num modifier or some shortcuts like "*" will not work
-    if (ev->modifiers() != Qt::KeypadModifier) {
-        seq = QKeySequence(ev->key() + static_cast<int>(ev->modifiers()));
+    auto mods = ev->modifiers() & ~Qt::KeypadModifier;
+    // Some shortcuts are translated, for example Shift+5 is equal to '%' in a swiss keyboard
+    // So we need to remove the Shift Modifier to match. Logic copied from KKeySequenceRecorder
+    if (KdenliveKeySequence::isShiftAsModifierAllowed(ev->key())) {
+        seq = QKeySequence(static_cast<int>(mods) + ev->key());
     } else {
-        seq = QKeySequence(ev->key());
+        seq = QKeySequence(static_cast<int>(mods & ~Qt::ShiftModifier) + ev->key());
     }
     QList<KActionCollection *> collections = KActionCollection::allCollections();
     for (int i = 0; i < collections.count(); ++i) {
@@ -7807,7 +3207,26 @@ KDDockWidgets::QtWidgets::DockWidget *MainWindow::addDock(const QString &title, 
     } else {
         guiActions = new KActionCategory(i18n("Interface"), actionCollection());
     }
-    guiActions->addAction(objectName, dock->toggleAction());
+    auto dockAction = dock->toggleAction();
+    connect(dockAction, &QAction::triggered, this, [dock](bool dockVisible) {
+        if (!dockVisible && !KdenliveSettings::showtitlebars()) {
+            // Hack: when titlebar is hidden and a standalone widget is hidden through its
+            // menu action, empty space is not automatically reused. So we hack around by
+            // showing widget again, then hiding
+            dock->open();
+            dock->close();
+        }
+    });
+    guiActions->addAction(objectName, dockAction);
+    const QString actionText = KLocalizedString::removeAcceleratorMarker(dockAction->text());
+    QAction *action = new QAction(i18n("Raise %1", actionText), this);
+    action->setData(QStringLiteral("_raise"));
+    connect(action, &QAction::triggered, this, [dock]() {
+        dock->open();
+        dock->setAsCurrentTab();
+        dock->setFocus(Qt::OtherFocusReason);
+    });
+    guiActions->addAction("raise_" + dock->objectName(), action);
     kdenliveCategoryMap.insert(QStringLiteral("interface"), guiActions);
     return dock;
 }
@@ -7846,6 +3265,16 @@ void MainWindow::raiseMonitor(bool clipMonitor, bool raise)
             m_projectMonitorDock->open();
         }
         m_projectMonitorDock->setAsCurrentTab();
+    }
+}
+
+void MainWindow::raiseMixer(bool raise)
+{
+    if (m_mixerDock) {
+        if (raise) {
+            m_mixerDock->open();
+        }
+        m_mixerDock->setAsCurrentTab();
     }
 }
 
@@ -8005,9 +3434,9 @@ bool MainWindow::hasTimeline() const
     return m_timelineTabs != nullptr;
 }
 
-void MainWindow::closeTimelineTab(const QUuid uuid, bool onDeletion)
+void MainWindow::closeTimelineTab(const QUuid uuid, bool onDeletion, bool checkActiveClosed)
 {
-    m_timelineTabs->closeTimelineTab(uuid);
+    m_timelineTabs->closeTimelineTab(uuid, checkActiveClosed);
     if (onDeletion) {
         resetSubtitles(uuid);
     }
@@ -8029,22 +3458,6 @@ void MainWindow::resetTimelineTracks()
     }
 }
 
-void MainWindow::slotRemapItemTime()
-{
-    TimelineWidget *current = getCurrentTimeline();
-    if (current) {
-        current->controller()->remapItemTime(-1);
-    }
-}
-
-void MainWindow::slotEditItemSpeed()
-{
-    TimelineWidget *current = getCurrentTimeline();
-    if (current) {
-        current->controller()->changeItemSpeed(-1, -1);
-    }
-}
-
 void MainWindow::slotSwitchTimelineZone(bool active)
 {
     pCore->currentDoc()->setDocumentProperty(QStringLiteral("enableTimelineZone"), active ? QStringLiteral("1") : QStringLiteral("0"));
@@ -8055,6 +3468,7 @@ void MainWindow::slotSwitchTimelineZone(bool active)
 
 void MainWindow::slotGrabItem()
 {
+    getCurrentTimeline()->focusTimeline();
     getCurrentTimeline()->controller()->grabCurrent();
 }
 
@@ -8163,23 +3577,9 @@ void MainWindow::slotCollapseAll()
     }
 }
 
-void MainWindow::slotExpandClip()
-{
-    getCurrentTimeline()->controller()->expandActiveClip();
-}
-
 bool MainWindow::timelineVisible() const
 {
     return !centralWidget()->isHidden();
-}
-
-void MainWindow::slotActivateAudioTrackSequence()
-{
-    auto *action = qobject_cast<QAction *>(sender());
-    const QList<int> trackIds = getCurrentTimeline()->model()->getTracksIds(true);
-    int trackPos = qBound(0, action->data().toInt(), trackIds.count() - 1);
-    int tid = trackIds.at(trackPos);
-    getCurrentTimeline()->controller()->setActiveTrack(tid);
 }
 
 void MainWindow::slotActivateVideoTrackSequence()
@@ -8191,15 +3591,6 @@ void MainWindow::slotActivateVideoTrackSequence()
     getCurrentTimeline()->controller()->setActiveTrack(tid);
     if (m_activeTool == ToolType::MulticamTool) {
         pCore->monitorManager()->slotPerformMultiTrackMode();
-    }
-}
-
-void MainWindow::slotActivateTarget()
-{
-    auto *action = qobject_cast<QAction *>(sender());
-    if (action) {
-        int ix = action->data().toInt();
-        getCurrentTimeline()->controller()->assignCurrentTarget(ix);
     }
 }
 
@@ -8285,16 +3676,6 @@ void MainWindow::slotAddSubtitle(const QString &text)
     getCurrentTimeline()->model()->getSubtitleModel()->addSubtitle(-1, 0, text);
 }
 
-void MainWindow::slotDisableSubtitle()
-{
-    getCurrentTimeline()->controller()->switchSubtitleDisable();
-}
-
-void MainWindow::slotLockSubtitle()
-{
-    getCurrentTimeline()->controller()->switchSubtitleLock();
-}
-
 void MainWindow::showSubtitleTrack()
 {
     if (!getCurrentTimeline()->hasSubtitles() || !m_buttonSubtitleEditTool->isChecked()) {
@@ -8313,15 +3694,6 @@ void MainWindow::slotManageSubtitle()
 {
     showSubtitleTrack();
     getCurrentTimeline()->controller()->subtitlesMenuActivated(-1);
-}
-
-void MainWindow::slotExportSubtitle()
-{
-    if (!getCurrentTimeline()->hasSubtitles()) {
-        pCore->displayMessage(i18n("No subtitles in current project"), ErrorMessage);
-        return;
-    }
-    getCurrentTimeline()->controller()->exportSubtitle();
 }
 
 void MainWindow::slotSpeechRecognition()
@@ -8399,6 +3771,36 @@ bool MainWindow::eventFilter(QObject *object, QEvent *event)
             }
         }
         break;
+    case QEvent::ApplicationPaletteChange: {
+        if (m_assetPanel) {
+            m_assetPanel->clear();
+        }
+        if (m_clipMonitor) {
+            m_clipMonitor->setPalette(qApp->palette());
+        }
+        if (m_projectMonitor) {
+            m_projectMonitor->setPalette(qApp->palette());
+        }
+        if (m_timelineTabs) {
+            m_timelineTabs->setPalette(qApp->palette());
+            if (getCurrentTimeline() && getCurrentTimeline()->controller()) {
+                getCurrentTimeline()->controller()->resetView();
+            }
+        }
+        applyToolMessageStyling();
+        applyZoomLevelButtonStyling();
+
+        for (KDDockWidgets::Core::Group *group : KDDockWidgets::DockRegistry::self()->groups()) {
+            auto tab_bar = static_cast<KDDockWidgets::QtWidgets::TabBar *>(group->tabBar()->view());
+            if (QProxyStyle *style = qobject_cast<QProxyStyle *>(tab_bar->style())) {
+                style->setBaseStyle(QStyleFactory::create(qApp->style()->name()));
+                tab_bar->setPalette(qApp->palette());
+            }
+        }
+
+        Q_EMIT pCore->updatePalette();
+        break;
+    }
     default:
         break;
     }
@@ -8434,6 +3836,14 @@ void MainWindow::addBin(Bin *bin, const QString &binName, bool updateCount, cons
             getCurrentTimeline()->controller()->setTargetTracks(hasVideo, audioStreams);
         }
     });
+    connect(bin, &Bin::requestBinCloseForFolder, this, [this](const QString &folderId) {
+        for (auto &b : m_binWidgets) {
+            if (b->rootFolderId() == folderId) {
+                Q_EMIT removeBinDock(b->parentWidget()->objectName());
+            }
+        }
+    });
+    connect(pCore->projectItemModel().get(), &ProjectItemModel::folderNameChanged, this, &MainWindow::folderRenamed, Qt::UniqueConnection);
     m_binWidgets << bin;
     if (m_binWidgets.size() > 1) {
         // This is a secondary bin widget
@@ -8512,23 +3922,31 @@ void MainWindow::loadExtraBins(const QStringList binInfo)
     pCore->lastActiveBin.clear();
 
     for (auto &bin : m_binWidgets) {
-        KDDockWidgets::QtWidgets::DockWidget *dock = qobject_cast<KDDockWidgets::QtWidgets::DockWidget *>(bin->parentWidget());
+        auto *dock = qobject_cast<KDDockWidgets::QtWidgets::DockWidget *>(bin->parentWidget());
         if (!dock) {
             continue;
         }
+
         bool binFound = false;
         const QString dockName = dock->objectName() + QLatin1Char(':');
+
         for (const QString &info : binInfo) {
             if (info.startsWith(dockName)) {
-                existingNames << bin->loadInfo(info.split(QLatin1Char(':')), existingNames);
+                folderName = bin->loadInfo(info.split(QLatin1Char(':')), existingNames);
                 binFound = true;
                 break;
             }
         }
+
         if (!binFound) {
-            // Init bin with default settings
-            existingNames << bin->loadInfo({}, existingNames);
+            folderName = bin->loadInfo({}, existingNames);
         }
+
+        if (!folderName.isEmpty()) {
+            dock->setTitle(folderName);
+        }
+
+        existingNames << folderName;
     }
 }
 
@@ -8549,6 +3967,7 @@ void MainWindow::folderRenamed(const QString &binId, const QString &folderName)
             KDDockWidgets::QtWidgets::DockWidget *dock = qobject_cast<KDDockWidgets::QtWidgets::DockWidget *>(b->parentWidget());
             if (dock) {
                 dock->setWindowTitle(folderName);
+                dock->setTitle(folderName);
             }
             break;
         }
@@ -8623,7 +4042,7 @@ void MainWindow::checkMaxCacheSize()
                             QAction *updateAction = new QAction(i18n("Go to download page"), this);
                             connect(updateAction, &QAction::triggered, this, []() {
                                 QDesktopServices::openUrl(
-                                    QUrl(QStringLiteral("https://kdenlive.org/download?mtm_campaign=kdenlive_inapp&mtm_kwd=update_reminder&mtm_content=%1")
+                                    QUrl(QStringLiteral("https://kdenlive.org/download?utm_campaign=kdenlive_inapp&utm_term=update_reminder&utm_content=%1")
                                              .arg(KAboutData::applicationData().version())));
                             });
                             QAction *abortAction = new QAction(i18n("Never check again"), this);
@@ -8720,12 +4139,12 @@ void MainWindow::manageClipJobs(AbstractTask::JOBTYPE type, QWidget *parentWidge
 }
 
 TimelineWidget *MainWindow::openTimeline(const QUuid &uuid, int ix, const QString &tabName, std::shared_ptr<TimelineItemModel> timelineModel,
-                                         bool openInMonitor)
+                                         bool openInMonitor, bool previewEnabled)
 {
     // Create a new timeline tab
     KdenliveDoc *project = pCore->currentDoc();
-    TimelineWidget *timeline =
-        m_timelineTabs->addTimeline(uuid, ix, tabName, timelineModel, pCore->monitorManager()->projectMonitor()->getControllerProxy(), openInMonitor);
+    TimelineWidget *timeline = m_timelineTabs->addTimeline(uuid, ix, tabName, timelineModel, pCore->monitorManager()->projectMonitor()->getControllerProxy(),
+                                                           openInMonitor, previewEnabled);
     slotSetZoom(project->zoom(uuid).x(), false);
     if (openInMonitor) {
         m_projectMonitor->slotLoadClipZone(project->zone(uuid));
@@ -8747,6 +4166,15 @@ bool MainWindow::raiseTimeline(const QUuid &uuid)
     return m_timelineTabs->raiseTimeline(uuid);
 }
 
+void MainWindow::connectTimelineApplication(TimelineWidget *timeline)
+{
+    connect(timeline, &TimelineWidget::zoomIn, this, &MainWindow::slotZoomIn);
+    connect(timeline, &TimelineWidget::zoomOut, this, &MainWindow::slotZoomOut);
+    connect(timeline, &TimelineWidget::processingDrag, this, &MainWindow::enableUndo);
+    connect(timeline, &TimelineWidget::markerActivated, pCore->guidesList(), &GuidesList::markerActivated);
+    connect(timeline, &TimelineWidget::updateTimelineMousePos, this, &MainWindow::slotUpdateMousePosition);
+}
+
 void MainWindow::connectTimeline()
 {
     qDebug() << "::::::::::: connecting timeline: " << getCurrentTimeline()->getUuid() << ", DUR: " << getCurrentTimeline()->controller()->duration();
@@ -8765,7 +4193,6 @@ void MainWindow::connectTimeline()
     });
     connect(pCore->library(), &LibraryWidget::saveTimelineSelection, getCurrentTimeline()->controller(), &TimelineController::saveTimelineSelection,
             Qt::UniqueConnection);
-    getCurrentTimeline()->controller()->clipActions = kdenliveCategoryMap.value(QStringLiteral("timelineselection"))->actions();
     connect(getCurrentTimeline()->controller(), &TimelineController::durationChanged, pCore->projectManager(), &ProjectManager::adjustProjectDuration);
     connect(pCore.get(), &Core::processDragEnd, getCurrentTimeline(), &TimelineWidget::endDrag);
     pCore->monitorManager()->activateMonitor(Kdenlive::ProjectMonitor);
@@ -8784,15 +4211,7 @@ void MainWindow::connectTimeline()
     if (previewRender) {
         previewRender->setEnabled(true);
     }
-    QAction *disablePreview = actionCollection()->action(QStringLiteral("disable_preview"));
-    if (getCurrentTimeline()->model()->hasTimelinePreview()) {
-        disablePreview->setEnabled(true);
-    } else {
-        disablePreview->setEnabled(false);
-    }
-    disablePreview->blockSignals(true);
-    disablePreview->setChecked(false);
-    disablePreview->blockSignals(false);
+    connect(getCurrentTimeline()->controller(), &TimelineController::previewRefreshRequested, m_projectMonitor, &Monitor::refreshMonitor, Qt::UniqueConnection);
 
     // update track compositing
     bool compositing = project->getSequenceProperty(uuid, QStringLiteral("compositing"), QStringLiteral("1")).toInt() > 0;
@@ -8840,14 +4259,19 @@ void MainWindow::disconnectTimeline(TimelineWidget *timeline, bool onClose)
     if (!onClose) {
         // Ensure the active timeline has an transparent black background for embedded compositing
         timeline->model()->makeTransparentBg(true);
+        if (!pCore->currentDoc()->loading) {
+            // Update audio thumb if necessary
+            const QUuid uuid = timeline->getUuid();
+            const QString binId = pCore->projectItemModel()->getSequenceId(uuid);
+            getBin()->rebuildAudioThumb(binId);
+        }
     }
     disconnect(timeline->controller(), &TimelineController::durationChanged, pCore->projectManager(), &ProjectManager::adjustProjectDuration);
+    disconnect(timeline->controller(), &TimelineController::previewRefreshRequested, m_projectMonitor, &Monitor::refreshMonitor);
     disconnect(m_projectMonitor, &Monitor::multitrackView, timeline->controller(), &TimelineController::slotMultitrackView);
     disconnect(m_projectMonitor, &Monitor::activateTrack, timeline->controller(), &TimelineController::activateTrackAndSelect);
     disconnect(pCore->library(), &LibraryWidget::saveTimelineSelection, timeline->controller(), &TimelineController::saveTimelineSelection);
-    timeline->controller()->clipActions = QList<QAction *>();
     disconnect(pCore.get(), &Core::processDragEnd, timeline, &TimelineWidget::endDrag);
-    pCore->monitorManager()->projectMonitor()->setProducer(QUuid(), nullptr, -2);
     // Audio record actions
     disconnect(pCore.get(), &Core::recordAudio, timeline->controller(), &TimelineController::switchRecording);
 }
@@ -8903,8 +4327,8 @@ void MainWindow::appHelpActivated()
 {
     // Don't use default help, show our website
     // QDesktopServices::openUrl(QUrl(QStringLiteral("help:kdenlive")));
-    const QString helpUrl =
-        QStringLiteral("https://docs.kdenlive.org?mtm_campaign=kdenlive_inapp&mtm_kwd=help_action&mtm_content=%1").arg(KAboutData::applicationData().version());
+    const QString helpUrl = QStringLiteral("https://docs.kdenlive.org?utm_campaign=kdenlive_inapp&utm_term=help_action&utm_content=%1")
+                                .arg(KAboutData::applicationData().version());
     if (pCore->packageType() == LinuxPackageType::AppImage) {
         qDebug() << "::::: LAUNCHING APPIMAGE BROWSER.........";
         QProcessEnvironment env = getCleanEnvironement();
@@ -8918,11 +4342,6 @@ void MainWindow::appHelpActivated()
     } else {
         QDesktopServices::openUrl(QUrl(helpUrl));
     }
-}
-
-void MainWindow::slotCreateSequenceFromSelection()
-{
-    pCore->projectManager()->slotCreateSequenceFromSelection();
 }
 
 ObjectId MainWindow::effectStackOwner()
@@ -8965,18 +4384,10 @@ KIO::filesize_t MainWindow::fetchFolderSize(const QString path)
 {
     // KIO::DirectorySizeJob doesn't work on Windows, so use Qt only
     KIO::filesize_t totalSize = 0;
-#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
     const auto flags = QDirListing::IteratorFlag::FilesOnly | QDirListing::IteratorFlag::Recursive;
     for (const auto &dirEntry : QDirListing(path, flags)) {
         totalSize += dirEntry.size();
     }
-#else
-    QDirIterator it(path, QDir::NoFilter, QDirIterator::Subdirectories);
-    while (it.hasNext()) {
-        QFileInfo f(it.next());
-        totalSize += f.size();
-    }
-#endif
     return totalSize;
 }
 
@@ -9058,69 +4469,4 @@ void MainWindow::slotEditToolbars()
     if (restorationHappened) {
         actionCollection()->writeSettings();
     }
-}
-
-// ---------------------------------------------------------------------------
-// Selection
-// ---------------------------------------------------------------------------
-
-QVariantList MainWindow::scriptGetSelection()
-{
-    QVariantList result;
-    if (!getCurrentTimeline() || !getCurrentTimeline()->controller()) return result;
-    const QList<int> sel = getCurrentTimeline()->controller()->selection();
-    for (int id : sel) {
-        result.append(id);
-    }
-    return result;
-}
-
-bool MainWindow::scriptSetSelection(const QList<int> &ids)
-{
-    if (!getCurrentTimeline() || !getCurrentTimeline()->controller()) return false;
-    getCurrentTimeline()->controller()->selectItems(ids);
-    return true;
-}
-
-bool MainWindow::scriptAddToSelection(int itemId, bool clear)
-{
-    if (!getCurrentTimeline() || !getCurrentTimeline()->controller()) return false;
-    auto model = getCurrentTimeline()->controller()->getModel();
-    if (!model) return false;
-    model->requestAddToSelection(itemId, clear);
-    return true;
-}
-
-bool MainWindow::scriptClearSelection()
-{
-    if (!getCurrentTimeline() || !getCurrentTimeline()->controller()) return false;
-    auto model = getCurrentTimeline()->controller()->getModel();
-    if (!model) return false;
-    return model->requestClearSelection();
-}
-
-bool MainWindow::scriptSelectAll()
-{
-    if (!getCurrentTimeline() || !getCurrentTimeline()->controller()) return false;
-    getCurrentTimeline()->controller()->selectAll();
-    return true;
-}
-
-bool MainWindow::scriptSelectCurrentTrack()
-{
-    if (!getCurrentTimeline() || !getCurrentTimeline()->controller()) return false;
-    getCurrentTimeline()->controller()->selectCurrentTrack();
-    return true;
-}
-
-bool MainWindow::scriptSelectItems(const QList<int> &trackIds, int startFrame, int endFrame)
-{
-    if (!getCurrentTimeline() || !getCurrentTimeline()->controller()) return false;
-    QVariantList tracks;
-    for (int tid : trackIds) {
-        tracks.append(tid);
-    }
-    // addToSelect=false, selectBottomCompositions=true, selectSubTitles=true
-    getCurrentTimeline()->controller()->selectItems(tracks, startFrame, endFrame, false, true, true);
-    return true;
 }

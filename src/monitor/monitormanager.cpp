@@ -8,7 +8,6 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "core.h"
 #include "kdenlivesettings.h"
 #include "mainwindow.h"
-#include "monitorproxy.h"
 #include "timeline2/view/timelinewidget.h"
 
 #include <mlt++/Mlt.h>
@@ -16,7 +15,6 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "klocalizedstring.h"
 #include <KDualAction>
 
-#include "kdenlive_debug.h"
 #include <QObject>
 #include <dialogs/timeremap.h>
 #include <timeline2/view/timelinecontroller.h>
@@ -59,6 +57,17 @@ void MonitorManager::initMonitors(Monitor *clipMonitor, Monitor *projectMonitor)
     m_projectMonitor = projectMonitor;
     m_monitorsList.append(clipMonitor);
     m_monitorsList.append(projectMonitor);
+
+    connect(m_clipMonitor, &Monitor::playbackChanged, this, [this](bool playing) {
+        if (m_activeMonitor == m_clipMonitor && m_playAction) {
+            m_playAction->setActive(playing);
+        }
+    });
+    connect(m_projectMonitor, &Monitor::playbackChanged, this, [this](bool playing) {
+        if (m_activeMonitor == m_projectMonitor && m_playAction) {
+            m_playAction->setActive(playing);
+        }
+    });
 }
 
 void MonitorManager::appendMonitor(AbstractMonitor *monitor)
@@ -108,7 +117,7 @@ void MonitorManager::focusProjectMonitor()
 {
     if (!m_projectMonitor->isActive()) {
         activateMonitor(Kdenlive::ProjectMonitor);
-    } else {
+    } else if (!projectMonitorVisible()) {
         // Force raise
         pCore->window()->raiseMonitor(false);
     }
@@ -197,7 +206,7 @@ bool MonitorManager::activateMonitor(Kdenlive::MonitorId name, bool raiseMonitor
     }
     if (m_activeMonitor) {
         if (name == Kdenlive::ClipMonitor) {
-            if (!m_clipMonitor->monitorIsFullScreen()) {
+            if (!m_clipMonitor->monitorIsFullScreen(false)) {
                 if (raiseMonitor) {
                     pCore->window()->raiseMonitor(true);
                     if (!quickSwitch) {
@@ -210,7 +219,7 @@ bool MonitorManager::activateMonitor(Kdenlive::MonitorId name, bool raiseMonitor
             if (!quickSwitch) {
                 // Set guides list to show guides
                 m_clipMonitor->updateGuidesList();
-                if (pCore->window()->isVisible() && !m_clipMonitor->isVisible()) {
+                if (pCore->window()->isVisible() && !clipMonitorVisible()) {
                     pCore->displayMessage(i18n("Do you want to <a href=\"#clipmonitor\">show the clip monitor</a> to view timeline?"),
                                           MessageType::InformationMessage);
                     m_activeMonitor = m_projectMonitor;
@@ -231,7 +240,7 @@ bool MonitorManager::activateMonitor(Kdenlive::MonitorId name, bool raiseMonitor
         } else if (name == Kdenlive::ProjectMonitor) {
             // Set guides list to show guides
             m_projectMonitor->updateGuidesList();
-            if (!m_projectMonitor->monitorIsFullScreen()) {
+            if (!m_projectMonitor->monitorIsFullScreen(false)) {
                 if (raiseMonitor) {
                     pCore->window()->raiseMonitor(false);
                     if (!quickSwitch) {
@@ -242,7 +251,7 @@ bool MonitorManager::activateMonitor(Kdenlive::MonitorId name, bool raiseMonitor
                 m_projectMonitor->fixFocus();
             }
             if (!quickSwitch) {
-                if (pCore->window()->isVisible() && !m_projectMonitor->isVisible()) {
+                if (pCore->window()->isVisible() && !projectMonitorVisible()) {
                     pCore->displayMessage(i18n("Do you want to <a href=\"#projectmonitor\">show the project monitor</a> to view timeline?"),
                                           MessageType::InformationMessage);
                     m_activeMonitor = m_clipMonitor;
@@ -269,6 +278,9 @@ bool MonitorManager::activateMonitor(Kdenlive::MonitorId name, bool raiseMonitor
     }
     if (stopCurrent) {
         m_switchMutex.unlock();
+    }
+    if (m_playAction && m_activeMonitor) {
+        m_playAction->setActive(m_activeMonitor->isPlaying());
     }
     return (m_activeMonitor != nullptr);
 }
@@ -538,11 +550,11 @@ void MonitorManager::slotSwitchFullscreen()
 
 void MonitorManager::setupActions()
 {
-    KDualAction *playAction = new KDualAction(i18n("Play"), i18n("Pause"), this);
-    playAction->setInactiveIcon(QIcon::fromTheme(QStringLiteral("media-playback-start")));
-    playAction->setActiveIcon(QIcon::fromTheme(QStringLiteral("media-playback-pause")));
-    connect(playAction, &KDualAction::activeChangedByUser, this, &MonitorManager::slotPlay);
-    pCore->window()->addAction(QStringLiteral("monitor_play"), playAction, Qt::Key_Space, QStringLiteral("navandplayback"));
+    m_playAction = new KDualAction(i18n("Play"), i18n("Pause"), this);
+    m_playAction->setInactiveIcon(QIcon::fromTheme(QStringLiteral("media-playback-start")));
+    m_playAction->setActiveIcon(QIcon::fromTheme(QStringLiteral("media-playback-pause")));
+    connect(m_playAction, &KDualAction::activeChangedByUser, this, &MonitorManager::slotPlay);
+    pCore->window()->addAction(QStringLiteral("monitor_play"), m_playAction, Qt::Key_Space, QStringLiteral("navandplayback"));
 
     QAction *monitorPause = new QAction(QIcon::fromTheme(QStringLiteral("media-playback-stop")), i18n("Pause"), this);
     connect(monitorPause, &QAction::triggered, this, &MonitorManager::slotPause);

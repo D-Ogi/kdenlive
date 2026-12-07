@@ -11,10 +11,8 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 #include "core.h"
 #include "doc/kdenlivedoc.h"
 #include "doc/kthumb.h"
-#include "jobs/audiolevels/audiolevelstask.h"
 #include "jobs/cachetask.h"
 #include "jobs/cliploadtask.h"
-#include "kdenlivesettings.h"
 #include "mltcontroller/clippropertiescontroller.h"
 #include "model/markerlistmodel.hpp"
 #include "monitor/monitor.h"
@@ -104,6 +102,7 @@ SequenceClip::SequenceClip(const QString &id, const QDomElement &description, co
     : ProjectClip(id, description, thumb, model)
 {
     m_sequenceUuid = QUuid(getXmlProperty(description, QStringLiteral("kdenlive:uuid")));
+    connect(this, &ProjectClip::audioThumbReady, this, &SequenceClip::updateAudioSync);
 }
 
 std::shared_ptr<SequenceClip> SequenceClip::construct(const QString &id, const QDomElement &description, const QIcon &thumb,
@@ -263,6 +262,20 @@ void SequenceClip::setProperties(const QMap<QString, QString> &properties, bool 
     }
 }
 
+void SequenceClip::markAudioDirty()
+{
+    if (!m_audioSynced) {
+        // Already dirty, abort
+        return;
+    }
+    discardAudioThumb();
+    m_audioSynced = false;
+    if (pCore->taskManager.displayedClip == m_binId.toInt()) {
+        // Mark audio thumb as dirty
+        pCore->getMonitor(Kdenlive::ClipMonitor)->markAudioDirty(true);
+    }
+}
+
 void SequenceClip::removeSequenceWarpResources()
 {
     if (m_timewarpProducers.size() > 0 && pCore->window() && pCore->bin()->isEnabled()) {
@@ -278,6 +291,31 @@ void SequenceClip::removeSequenceWarpResources()
 int SequenceClip::getThumbFrame() const
 {
     return qMax(0, pCore->currentDoc()->getSequenceProperty(m_sequenceUuid, QStringLiteral("thumbnailFrame")).toInt());
+}
+
+void SequenceClip::saveAudioWave()
+{
+    const QString cachePath = getAudioThumbPath(0);
+    if (!m_audioSynced) {
+        // Delete existing audio cache if any
+        if (!cachePath.isEmpty()) {
+            QFile::remove(cachePath);
+        }
+        return;
+    }
+    QVector<int16_t> levels = audioFrameCache(0);
+    if (levels.isEmpty()) {
+        qDebug() << ":: AUDIO LEVELS EMPTY FOR CURRENT TIMELINE...";
+        return;
+    }
+    QFile file(cachePath);
+    if (file.open(QIODevice::WriteOnly)) {
+        QDataStream out(&file);
+        out << levels;
+        file.close();
+    } else {
+        qWarning() << "Could not write to audiothumb file: " << cachePath;
+    }
 }
 
 int SequenceClip::getThumbFromPercent(int percent, bool storeFrame)
@@ -329,7 +367,7 @@ int SequenceClip::lastBound()
                 Q_ASSERT(false);
             }
             for (auto &cid : instances) {
-                QPoint p = timeline->getClipInDuration(cid);
+                const QPoint p = timeline->getClipInDuration(cid);
                 lastUsedFrame = qMax(lastUsedFrame, p.x() + p.y());
             }
         }
@@ -347,9 +385,14 @@ std::shared_ptr<Mlt::Producer> SequenceClip::sequenceProducer(const QUuid &)
     return m_masterProducer;
 }
 
-int SequenceClip::getStartTimecode()
+int SequenceClip::getStartTimecode(int /*streamIndex*/)
 {
     return pCore->currentDoc()->getSequenceProperty(m_sequenceUuid, "kdenlive:sequenceproperties.timecodeOffset").toInt();
+}
+
+bool SequenceClip::hasTimecode()
+{
+    return pCore->currentDoc()->hasSequenceProperty(m_sequenceUuid, "kdenlive:sequenceproperties.timecodeOffset");
 }
 
 const QString SequenceClip::hash(bool /*createIfEmpty*/)

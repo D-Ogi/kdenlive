@@ -4,21 +4,15 @@
 */
 
 #include "subtitlemodel.hpp"
-#include "bin/bin.h"
 #include "config-kdenlive.h"
 #include "core.h"
 #include "doc/kdenlivedoc.h"
 #include "kdenlivesettings.h"
 #include "macros.hpp"
-#include "profiles/profilemodel.hpp"
 #include "project/projectmanager.h"
 #include "timeline2/model/groupsmodel.hpp"
 #include "timeline2/model/snapmodel.hpp"
 #include "timeline2/model/timelineitemmodel.hpp"
-#include "undohelper.hpp"
-
-#include <mlt++/Mlt.h>
-#include <mlt++/MltProperties.h>
 
 #include <KEncodingProber>
 #include <KLocalizedString>
@@ -29,7 +23,13 @@
 #include <QJsonObject>
 #include <QRegularExpression>
 #include <QStringConverter>
+#include <limits>
 #include <utility>
+
+std::shared_ptr<TimelineItemModel> SubtitleModel::timeline() const
+{
+    return m_timeline;
+}
 
 SubtitleModel::SubtitleModel(std::shared_ptr<TimelineItemModel> timeline, const std::weak_ptr<SnapInterface> &snapModel, QObject *parent)
     : QAbstractListModel(parent)
@@ -74,12 +74,13 @@ SubtitleModel::SubtitleModel(std::shared_ptr<TimelineItemModel> timeline, const 
 
     if (!QFile::exists(workPath)) {
         QFile newSub(workPath);
-        newSub.open(QIODevice::WriteOnly);
-        newSub.close();
-        qDebug() << "MISSING SUBTITLE FILE, create tmp: " << workPath;
+        if (newSub.open(QIODevice::WriteOnly)) {
+            newSub.close();
+            qDebug() << "MISSING SUBTITLE FILE, create tmp: " << workPath;
+        } else {
+            qWarning() << "Failed to create temporary subtitle file:" << workPath << newSub.errorString();
+        }
     }
-
-    registerSnap(snapModel);
 
     // Load multiple subtitle data
     QMap<std::pair<int, QString>, QString> multiSubs = pCore->currentDoc()->multiSubtitlePath(timelineUuid);
@@ -138,12 +139,21 @@ QByteArray SubtitleModel::guessFileEncoding(const QString &file, bool *confidenc
         qWarning() << "Could not open" << file;
         return "";
     }
-    KEncodingProber prober;
-    QByteArray sample = textFile.read(1024);
-    if (sample.isEmpty()) {
+    const QByteArray contents = textFile.readAll();
+    if (contents.isEmpty()) {
         qWarning() << "Tried to guess the encoding of an empty file";
         return "";
     }
+
+    QStringDecoder utf8Decoder(QStringDecoder::Utf8);
+    utf8Decoder.decode(contents);
+    if (!utf8Decoder.hasError()) {
+        *confidence = true;
+        return QByteArray("UTF-8");
+    }
+
+    KEncodingProber prober;
+    const QByteArray sample = contents.first(1024);
     auto state = prober.feed(sample);
     *confidence = false;
     switch (state) {
@@ -262,7 +272,8 @@ void SubtitleModel::importSubtitle(const QString &filePath, int offset, bool ext
                     }
                 } else {
                     r++;
-                    if (!comment.isEmpty()) comment += " ";
+                    // Lines of one SRT event are joined with a newline only. The old code also put a space before
+                    // the newline, so every line of a multi-line subtitle but the last ended with a space.
                     if (r == 1)
                         comment += line;
                     else
@@ -490,13 +501,21 @@ bool SubtitleModel::addSubtitle(int id, std::pair<int, GenTime> start, const Sub
     registerSubtitle(id, start, temporary);
     int row = getSubtitleIndex(id);
     beginInsertRows(QModelIndex(), row, row);
+
     m_subtitleList[start] = event;
+    // Strip all leading and trailing whitespaces from the text, to e.g. avoid bogus exports with
+    // leading newlines to SRT.
+    m_subtitleList[start].setText(event.text().trimmed());
+
     endInsertRows();
     addSnapPoint(start.second);
     addSnapPoint(event.endTime()); // {layer, end}
     if (!temporary && event.endTime().frames(pCore->getCurrentFps()) > m_timeline->duration()) {
         m_timeline->updateDuration();
     }
+    QPair<int, int> range = {start.second.frames(pCore->getCurrentFps()), event.endTime().frames(pCore->getCurrentFps())};
+    pCore->invalidateRange(range);
+    pCore->refreshProjectRange(range);
     if (updateFilter) {
         Q_EMIT modelChanged();
     }
@@ -643,18 +662,41 @@ std::unordered_set<int> SubtitleModel::getItemsInRange(int layer, int startFrame
     GenTime startTime(startFrame, pCore->getCurrentFps());
     GenTime endTime(endFrame, pCore->getCurrentFps());
     std::unordered_set<int> matching;
-    for (const auto &subtitles : m_subtitleList) {
+    std::vector<std::pair<int, GenTime>> positions;
+    for (auto it = m_subtitleList.cbegin(); it != m_subtitleList.cend();) {
+        const auto &subtitles = *it;
+        if (endFrame > -1 && subtitles.first.second > endTime) {
+            // Each layer is ordered by start time, so its remaining events are outside the range.
+            it = m_subtitleList.upper_bound({subtitles.first.first, GenTime(std::numeric_limits<double>::max())});
+            continue;
+        }
         // if layer is -1, we check all layers
-        if ((endFrame > -1 && subtitles.first.second > endTime) || (layer != -1 && subtitles.first.first != layer)) {
+        if (layer != -1 && subtitles.first.first != layer) {
             // Outside range
+            ++it;
             continue;
         }
         if (subtitles.first.second >= startTime || subtitles.second.endTime() > startTime) {
-            int sid = getIdForStartPos(layer, subtitles.first.second);
-            if (sid > -1) {
-                matching.emplace(sid);
-            } else {
-                qDebug() << "==== FOUND INVALID SUBTITLE AT: " << subtitles.first.second.frames(pCore->getCurrentFps());
+            // Resolve the first match immediately to preserve the access order of single-match queries.
+            if (positions.empty()) {
+                const int id = getIdForStartPos(subtitles.first.first, subtitles.first.second);
+                if (id > -1) {
+                    matching.emplace(id);
+                }
+            }
+            positions.push_back(subtitles.first);
+        }
+        ++it;
+    }
+    if (positions.size() > 1) {
+        // Positions are already sorted by layer and time. Resolve their IDs in one pass
+        // instead of searching the entire ID table separately for every matching event.
+        for (const auto &subtitle : m_allSubtitles) {
+            if (std::binary_search(positions.cbegin(), positions.cend(), subtitle.second)) {
+                matching.emplace(subtitle.first);
+                if (matching.size() == positions.size()) {
+                    break;
+                }
             }
         }
     }
@@ -672,7 +714,7 @@ bool SubtitleModel::cutSubtitle(int layer, int position)
     return false;
 }
 
-int SubtitleModel::cutSubtitle(int layer, int position, Fun &undo, Fun &redo)
+int SubtitleModel::cutSubtitle(int layer, int position, Fun &undo, Fun &redo, bool ignoreCutMode)
 {
     if (isLocked()) {
         return -1;
@@ -680,7 +722,7 @@ int SubtitleModel::cutSubtitle(int layer, int position, Fun &undo, Fun &redo)
     GenTime pos(position, pCore->getCurrentFps());
     GenTime start = GenTime(-1);
     for (const auto &subtitles : m_subtitleList) {
-        if (subtitles.first.second <= pos && subtitles.second.endTime() > pos) {
+        if (subtitles.first.second <= pos && subtitles.second.endTime() > pos && subtitles.first.first == layer) {
             start = subtitles.first.second;
             break;
         }
@@ -690,7 +732,7 @@ int SubtitleModel::cutSubtitle(int layer, int position, Fun &undo, Fun &redo)
         QString originalText = originalEvent.text();
         QString leftText, rightText;
 
-        if (KdenliveSettings::subtitle_razor_mode() == RAZOR_MODE_DUPLICATE) {
+        if (KdenliveSettings::subtitle_razor_mode() == RAZOR_MODE_DUPLICATE || ignoreCutMode) {
             leftText = originalText;
             rightText = originalText;
         } else if (KdenliveSettings::subtitle_razor_mode() == RAZOR_MODE_AFTER_FIRST_LINE) {
@@ -714,19 +756,33 @@ int SubtitleModel::cutSubtitle(int layer, int position, Fun &undo, Fun &redo)
         bool res = requestResize(subId, duration, true, undo, redo, false);
         if (res) {
             int id = TimelineModel::getNextId();
-            Fun local_redo = [this, id, layer, pos, originalEvent, subId, leftText, rightText]() {
+            bool refreshMonitor = leftText != rightText;
+            Fun local_redo = [this, id, layer, pos, originalEvent, subId, leftText, rightText, refreshMonitor]() {
                 editSubtitle(subId, leftText);
-                return addSubtitle(id, {layer, pos},
-                                   SubtitleEvent(originalEvent.isDialogue(), originalEvent.endTime(), originalEvent.styleName(), originalEvent.name(),
-                                                 originalEvent.marginL(), originalEvent.marginR(), originalEvent.marginV(), originalEvent.effect(), rightText));
+                bool result =
+                    addSubtitle(id, {layer, pos},
+                                SubtitleEvent(originalEvent.isDialogue(), originalEvent.endTime(), originalEvent.styleName(), originalEvent.name(),
+                                              originalEvent.marginL(), originalEvent.marginR(), originalEvent.marginV(), originalEvent.effect(), rightText));
+                if (refreshMonitor) {
+                    ObjectId owner(KdenliveObjectType::TimelineSubtitle, id, m_timeline->uuid());
+                    pCore->invalidateItem(owner);
+                    pCore->refreshProjectItem(owner);
+                }
+                return result;
             };
-            Fun local_undo = [this, id, subId, originalText]() {
+            Fun local_undo = [this, id, subId, originalText, refreshMonitor]() {
                 editSubtitle(subId, originalText);
                 removeSubtitle(id);
+                if (refreshMonitor) {
+                    ObjectId owner(KdenliveObjectType::TimelineSubtitle, subId, m_timeline->uuid());
+                    pCore->invalidateItem(owner);
+                    pCore->refreshProjectItem(owner);
+                }
                 return true;
             };
             if (local_redo()) {
-                UPDATE_UNDO_REDO(local_redo, local_undo, undo, redo);
+                PUSH_LAMBDA(local_redo, redo);
+                PUSH_LAMBDA(local_undo, undo);
                 return id;
             }
         }
@@ -739,11 +795,19 @@ void SubtitleModel::registerSnap(const std::weak_ptr<SnapInterface> &snapModel)
 {
     // make sure ptr is valid
     if (auto ptr = snapModel.lock()) {
+        // A snap model registered twice would count every subtitle point twice
+        for (const auto &registered : m_regSnaps) {
+            if (registered.lock() == ptr) {
+                qWarning() << "Snap model already registered for subtitles, ignoring";
+                return;
+            }
+        }
         // ptr is valid, we store it
         m_regSnaps.push_back(snapModel);
-        // we now add the already existing subtitles to the snap
+        // we now add the already existing subtitles to the snap, like addSubtitle does
         for (const auto &subtitle : m_subtitleList) {
             ptr->addPoint(subtitle.first.second.frames(pCore->getCurrentFps()));
+            ptr->addPoint(subtitle.second.endTime().frames(pCore->getCurrentFps()));
         }
     } else {
         qDebug() << "Error: added snapmodel for subtitle is null";
@@ -1001,6 +1065,9 @@ bool SubtitleModel::removeSubtitle(int id, bool temporary, bool updateFilter)
     if (lastSub) {
         m_timeline->updateDuration();
     }
+    QPair<int, int> range = {start.second.frames(pCore->getCurrentFps()), end.frames(pCore->getCurrentFps())};
+    pCore->invalidateRange(range);
+    pCore->refreshProjectRange(range);
     if (updateFilter) {
         Q_EMIT modelChanged();
     }
@@ -1243,7 +1310,7 @@ int SubtitleModel::saveSubtitleData(const QJsonArray &list, const QString &outFi
     QFile outF(outFile);
 
     QWriteLocker locker(&m_lock);
-    if (list.isEmpty()) {
+    if (list.isEmpty() && !m_subtitleList.empty()) {
         qDebug() << "Error : Json file should be an array";
         return 0;
     }
@@ -1585,12 +1652,16 @@ void SubtitleModel::resizeSubtitle(int layer, int startFrame, int endFrame, int 
     int max = qMax(endFrame, oldEndFrame);
     Fun local_redo = [this, layer, startFrame, endFrame, max, refreshModel]() {
         editEndPos(layer, GenTime(startFrame, pCore->getCurrentFps()), GenTime(endFrame, pCore->getCurrentFps()), refreshModel);
-        pCore->refreshProjectRange({startFrame, max});
+        QPair<int, int> range = {startFrame, max};
+        pCore->invalidateRange(range);
+        pCore->refreshProjectRange(range);
         return true;
     };
     Fun local_undo = [this, layer, startFrame, oldEndFrame, max, refreshModel]() {
         editEndPos(layer, GenTime(startFrame, pCore->getCurrentFps()), GenTime(oldEndFrame, pCore->getCurrentFps()), refreshModel);
-        pCore->refreshProjectRange({startFrame, max});
+        QPair<int, int> range = {startFrame, max};
+        pCore->invalidateRange(range);
+        pCore->refreshProjectRange(range);
         return true;
     };
     local_redo();
@@ -1651,19 +1722,26 @@ void SubtitleModel::doCutSubtitle(int id, int cursorPos)
         firstText.truncate(cursorPos);
         Fun undo = []() { return true; };
         Fun redo = []() { return true; };
-        int newId = cutSubtitle(layer, timelinePos, undo, redo);
+        int newId = cutSubtitle(layer, timelinePos, undo, redo, true);
         if (newId > -1) {
             Fun local_redo = [this, id, newId, firstText, secondText]() {
                 editSubtitle(id, firstText);
                 editSubtitle(newId, secondText);
+                ObjectId owner(KdenliveObjectType::TimelineSubtitle, newId, m_timeline->uuid());
+                pCore->invalidateItem(owner);
+                pCore->refreshProjectItem(owner);
                 return true;
             };
             Fun local_undo = [this, id, originalText]() {
                 editSubtitle(id, originalText);
+                ObjectId owner(KdenliveObjectType::TimelineSubtitle, id, m_timeline->uuid());
+                pCore->invalidateItem(owner);
+                pCore->refreshProjectItem(owner);
                 return true;
             };
             local_redo();
-            UPDATE_UNDO_REDO_NOLOCK(local_redo, local_undo, undo, redo);
+            PUSH_LAMBDA(local_redo, redo);
+            PUSH_LAMBDA(local_undo, undo);
             pCore->pushUndo(undo, redo, i18n("Cut clip"));
         }
     }
@@ -1674,13 +1752,17 @@ void SubtitleModel::deleteSubtitle(int layer, int startframe, int endframe, cons
     int id = getIdForStartPos(layer, GenTime(startframe, pCore->getCurrentFps()));
     Fun local_redo = [this, id, startframe, endframe]() {
         removeSubtitle(id);
-        pCore->refreshProjectRange({startframe, endframe});
+        QPair<int, int> range = {startframe, endframe};
+        pCore->invalidateRange(range);
+        pCore->refreshProjectRange(range);
         return true;
     };
     Fun local_undo = [this, layer, id, startframe, endframe, text]() {
         addSubtitle(id, {layer, GenTime(startframe, pCore->getCurrentFps())},
                     SubtitleEvent(true, GenTime(endframe, pCore->getCurrentFps()), "Default", "", 0, 0, 0, "", text));
-        pCore->refreshProjectRange({startframe, endframe});
+        QPair<int, int> range = {startframe, endframe};
+        pCore->invalidateRange(range);
+        pCore->refreshProjectRange(range);
         return true;
     };
     local_redo();
@@ -1796,8 +1878,14 @@ void SubtitleModel::deleteLayer(int layer)
     for (const auto &sub : subs) {
         if (sub.second.first == layer) {
             removeSubtitle(sub.first);
-        } else if (sub.second.first > layer) {
-            moveSubtitle(sub.first, sub.second.first - 1, sub.second.second, false, true);
+        }
+    }
+    // Empty each layer before moving subtitles from the next one into it.
+    for (int sourceLayer = layer + 1; sourceLayer <= getMaxLayer(); ++sourceLayer) {
+        for (const auto &sub : subs) {
+            if (sub.second.first == sourceLayer) {
+                moveSubtitle(sub.first, sourceLayer - 1, sub.second.second, false, true);
+            }
         }
     }
 
@@ -1979,9 +2067,13 @@ void SubtitleModel::activateSubtitle(int ix)
     QFile file(workPath);
     if (!file.exists()) {
         // Create work file
-        file.open(QIODevice::WriteOnly);
+        if (!file.open(QIODevice::WriteOnly)) {
+            qWarning() << "Failed to create subtitle work file:" << workPath << file.errorString();
+            return;
+        }
         file.close();
     }
+
     beginRemoveRows(QModelIndex(), 0, m_allSubtitles.size());
     m_subtitleList.clear();
     m_subtitleStyles.clear();
@@ -1998,6 +2090,10 @@ void SubtitleModel::activateSubtitle(int ix)
 
 void SubtitleModel::setMaxLayer(int layer)
 {
+    if (layer > 50) {
+        pCore->displayMessage(i18n("Cannot create more than %1 layers in subtitles.", layer), ErrorMessage);
+        layer = 50;
+    }
     m_maxLayer = layer;
     for (int i = m_defaultStyles.size(); i < m_maxLayer + 1; i++) {
         m_defaultStyles << "Default";

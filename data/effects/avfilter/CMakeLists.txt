@@ -14,6 +14,7 @@ avfilter_aphaser.xml
 avfilter_apulsator.xml
 avfilter_atadenoise.xml
 avfilter_avgblur.xml
+avfilter_backgroundkey.xml
 avfilter_bandpass.xml
 avfilter_bandreject.xml
 avfilter_bass.xml
@@ -22,6 +23,7 @@ avfilter_boxblur.xml
 avfilter_bs2b.xml
 avfilter_bwdif.xml
 avfilter_cas.xml
+avfilter_curves.xml
 avfilter_ciescope.xml
 avfilter_chromahold.xml
 avfilter_chromanr.xml
@@ -75,6 +77,7 @@ avfilter_fspp.xml
 avfilter_gblur.xml
 avfilter_gradfun.xml
 avfilter_graphmonitor.xml
+avfilter_grayworld.xml
 avfilter_haas.xml
 avfilter_hflip.xml
 avfilter_highpass.xml
@@ -108,6 +111,7 @@ avfilter_phase.xml
 avfilter_photosensitivity.xml
 avfilter_pixelize.xml
 avfilter_prewitt.xml
+avfilter_pseudocolor.xml
 avfilter_random.xml
 avfilter_removegrain.xml
 avfilter_rgbashift.xml
@@ -119,6 +123,7 @@ avfilter_selectivecolor.xml
 avfilter_separatefields.xml
 avfilter_setrange.xml
 avfilter_shear.xml
+avfilter_shufflepixels.xml
 avfilter_shuffleplanes.xml
 avfilter_smartblur.xml
 avfilter_sobel.xml
@@ -127,6 +132,7 @@ avfilter_sr.xml
 avfilter_stereo3D.xml
 avfilter_stereotools.xml
 avfilter_stereowiden.xml
+avfilter_swapuv.xml
 avfilter_tmix.xml
 avfilter_transpose.xml
 avfilter_unsharp.xml

@@ -6,13 +6,17 @@
 
 #include "generators.h"
 
-#include "audiolevelstask.h"
 #include "core.h"
 #include "definitions.h"
 #include <KLocalizedString>
 #include <KMessageWidget>
 #include <QDebug>
+#include <QElapsedTimer>
 #include <QVector>
+
+#include <mlt++/MltFilter.h>
+#include <mlt++/MltFrame.h>
+#include <mlt++/MltProducer.h>
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -26,7 +30,6 @@ extern "C" {
 // The av_err2str macro in libavutil/error.h does not play nice with C++
 #ifdef av_err2str
 #undef av_err2str
-#include <string>
 av_always_inline QString av_err2string(int errnum)
 {
     char errbuf[AV_ERROR_MAX_STRING_SIZE];
@@ -256,7 +259,7 @@ QVector<int16_t> generateLibav(const size_t streamIdx, const QString &uri, const
             break;
         }
 
-        if (packet->stream_index != streamIdx) {
+        if (packet->stream_index != static_cast<int>(streamIdx)) {
             av_packet_unref(packet);
             continue;
         }
@@ -317,7 +320,7 @@ QVector<int16_t> generateLibav(const size_t streamIdx, const QString &uri, const
             // If there is enough samples for one MLT frame in the fifo, compute the peaks and advance one MLT frame !
             while (av_audio_fifo_size(fifo) >= samplesPerMLTFrame) {
                 av_audio_fifo_read(fifo, reinterpret_cast<void **>(buf), samplesPerMLTFrame);
-                const size_t requiredSize = (MLTFrameCount + 1) * AUDIOLEVELS_POINTS_PER_FRAME * dst_nb_channels;
+                const qsizetype requiredSize = static_cast<qsizetype>((MLTFrameCount + 1) * AUDIOLEVELS_POINTS_PER_FRAME * dst_nb_channels);
                 if (requiredSize > levels.size()) {
                     levels.resize(requiredSize);
                 }

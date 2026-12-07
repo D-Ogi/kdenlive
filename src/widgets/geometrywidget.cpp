@@ -12,12 +12,14 @@
 #include <KLocalizedString>
 #include <QFormLayout>
 #include <QLabel>
+#include <QPoint>
+#include <QString>
 #include <QStyle>
 #include <QtMath>
 #include <cmath>
 
 GeometryWidget::GeometryWidget(Monitor *monitor, QPair<int, int> range, const QRect &rect, bool allowNullRect, double opacity, const QSize frameSize,
-                               bool useRatioLock, bool useOpacity, QWidget *parent, QFormLayout *layout)
+                               bool useRatioLock, bool useOpacity, QWidget *parent, QFormLayout *layout, std::pair<int, int> xRange, std::pair<int, int> yRange)
     : QObject(parent)
     , m_min(range.first)
     , m_max(range.second)
@@ -25,6 +27,7 @@ GeometryWidget::GeometryWidget(Monitor *monitor, QPair<int, int> range, const QR
     , m_monitor(monitor)
     , m_opacityFactor(100.)
     , m_layout(layout)
+    , m_rotationAnchorMode(RotationAnchorMode::TopLeft)
 {
     Q_UNUSED(useRatioLock)
     m_defaultSize = pCore->getCurrentFrameSize();
@@ -48,15 +51,20 @@ GeometryWidget::GeometryWidget(Monitor *monitor, QPair<int, int> range, const QR
 
         return map;
     };
+    if (xRange.first == xRange.second) {
+        xRange = {-99000, 99000};
+    }
+    if (yRange.first == yRange.second) {
+        yRange = {-99000, 99000};
+    }
 
-    // auto *positionLayout = new QHBoxLayout;
-    m_spinX = new DragValue(i18nc("x axis position", "Position X"), 0, 0, -99000, 99000, -1, QString(), false, false, parent, true);
+    m_spinX = new DragValue(i18nc("x axis position", "Position X"), 0, 0, xRange.first, xRange.second, -1, QString(), false, false, parent, true);
     m_spinX->setDataProviderCallback(dataProviderCallback);
     connect(m_spinX, &DragValue::customValueChanged, this, &GeometryWidget::slotAdjustRectXKeyframeValue);
     m_spinX->setObjectName("spinX");
     m_allWidgets << m_spinX;
 
-    m_spinY = new DragValue(i18nc("y axis position", "Y"), 0, 0, -99000, 99000, -1, QString(), false, false, parent, true);
+    m_spinY = new DragValue(i18nc("y axis position", "Y"), 0, 0, yRange.first, yRange.second, -1, QString(), false, false, parent, true);
     m_spinY->setDataProviderCallback(dataProviderCallback);
     connect(m_spinY, &DragValue::customValueChanged, this, &GeometryWidget::slotAdjustRectYKeyframeValue);
     m_spinY->setObjectName("spinY");
@@ -74,8 +82,8 @@ GeometryWidget::GeometryWidget(Monitor *monitor, QPair<int, int> range, const QR
     poslayout->addStretch(10);
     m_allWidgets << label;
 
-    m_spinWidth =
-        new DragValue(i18nc("Image Size (Width)", "Size W"), m_defaultSize.width(), 0, allowNullRect ? 0 : 1, 99000, -1, QString(), false, false, parent, true);
+    m_spinWidth = new DragValue(i18nc("Image Size (Width)", "Size W"), m_defaultSize.width(), 0, allowNullRect ? 0 : 1, xRange.second, -1, QString(), false,
+                                false, parent, true);
     m_spinWidth->setDataProviderCallback(dataProviderCallback);
     connect(m_spinWidth, &DragValue::customValueChanged, this, &GeometryWidget::slotAdjustRectWidth);
     m_spinWidth->setObjectName("spinW");
@@ -92,7 +100,7 @@ GeometryWidget::GeometryWidget(Monitor *monitor, QPair<int, int> range, const QR
     m_allWidgets << ratioButton;
 
     m_spinHeight =
-        new DragValue(i18nc("Image Height", "H"), m_defaultSize.height(), 0, allowNullRect ? 0 : 1, 99000, -1, QString(), false, false, parent, true);
+        new DragValue(i18nc("Image Height", "H"), m_defaultSize.height(), 0, allowNullRect ? 0 : 1, yRange.second, -1, QString(), false, false, parent, true);
     m_spinHeight->setDataProviderCallback(dataProviderCallback);
     connect(m_spinHeight, &DragValue::customValueChanged, this, &GeometryWidget::slotAdjustRectHeight);
     m_spinHeight->setObjectName("spinH");
@@ -345,14 +353,49 @@ void GeometryWidget::slotResize(double value)
     QSignalBlocker bkw(m_spinWidth);
     QSignalBlocker bkx(m_spinX);
     QSignalBlocker bky(m_spinY);
-    int w = (m_originalSize->isChecked() ? m_sourceSize.width() : m_defaultSize.width()) * value / 100.0;
-    int h = (m_originalSize->isChecked() ? m_sourceSize.height() : m_defaultSize.height()) * value / 100.0;
-    int delta_x = (m_spinWidth->value() - w) / 2;
-    int delta_y = (m_spinHeight->value() - h) / 2;
-    m_spinWidth->setValue(w);
-    m_spinHeight->setValue(h);
-    m_spinX->setValue(m_spinX->value() + delta_x);
-    m_spinY->setValue(m_spinY->value() + delta_y);
+    // Get current center
+    const QPointF center(m_spinX->value() + (m_spinWidth->value() / 2.), m_spinY->value() + (m_spinHeight->value() / 2.));
+    double w = (m_originalSize->isChecked() ? m_sourceSize.width() : m_defaultSize.width()) * value / 100.0;
+    double h = (m_originalSize->isChecked() ? m_sourceSize.height() : m_defaultSize.height()) * value / 100.0;
+    // To ensure the center does not move, if the width or height was uneven, we must keep it this way
+    if (int(m_spinWidth->value()) % 2 == 1) {
+        if (qRound(w) % 2 == 0) {
+            if (w > m_spinWidth->value()) {
+                w = qRound(w) + 1;
+            } else {
+                w = qMax(1, qRound(w) - 1);
+            }
+        }
+    } else {
+        if (qRound(w) % 2 == 1) {
+            if (w > m_spinWidth->value()) {
+                w = qRound(w) + 1;
+            } else {
+                w = qMax(0, qRound(w) - 1);
+            }
+        }
+    }
+    if (int(m_spinHeight->value()) % 2 == 1) {
+        if (qRound(h) % 2 == 0) {
+            if (h > m_spinHeight->value()) {
+                h = qRound(h) + 1;
+            } else {
+                h = qMax(1, qRound(h) - 1);
+            }
+        }
+    } else {
+        if (qRound(h) % 2 == 1) {
+            if (h > m_spinHeight->value()) {
+                h = qRound(h) + 1;
+            } else {
+                h = qMax(0, qRound(h) - 1);
+            }
+        }
+    }
+    m_spinX->setValue(qRound(center.x() - w / 2.));
+    m_spinY->setValue(qRound(center.y() - h / 2.));
+    m_spinWidth->setValue(qRound(w));
+    m_spinHeight->setValue(qRound(h));
     slotAdjustRectKeyframeValue();
 }
 
@@ -396,14 +439,14 @@ void GeometryWidget::slotMoveRight()
 // Helper: returns the bounding rect of a rotated rectangle
 QRectF GeometryWidget::rotatedBoundingRect(double x, double y, double w, double h, double angleDeg) const
 {
-    QPointF center(x + w / 2.0, y + h / 2.0);
+    QPointF anchor = rotationAnchor();
     double angleRad = qDegreesToRadians(angleDeg);
     QVector<QPointF> corners = {QPointF(x, y), QPointF(x + w, y), QPointF(x + w, y + h), QPointF(x, y + h)};
     for (QPointF &pt : corners) {
-        QPointF rel = pt - center;
+        QPointF rel = pt - anchor;
         double xr = rel.x() * qCos(angleRad) - rel.y() * qSin(angleRad);
         double yr = rel.x() * qSin(angleRad) + rel.y() * qCos(angleRad);
-        pt = QPointF(xr, yr) + center;
+        pt = QPointF(xr, yr) + anchor;
     }
     double minX = corners[0].x(), maxX = corners[0].x();
     double minY = corners[0].y(), maxY = corners[0].y();
@@ -470,15 +513,18 @@ void GeometryWidget::slotLockRatio()
 void GeometryWidget::slotAdjustRectHeight()
 {
     int ix = 3;
+    if (m_spinY->value() + m_spinHeight->value() > m_spinHeight->maximum()) {
+        QSignalBlocker bk(m_spinHeight);
+        m_spinHeight->setValue(m_spinHeight->maximum() - m_spinY->value());
+    }
     if (m_lockRatio->isChecked()) {
         ix = -1;
-        m_spinWidth->blockSignals(true);
+        QSignalBlocker bk(m_spinWidth);
         if (m_originalSize->isChecked()) {
             m_spinWidth->setValue(qRound(m_spinHeight->value() * m_sourceSize.width() / m_sourceSize.height()));
         } else {
             m_spinWidth->setValue(qRound(m_spinHeight->value() * m_defaultSize.width() / m_defaultSize.height()));
         }
-        m_spinWidth->blockSignals(false);
     }
     adjustSizeValue();
     slotAdjustRectKeyframeValue(ix);
@@ -487,15 +533,18 @@ void GeometryWidget::slotAdjustRectHeight()
 void GeometryWidget::slotAdjustRectWidth()
 {
     int ix = 2;
+    if (m_spinX->value() + m_spinWidth->value() > m_spinWidth->maximum()) {
+        QSignalBlocker bk(m_spinWidth);
+        m_spinWidth->setValue(m_spinWidth->maximum() - m_spinX->value());
+    }
     if (m_lockRatio->isChecked()) {
         ix = -1;
-        m_spinHeight->blockSignals(true);
+        QSignalBlocker bk(m_spinHeight);
         if (m_originalSize->isChecked()) {
             m_spinHeight->setValue(qRound(m_spinWidth->value() * m_sourceSize.height() / m_sourceSize.width()));
         } else {
             m_spinHeight->setValue(qRound(m_spinWidth->value() * m_defaultSize.height() / m_defaultSize.width()));
         }
-        m_spinHeight->blockSignals(false);
     }
     adjustSizeValue();
     slotAdjustRectKeyframeValue(ix);
@@ -531,6 +580,10 @@ void GeometryWidget::slotAdjustRectKeyframeValue(int ix)
 
 void GeometryWidget::slotAdjustRectXKeyframeValue()
 {
+    if (m_spinX->value() + m_spinWidth->value() > m_spinWidth->maximum()) {
+        QSignalBlocker bk(m_spinX);
+        m_spinX->setValue(m_spinWidth->maximum() - m_spinWidth->value());
+    }
     QRect rect(m_spinX->value(), m_spinY->value(), m_spinWidth->value(), m_spinHeight->value());
     Q_EMIT updateMonitorGeometry(rect);
     Q_EMIT valueChanged(getValue(), 0, m_frameForRect);
@@ -538,6 +591,10 @@ void GeometryWidget::slotAdjustRectXKeyframeValue()
 
 void GeometryWidget::slotAdjustRectYKeyframeValue()
 {
+    if (m_spinY->value() + m_spinHeight->value() > m_spinHeight->maximum()) {
+        QSignalBlocker bk(m_spinY);
+        m_spinY->setValue(m_spinHeight->maximum() - m_spinHeight->value());
+    }
     QRect rect(m_spinX->value(), m_spinY->value(), m_spinWidth->value(), m_spinHeight->value());
     Q_EMIT updateMonitorGeometry(rect);
     Q_EMIT valueChanged(getValue(), 1, m_frameForRect);
@@ -548,18 +605,23 @@ void GeometryWidget::slotUpdateGeometryRect(const QRectF &r)
     if (!r.isValid()) {
         qDebug() << "::: UPDATING WITH NULL RECT";
     }
-    m_spinX->blockSignals(true);
-    m_spinY->blockSignals(true);
-    m_spinWidth->blockSignals(true);
-    m_spinHeight->blockSignals(true);
+    qDebug() << ":::::: SLOT UPDATE GEOM RECT: " << r;
+    QSignalBlocker bk1(m_spinX);
+    QSignalBlocker bk2(m_spinY);
+    QSignalBlocker bk3(m_spinWidth);
+    QSignalBlocker bk4(m_spinHeight);
     m_spinX->setValue(qRound(r.x()));
     m_spinY->setValue(qRound(r.y()));
-    m_spinWidth->setValue(qRound(r.width()));
-    m_spinHeight->setValue(qRound(r.height()));
-    m_spinX->blockSignals(false);
-    m_spinY->blockSignals(false);
-    m_spinWidth->blockSignals(false);
-    m_spinHeight->blockSignals(false);
+    if (m_spinX->value() + qRound(r.width()) > m_spinWidth->maximum()) {
+        m_spinWidth->setValue(m_spinWidth->maximum() - m_spinX->value());
+    } else {
+        m_spinWidth->setValue(qRound(r.width()));
+    }
+    if (m_spinY->value() + qRound(r.height()) > m_spinHeight->maximum()) {
+        m_spinHeight->setValue(m_spinHeight->maximum() - m_spinY->value());
+    } else {
+        m_spinHeight->setValue(qRound(r.height()));
+    }
     adjustSizeValue();
     if (m_spinX->isEnabled()) {
         Q_EMIT valueChanged(getValue(), -1, m_frameForRect);
@@ -572,10 +634,11 @@ void GeometryWidget::setValue(const QRect r, double opacity, int frame)
     if (!r.isValid()) {
         qDebug() << "::: Setting null rectangle";
     }
-    m_spinX->blockSignals(true);
-    m_spinY->blockSignals(true);
-    m_spinWidth->blockSignals(true);
-    m_spinHeight->blockSignals(true);
+    qDebug() << ":::::: SET VALUE GEOM RECT: " << r;
+    QSignalBlocker bk1(m_spinX);
+    QSignalBlocker bk2(m_spinY);
+    QSignalBlocker bk3(m_spinWidth);
+    QSignalBlocker bk4(m_spinHeight);
     m_spinX->setValue(r.x());
     m_spinY->setValue(r.y());
     m_spinWidth->setValue(r.width());
@@ -588,10 +651,6 @@ void GeometryWidget::setValue(const QRect r, double opacity, int frame)
         m_opacity->setValue(qRound(opacity * m_opacityFactor));
         m_opacity->blockSignals(false);
     }
-    m_spinX->blockSignals(false);
-    m_spinY->blockSignals(false);
-    m_spinWidth->blockSignals(false);
-    m_spinHeight->blockSignals(false);
     adjustSizeValue();
 }
 
@@ -668,4 +727,22 @@ void GeometryWidget::slotUpdateRotation(double rotation)
         return;
     }
     m_rotation = rotation;
+}
+
+void GeometryWidget::setRotationAnchorMode(RotationAnchorMode mode)
+{
+    m_rotationAnchorMode = mode;
+}
+
+QPointF GeometryWidget::rotationAnchor() const
+{
+    double x = m_spinX->value();
+    double y = m_spinY->value();
+    double w = m_spinWidth->value();
+    double h = m_spinHeight->value();
+    if (m_rotationAnchorMode == RotationAnchorMode::Center) {
+        return QPointF(x + w / 2.0, y + h / 2.0);
+    } else { // TopLeft
+        return QPointF(x, y);
+    }
 }

@@ -8,10 +8,8 @@
 
 #include <KLocalizedString>
 #include <QDomElement>
+#include <QMap>
 #include <QString>
-#include <memory>
-
-#include <mlt++/MltProfile.h>
 
 class RenderPresetParams : public QMap<QString, QString>
 {
@@ -60,18 +58,19 @@ public:
     int defaultSpeedIndex() const { return m_defaultSpeedIndex; };
     QString topFieldFirst() const { return m_topFieldFirst; };
     QString presetFile() const { return m_presetFile; };
-    QStringList audioBitrates() const;
+    const QStringList audioBitrates() const;
     QString defaultABitrate() const;
-    QStringList audioQualities() const;
+    const QStringList audioQualities() const;
     QString defaultAQuality() const;
-    QStringList videoBitrates() const;
+    const QStringList videoBitrates() const;
     QString defaultVBitrate() const;
-    QStringList videoQualities() const;
+    const QStringList videoQualities() const;
     QString defaultVQuality() const;
     /** @brief Returns a list of all default values for this profile (speed, aBitrate, aQuality, vBitrate, vQuality */
     QStringList defaultValues() const;
     bool editable() const;
     bool isManual() const;
+    bool isValid() const;
 
     QString getParam(const QString &name) const;
     bool hasParam(const QString &name) const;
@@ -79,6 +78,9 @@ public:
     InstallType installType() const;
     bool hasFixedSize() const;
     QString error() const;
+    /** @brief For scripts: why a hardware encoder preset cannot run here, from the encoders the start wizard
+     * found working (SupportedHWCodecs); empty when the preset is not a hardware one or the list was never filled. */
+    QString hardwareError() const;
     QString warning() const;
     int estimateFileSize(int length);
 
@@ -108,6 +110,7 @@ private:
     QString m_defaultABitrate;
     QString m_aQualities;
     QString m_defaultAQuality;
+    bool m_isValid{true};
 
     QString m_errors;
     QString m_warnings;

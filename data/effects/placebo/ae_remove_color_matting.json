@@ -1,0 +1,28 @@
+{
+  "matchName": "ADBE Remove Color Matting",
+  "effectId": "ae.remove_color_matting",
+  "displayName": "AE Remove Color Matting",
+  "description": "GPU premultiplied alpha cleanup. Removes color fringes from premultiplied footage. Tolerance > 0 also removes baked-in background color from opaque pixels where alpha was flattened.",
+  "author": "D-Ogi",
+  "category": "Channel",
+  "status": "implemented",
+  "shader": "//!PARAM bg_color_r\n//!DESC Background Color Red\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n0.0\n\n//!PARAM bg_color_g\n//!DESC Background Color Green\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n0.0\n\n//!PARAM bg_color_b\n//!DESC Background Color Blue\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 255.0\n0.0\n\n//!PARAM tolerance\n//!DESC Tolerance\n//!TYPE DYNAMIC float\n//!MINIMUM 0.0\n//!MAXIMUM 100.0\n0.0\n\n//!HOOK MAIN\n//!BIND HOOKED\n//!DESC AE Remove Color Matting\n\nvec4 hook() {\n    vec4 color = HOOKED_texOff(vec2(0.0));\n    vec3 bg = vec3(bg_color_r, bg_color_g, bg_color_b) / 255.0;\n    float a = color.a;\n    float tol = tolerance / 100.0;\n    if (a > 0.001 && a < 0.999) {\n        /* Semi-transparent: standard premultiplication removal */\n        color.rgb = (color.rgb - bg * (1.0 - a)) / a;\n        color.rgb = clamp(color.rgb, 0.0, 1.0);\n    } else if (a >= 0.999 && tol > 0.001) {\n        /* Opaque: estimate original alpha from proximity to bg color.\n         * When alpha was baked into RGB: pixel = fg*a + bg*(1-a)\n         * then alpha was set to 1.0. We estimate 'a' from how far\n         * the pixel color is from the background color. */\n        vec3 diff = abs(color.rgb - bg);\n        float max_diff = max(max(diff.r, diff.g), diff.b);\n        /* est_alpha: 0 near bg (was transparent), 1 far from bg (was opaque) */\n        float est_alpha = smoothstep(0.0, tol, max_diff);\n        if (est_alpha > 0.01 && est_alpha < 0.99) {\n            color.rgb = (color.rgb - bg * (1.0 - est_alpha)) / est_alpha;\n            color.rgb = clamp(color.rgb, 0.0, 1.0);\n        }\n    } else if (a <= 0.001) {\n        color.rgb = vec3(0.0);\n    }\n    return color;\n}\n",
+  "params": [
+    {
+      "name": "bg_color",
+      "displayName": "Background Color",
+      "type": "color",
+      "default": [0, 0, 0]
+    },
+    {
+      "name": "tolerance",
+      "displayName": "Tolerance",
+      "type": "animated",
+      "min": 0,
+      "max": 100,
+      "default": 0,
+      "decimals": 1,
+      "suffix": "%"
+    }
+  ]
+}

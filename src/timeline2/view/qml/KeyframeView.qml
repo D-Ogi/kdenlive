@@ -2,12 +2,11 @@
     SPDX-FileCopyrightText: 2017 Jean-Baptiste Mardelle
     SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 */
+pragma ComponentBehavior: Bound
 
 import QtQuick 2.15
-import QtQuick.Controls 2.15
-import QtQml.Models 2.15
 
-import org.kde.kdenlive as Kdenlive
+import org.kde.kdenlive as K
 
 Rectangle
 {
@@ -22,12 +21,17 @@ Rectangle
     property int modelStart
     property bool selected
     property var kfrModel
+    property var kfrModelList
     property int scrollStart
+    property int timelineScrollViewWidth
+    property real timeScale
+    property bool isPanning
+    property var timeline
     property alias kfrCanvas: keyframecanvas
     signal seek(int position)
+    signal blockAutoScroll(bool enabled)
 
     onKfrCountChanged: {
-        parent.hasKeyframes = kfrCount > 1
         keyframecanvas.requestPaint()
     }
 
@@ -46,30 +50,39 @@ Rectangle
         kfrModel.setSelectedKeyframe(-1, false)
     }
 
-    Keys.onShortcutOverride: {
+    Keys.onShortcutOverride: (event) => {
+        let oldFrame
+        let newPos
+        let emptyValue
         if (event.key === Qt.Key_Left) {
+            let kfr = keyframes.itemAt(kfrModel.activeKeyframe) as KeyframeDelegate
             if (event.modifiers & Qt.AltModifier) {
                 kfrModel.setActiveKeyframe(Math.max(0, --activeIndex))
-                seek(keyframes.itemAt(kfrModel.activeKeyframe).value + keyframeContainer.modelStart - keyframeContainer.inPoint)
-                event.accepted = true
+                let activeKeyframe = keyframes.itemAt(kfrModel.activeKeyframe) as KeyframeDelegate
+                seek(activeKeyframe.frame + keyframeContainer.modelStart - keyframeContainer.inPoint)
             } else {
-                var oldFrame = keyframes.itemAt(kfrModel.activeKeyframe).value
-                var newPos = Math.max(oldFrame - 1 - keyframeContainer.inPoint, 0)
-                if (newPos != oldFrame) {
-                    timeline.updateEffectKeyframe(clipId, oldFrame, newPos)
-                    event.accepted = true
+                let activeKeyframe = keyframes.itemAt(activeIndex) as KeyframeDelegate
+                oldFrame = activeKeyframe.frame
+                newPos = Math.max(oldFrame - 1 - keyframeContainer.inPoint, 0)
+                if (newPos !== oldFrame) {
+                    keyframeContainer.kfrModelList.moveKeyframe(oldFrame, newPos, emptyValue, true)
+                    keyframecanvas.requestPaint()
                 }
             }
+            event.accepted = true
         }
         else if (event.key === Qt.Key_Right) {
             if (event.modifiers & Qt.AltModifier) {
                 kfrModel.setActiveKeyframe(Math.min(keyframes.count - 1, ++activeIndex))
-                seek(keyframes.itemAt(kfrModel.activeKeyframe()).value + keyframeContainer.modelStart - keyframeContainer.inPoint)
+                let activeKeyframe = keyframes.itemAt(kfrModel.activeKeyframe) as KeyframeDelegate
+                seek(activeKeyframe.frame + keyframeContainer.modelStart - keyframeContainer.inPoint)
             } else {
-                var oldFrame = keyframes.itemAt(kfrModel.activeKeyframe()).value
-                var newPos = Math.min(oldFrame + 1 - keyframeContainer.inPoint, keyframeContainer.outPoint - keyframeContainer.inPoint)
-                if (newPos != oldFrame) {
-                    timeline.updateEffectKeyframe(clipId, oldFrame, newPos)
+                let activeKeyframe = keyframes.itemAt(activeIndex) as KeyframeDelegate
+                oldFrame = activeKeyframe.frame
+                newPos = Math.min(oldFrame + 1 - keyframeContainer.inPoint, keyframeContainer.outPoint - keyframeContainer.inPoint)
+                if (newPos !== oldFrame) {
+                    keyframeContainer.kfrModelList.moveKeyframe(oldFrame, newPos, emptyValue, true)
+                    keyframecanvas.requestPaint()
                 }
             }
             event.accepted = true
@@ -79,13 +92,15 @@ Rectangle
             event.accepted = true
         }
         if ((event.key === Qt.Key_Plus) && !(event.modifiers & Qt.ControlModifier)) {
-            var newVal = Math.min(keyframes.itemAt(activeIndex).value / parent.height + .05, 1)
-            kfrModel.updateKeyframe(kfrModel.activeKeyframe(), newVal)
+            let activeKeyframe = keyframes.itemAt(activeIndex) as KeyframeDelegate
+            let newVal = Math.min(activeKeyframe.value / parent.height + .05, 1)
+            kfrModel.updateKeyframe(activeKeyframe.frame, newVal, true)
             event.accepted = true
         }
         else if ((event.key === Qt.Key_Minus) && !(event.modifiers & Qt.ControlModifier)) {
-            var newVal = Math.max(keyframes.itemAt(activeIndex).value / parent.height - .05, 0)
-            kfrModel.updateKeyframe(kfrModel.activeKeyframe(), newVal)
+            let activeKeyframe = keyframes.itemAt(activeIndex) as KeyframeDelegate
+            let newVal = Math.max(activeKeyframe.value / parent.height - .05, 0)
+            kfrModel.updateKeyframe(activeKeyframe.frame, newVal, true)
             event.accepted = true
         } else {
             event.accepted = false
@@ -95,208 +110,50 @@ Rectangle
         // Keyframes container
         anchors.fill: parent
         z: 5
-        visible: keyframeContainer.selected && keyframeContainer.width > root.baseUnit * 3 && (kfrCount < (keyframeContainer.width / root.baseUnit)) && kfrCount > 1
+        visible: keyframeContainer.selected && keyframeContainer.width > K.UiUtils.baseSizeMedium * 3
+                 && (keyframeContainer.kfrCount < (keyframeContainer.width / K.UiUtils.baseSizeMedium)) && keyframeContainer.kfrCount > 1
         Repeater {
             id: keyframes
-            model: kfrModel
-            Rectangle {
+            model: keyframeContainer.kfrModel
+            KeyframeDelegate {
                 id: keyframe
-                visible: root.activeTool === Kdenlive.ToolType.SelectTool
-                property int frame : model.frame
-                property int frameType : model.type
-                property string realValue: model.value
-                x: (model.frame - keyframeContainer.inPoint) * timeScale
-                height: parent.height
-                property int value: parent.height * model.normalizedValue
-                property int tmpVal : keyframeVal.y + root.baseUnit / 2
-                property int tmpPos : x + keyframeVal.x + root.baseUnit / 2
-                property int dragPos : -1
-                anchors.bottom: parent.bottom
-                onFrameTypeChanged: {
-                    keyframecanvas.requestPaint()
-                }
-                onValueChanged: {
-                    keyframecanvas.requestPaint()
-                }
-                onRealValueChanged: {
-                    kf1MouseArea.movingVal = kfrModel.realValue(model.normalizedValue)
-                }
-                width: Math.max(1, timeScale / 2)
-                color: kfMouseArea.containsMouse ? 'darkred' : 'transparent'
-                MouseArea {
-                    id: kfMouseArea
-                    anchors.fill: parent
-                    anchors.leftMargin: - root.baseUnit/3
-                    anchors.rightMargin: - root.baseUnit/3
-                    hoverEnabled: !root.isPanning
-                    cursorShape: Qt.SizeHorCursor
-                    enabled: !root.isPanning && parent.x > root.baseUnit / 2 && parent.x < keyframeContainer.width - root.baseUnit / 2
-                    drag.target: parent
-                    drag.smoothed: false
-                    drag.axis: Drag.XAxis
-                    onReleased: mouse => {
-                        root.autoScrolling = timeline.autoScroll
-                        dragPos = -1
-                        var newPos = Math.round(parent.x / timeScale) + keyframeContainer.inPoint
-                        if (frame != keyframeContainer.inPoint && newPos != frame) {
-                            if (mouse.modifiers & Qt.ShiftModifier) {
-                                // offset all subsequent keyframes
-                                // TODO: rewrite using timeline to ensure all kf parameters are updated
-                                timeline.offsetKeyframes(clipId, frame, newPos)
-                            } else {
-                                timeline.updateEffectKeyframe(clipId, frame, newPos)
-                            }
-                        }
-                    }
-                    onPositionChanged: mouse => {
-                        if (mouse.buttons === Qt.LeftButton) {
-                            if (frame == keyframeContainer.inPoint) {
-                                parent.x = keyframeContainer.inPoint * timeScale
-                                return
-                            }
-                            var newPos = Math.min(Math.round(parent.x / timeScale), Math.round(keyframeContainer.width / timeScale) - 1)
-                            if (newPos < 1) {
-                                newPos = 1
-                            }
-                            if (newPos != dragPos && (newPos == 0 || !timeline.hasKeyframeAt(clipId, frame + newPos))) {
-                                dragPos = newPos
-                                parent.x = newPos * timeScale
-                                keyframecanvas.requestPaint()
-                            } else {
-                                parent.x = dragPos * timeScale
-                            }
-                        }
-                    }
-                    onEntered: {
-                        timeline.showKeyBinding(i18n("<b>Drag</b> to move selected keyframes position. <b>Shift drag</b> to move all keyframes after this one."))
-                    }
-                    onExited: {
-                        timeline.showKeyBinding()
-                    }
-                }
-                Rectangle {
-                    id: keyframeVal
-                    x: - root.baseUnit / 2
-                    y: keyframeContainer.height - keyframe.value - root.baseUnit / 2
-                    width: root.baseUnit
-                    height: width
-                    radius: width / 2
-                    color: model.active ? 'red' : model.selected ? 'orange' : kf1MouseArea.containsMouse || kf1MouseArea.pressed ? root.textColor : root.videoColor
-                    border.color: kf1MouseArea.containsMouse || kf1MouseArea.pressed ? activePalette.highlight : root.textColor
+                timeScale: keyframeContainer.timeScale
+                kfrModel: keyframeContainer.kfrModel
+                kfrModelList: keyframeContainer.kfrModelList
+                timeline: keyframeContainer.timeline
+                keyframeModelOffset: keyframeContainer.modelStart
+                parentInPoint: keyframeContainer.inPoint
+                allowUserInteraction: !keyframeContainer.isPanning
+                parentItemId: keyframeContainer.clipId
+                keyframeContainerWidth: keyframeContainer.width
+                keyframeContainerHeight: keyframeContainer.height
+                mouseInsideView: kfViewHoverHandler.hovered
 
-                    MouseArea {
-                        id: kf1MouseArea
-                        anchors.fill: parent
-                        hoverEnabled: !root.isPanning
-                        enabled: !root.isPanning
-                        cursorShape: shiftPressed ? Qt.SizeVerCursor : Qt.PointingHandCursor
-                        drag.target: parent
-                        drag.smoothed: false
-                        drag.threshold: 1
-                        property string movingVal: kfrModel.realValue(model.normalizedValue)
-                        property double newVal: NaN
-                        property bool shiftPressed: false
-                        onPressed: mouse => {
-                            if (mouse.modifiers & Qt.ControlModifier && (root.activeTool === Kdenlive.ToolType.SelectTool || root.activeTool === Kdenlive.ToolType.RippleTool)) {
-                                mouse.accepted = false
-                                return
-                            }
-                            drag.axis = model.moveOnly ? Drag.XAxis : (mouse.modifiers & Qt.ShiftModifier) ? Drag.YAxis : Drag.XAndYAxis
-                        }
-                        onClicked: mouse => {
-                            if (mouse.modifiers & Qt.ControlModifier && (root.activeTool === Kdenlive.ToolType.SelectTool || root.activeTool === Kdenlive.ToolType.RippleTool)) {
-                                mouse.accepted = false
-                                return
-                            }
-                            keyframeContainer.focus = true
-                            if (mouse.modifiers & Qt.ControlModifier && model.selected) {
-                                kfrModel.setActiveKeyframe(-1)
-                                keyframeContainer.activeIndex = -1
-                                kfrModel.setSelectedKeyframe(index, true)
-                            } else {
-                                kfrModel.setActiveKeyframe(index)
-                                keyframeContainer.activeIndex = index
-                                kfrModel.setSelectedKeyframe(index, mouse.modifiers & Qt.ControlModifier)
-                            }
-                            var ix = kfrModel.activeKeyframe()
-                            if (ix > -1) {
-                                seek(keyframes.itemAt(ix).frame + keyframeContainer.modelStart - keyframeContainer.inPoint)
-                            }
-                        }
-                        onReleased: {
-                            if (isNaN(newVal)) {
-                                return
-                            }
-                            root.autoScrolling = timeline.autoScroll
-                            var newPos = frame == keyframeContainer.inPoint ? keyframeContainer.inPoint : Math.round((keyframe.x + parent.x + root.baseUnit / 2) / timeScale) + keyframeContainer.inPoint
-                            if (newPos === frame && keyframe.value == keyframe.height - parent.y - root.baseUnit / 2) {
-                                var pos = keyframeContainer.modelStart + frame - keyframeContainer.inPoint
-                                if (proxy.position != pos) {
-                                    seek(pos)
-                                }
-                                return
-                            }
-                            if (newVal > 1.5 || newVal < -0.5) {
-                                if (frame != keyframeContainer.inPoint) {
-                                    keyframeContainer.resetSelection()
-                                    timeline.removeEffectKeyframe(clipId, frame);
-                                } else {
-                                    if (newVal < 0) {
-                                        newVal = 0;
-                                    } else if (newVal > 1) {
-                                        newVal = 1;
-                                    }
-                                    timeline.updateEffectKeyframe(clipId, frame, frame, newVal)
-                                }
-                            } else {
-                                if (newVal < 0) {
-                                    newVal = 0;
-                                } else if (newVal > 1) {
-                                    newVal = 1;
-                                }
-                                if (model.moveOnly) {
-                                    timeline.updateEffectKeyframe(clipId, frame, newPos)
-                                } else {
-                                    timeline.updateEffectKeyframe(clipId, frame, frame == keyframeContainer.inPoint ? frame : newPos, newVal)
-                                }
-                            }
-                        }
-                        onPositionChanged: mouse => {
-                            shiftPressed = (mouse.modifiers & Qt.ShiftModifier)
-                            if (mouse.buttons === Qt.LeftButton) {
-                                if (frame == keyframeContainer.inPoint) {
-                                    parent.x = - root.baseUnit / 2
-                                } else {
-                                    var newPos = Math.min(Math.round((parent.x + root.baseUnit / 2) / timeScale), Math.round(keyframeContainer.width / timeScale) - frame + keyframeContainer.inPoint - 1)
-                                    if (frame + newPos <= keyframeContainer.inPoint) {
-                                        newPos = keyframeContainer.inPoint + 1 - frame
-                                    }
-                                    if (newPos != dragPos && (newPos == 0 || !timeline.hasKeyframeAt(clipId, frame + newPos))) {
-                                        dragPos = newPos
-                                        parent.x = newPos * timeScale - root.baseUnit / 2
-                                        keyframecanvas.requestPaint()
-                                    } else {
-                                        parent.x = dragPos * timeScale - root.baseUnit / 2
-                                    }
-                                }
-                                keyframecanvas.requestPaint()
-                                newVal = (keyframeContainer.height - (parent.y + mouse.y)) / keyframeContainer.height
-                                movingVal = kfrModel.realValue(Math.min(Math.max(newVal, 0), 1))
-                            }
-                        }
-                        onDoubleClicked: {
-                            keyframeContainer.resetSelection()
-                            timeline.removeEffectKeyframe(clipId, frame);
-                        }
-                        onEntered: {
-                            timeline.showKeyBinding(i18n("<b>Shift drag</b> to change value of selected keyframes, <b>Ctrl click</b> for multiple keyframe selection."))
-                        }
-                        onExited: {
-                            timeline.showKeyBinding()
-                        }
-                        ToolTip.visible: (containsMouse || pressed) && movingVal != ""
-                        ToolTip.text: movingVal
-                    }
+                onRequestRepaint: {
+                    keyframecanvas.requestPaint()
+                }
+
+                onSeek: (position) => {
+                    keyframeContainer.seek(position)
+                }
+
+                onSeekToIx: (ix) => {
+                    keyframeContainer.seek((keyframes.itemAt(ix) as KeyframeDelegate).frame + keyframe.keyframeModelOffset - keyframe.parentInPoint)
+                }
+
+                onKeyframeSelected: (index, add, setActive) => {
+                    keyframeContainer.kfrModel.setActiveKeyframe(setActive ? keyframe.index : -1)
+                    keyframeContainer.activeIndex = setActive ? index : -1
+                    keyframeContainer.kfrModel.setSelectedKeyframe(keyframe.index, add)
+                }
+
+                onResetSelection: { keyframeContainer.resetSelection() }
+
+                onIsUserInteractingChanged: { keyframeContainer.blockAutoScroll(isUserInteracting) }
+
+                onFocusKeyframeContainer: () => {
+                    keyframeContainer.focus = true
+                    keyframeContainer.forceActiveFocus()
                 }
             }
         }
@@ -305,299 +162,299 @@ Rectangle
         id: keyframecanvas
         contextType: "2d"
         renderStrategy: Canvas.Threaded
-        property int offset: scrollStart < 0 || parent.width <= scrollView.width ? 0 : scrollStart
+        property int offset: keyframeContainer.scrollStart < 0 || parent.width <= keyframeContainer.timelineScrollViewWidth ? 0 : keyframeContainer.scrollStart
         anchors.left: parent.left
         anchors.leftMargin: offset
-        width: kfrCount > 0 ? Math.min(parent.width, scrollView.width) : 0
-        height: kfrCount > 0 ? parent.height : 0
+        width: keyframeContainer.kfrCount > 0 ? Math.min(parent.width, keyframeContainer.timelineScrollViewWidth) : 0
+        height: keyframeContainer.kfrCount > 0 ? parent.height : 0
         opacity: keyframeContainer.selected ? 1 : 0.5
-        Component {
-            id: comp
-            PathCurve { }
+        // Draw the curve directly, creating PathElement objects in each paint would leak them since they have a parent
+        function lineTo(ctx, p) {
+            ctx.lineTo(p.x, p.y)
         }
-        Component {
-            id: quad
-            PathQuad { }
+        function quadTo(ctx, p) {
+            ctx.quadraticCurveTo(p.controlX, p.controlY, p.x, p.y)
         }
-        Component {
-            id: cubic
-            PathCubic { }
-        }
-        Component {
-            id: compline
-            PathLine { }
-        }
-        property var paths : []
-        Path {
-            id: myPath
-            startX: 0
-            startY: parent.height
+        function cubicTo(ctx, p) {
+            ctx.bezierCurveTo(p.control1X, p.control1Y, p.control2X, p.control2Y, p.x, p.y)
         }
 
         onPaint: {
-            if (kfrCount < 1) {
+            if (keyframeContainer.kfrCount < 1) {
                 return
             }
             var ctx = getContext("2d");
             ctx.beginPath()
             ctx.fillStyle = Qt.rgba(0,0,0.8, 0.5);
-            paths = []
+            ctx.moveTo(0, keyframeContainer.parent.height)
 
-            var xpos = keyframes.itemAt(0).tmpPos - offset
-            var ypos = keyframes.itemAt(0).tmpVal
+            let firstKeyframe = keyframes.itemAt(0) as K.KeyframeDelegate
+            let xpos = firstKeyframe.pixelPos
+            let ypos = firstKeyframe.pixelValue
             // Add first curve point
-            paths.push(compline.createObject(keyframecanvas, {"x": xpos, "y": ypos} ))
+            lineTo(ctx, {"x": xpos, "y": ypos})
 
-            for(var i = 1; i < keyframes.count; i++)
+            for(let i = 1; i < keyframes.count; i++)
             {
+                let previousKeyframe = keyframes.itemAt(i - 1) as K.KeyframeDelegate
+                let currentKeyframe = keyframes.itemAt(i) as K.KeyframeDelegate
+                let nextKeyframe = keyframes.itemAt(i + 1) as K.KeyframeDelegate
                 if (i + 1 < keyframes.count) {
-                    if (keyframes.itemAt(i + 1).tmpPos < offset) {
+                    if (nextKeyframe.pixelPos < offset) {
                         continue;
                     }
                 }
-                xpos = keyframes.itemAt(i).tmpPos - offset
-                var alpha = 0.5
-                var type = keyframes.itemAt(i-1).frameType
+                xpos = currentKeyframe.pixelPos - offset
+                let alpha = 0.5
+                let type = previousKeyframe.frameType
+                let prevX = 0
+                let prevY = 0
+                let lastX = 0
+                let newX = 0
+                let newY = 0
+                let step = 0
+                let delta = 0
+                let factor
+                let maximum
+
                 switch (type) {
                     case KeyframeType.Discrete:
                         // discrete
-                        paths.push(compline.createObject(keyframecanvas, {"x": xpos, "y": ypos} ))
+                        lineTo(ctx, {"x": xpos, "y": ypos})
                         break;
                     case KeyframeType.Curve:
                     case KeyframeType.CurveSmooth:
                     {
                         // curve
-                        console.log('control point:', i, ' is SMOOTH')
                         if (type == KeyframeType.CurveSmooth) {
                             alpha = 0.6
                         } else {
                             alpha = 1.
                         }
-                        ypos = keyframes.itemAt(i).tmpVal
-                        var nextxpos = 0
-                        var nextypos = 0
+                        ypos = currentKeyframe.pixelValue
+                        let nextxpos = 0
+                        let nextypos = 0
                         if (i == 0) {
-                            paths.push(compline.createObject(keyframecanvas, {"x": xpos, "y": ypos} ))
+                            lineTo(ctx, {"x": xpos, "y": ypos})
                             break;
                         }
-                        var nextXOffset
-                        var nextYOffset = 0
-                        if (i < keyframes.count - 1) {
+                        let nextXOffset
+                        let nextYOffset = 0
+                        if (i < keyframes.count - 1) {  
                             if (i == 1) {
-                                nextXOffset = (keyframes.itemAt(i + 1).tmpPos - keyframes.itemAt(i - 1).tmpPos) / 3
-                                nextYOffset = (keyframes.itemAt(i + 1).tmpVal - keyframes.itemAt(i - 1).tmpVal) / 3
+                                nextXOffset = (nextKeyframe.pixelPos - previousKeyframe.pixelPos) / 3
+                                nextYOffset = (nextKeyframe.pixelValue - previousKeyframe.pixelValue) / 3
                             } else {
-                                nextXOffset = (keyframes.itemAt(i + 1).tmpPos - keyframes.itemAt(i - 1).tmpPos) / 6
-                                nextYOffset = (keyframes.itemAt(i + 1).tmpVal - keyframes.itemAt(i - 1).tmpVal) / 6
+                                nextXOffset = (nextKeyframe.pixelPos - previousKeyframe.pixelPos) / 6
+                                nextYOffset = (nextKeyframe.pixelValue - previousKeyframe.pixelValue) / 6
                             }
                         } else {
                             // Last point in the curve
-                            nextXOffset = (xpos - (keyframes.itemAt(i - 1).tmpPos - offset)) / 3
-                            nextYOffset = (keyframes.itemAt(i).tmpVal - keyframes.itemAt(i - 1).tmpVal) / 3
+                            nextXOffset = (xpos - (previousKeyframe.pixelPos - offset)) / 3
+                            nextYOffset = (currentKeyframe.pixelValue - previousKeyframe.pixelValue) / 3
                         }
                         nextxpos = xpos - nextXOffset * alpha
                         nextypos = ypos - nextYOffset * alpha
-                        var prevXOffset
-                        var prevYOffset = 0
+                        let prevXOffset
+                        let prevYOffset = 0
                         if (i == 1) {
                             // First point, only one control point
-                            paths.push(quad.createObject(keyframecanvas, {"x": xpos, "y": ypos, "controlX": nextxpos, "controlY": nextypos} ))
+                            quadTo(ctx, {"x": xpos, "y": ypos, "controlX": nextxpos, "controlY": nextypos})
                             break;
                         } else {
-                            prevXOffset = (keyframes.itemAt(i).tmpPos - keyframes.itemAt(i - 2).tmpPos) / 6
-                            prevYOffset = (keyframes.itemAt(i).tmpVal - keyframes.itemAt(i - 2).tmpVal) / 6
+                            let beforePreviousKeframe = keyframes.itemAt(i - 2) as K.KeyframeDelegate
+                            prevXOffset = (currentKeyframe.pixelPos - beforePreviousKeframe.pixelPos) / 6
+                            prevYOffset = (currentKeyframe.pixelValue - beforePreviousKeframe.pixelValue) / 6
                         }
-                        var prevxpos = keyframes.itemAt(i - 1).tmpPos - offset + prevXOffset * alpha
-                        var prevypos = keyframes.itemAt(i - 1).tmpVal + prevYOffset * alpha
+                        let prevxpos = previousKeyframe.pixelPos - offset + prevXOffset * alpha
+                        let prevypos = previousKeyframe.pixelValue + prevYOffset * alpha
                         if (i == keyframes.count - 1) {
                             // Last point
-                            paths.push(quad.createObject(keyframecanvas, {"x": xpos, "y": ypos, "controlX": prevxpos, "controlY": prevypos} ))
+                            quadTo(ctx, {"x": xpos, "y": ypos, "controlX": prevxpos, "controlY": prevypos})
                             break;
                         }
-                        paths.push(cubic.createObject(keyframecanvas, {"x": xpos, "y": ypos, "control1X": prevxpos, "control1Y": prevypos, "control2X": nextxpos, "control2Y": nextypos} ))
+                        cubicTo(ctx, {"x": xpos, "y": ypos, "control1X": prevxpos, "control1Y": prevypos, "control2X": nextxpos, "control2Y": nextypos})
                         break;
                     }
                     case KeyframeType.CubicIn:
                         // Simulate cubic with Bezier curve, based on empiric testing
-                        ypos = keyframes.itemAt(i).tmpVal
-                        var prevX = keyframes.itemAt(i-1).tmpPos - offset
-                        var prevY = keyframes.itemAt(i-1).tmpVal
-                        paths.push(quad.createObject(keyframecanvas, {"x": xpos, "y": ypos, "controlX": prevX + (xpos - prevX) *  0.75, "controlY": prevY} ))
+                        ypos = currentKeyframe.pixelValue
+                        prevX = previousKeyframe.pixelPos - offset
+                        prevY = previousKeyframe.pixelValue
+                        quadTo(ctx, {"x": xpos, "y": ypos, "controlX": prevX + (xpos - prevX) *  0.75, "controlY": prevY})
                         break;
                     case KeyframeType.CubicOut:
                         // Simulate cubic with Bezier curve, based on empiric testing
-                        ypos = keyframes.itemAt(i).tmpVal
-                        var prevX = keyframes.itemAt(i-1).tmpPos - offset
-                        var prevY = keyframes.itemAt(i-1).tmpVal
-                        paths.push(quad.createObject(keyframecanvas, {"x": xpos, "y": ypos, "controlX": prevX, "controlY": prevY + (ypos - prevY) *  0.75} ))
+                        ypos = currentKeyframe.pixelValue
+                        prevX = previousKeyframe.pixelPos - offset
+                        quadTo(ctx, {"x": xpos, "y": ypos, "controlX": prevX, "controlY": prevY + (ypos - prevY) *  0.75})
+                        prevY = previousKeyframe.pixelValue
                         break;
                     case KeyframeType.ExponentialIn:
                         // Simulate exponential with Bezier curve, based on empiric testing
-                        ypos = keyframes.itemAt(i).tmpVal
-                        var prevX = keyframes.itemAt(i-1).tmpPos - offset
-                        var prevY = keyframes.itemAt(i-1).tmpVal
-                        paths.push(cubic.createObject(keyframecanvas, {"x": xpos, "y": ypos, "control1X": prevX + (xpos - prevX) *  1, "control1Y": prevY, "control2X": xpos, "control2Y": ypos - (ypos - prevY) *  0.5}))
+                        ypos = currentKeyframe.pixelValue
+                        prevX = previousKeyframe.pixelPos - offset
+                        prevY = previousKeyframe.pixelValue
+                        cubicTo(ctx, {"x": xpos, "y": ypos, "control1X": prevX + (xpos - prevX) *  1, "control1Y": prevY, "control2X": xpos, "control2Y": ypos - (ypos - prevY) *  0.5})
                         break;
                     case KeyframeType.ExponentialOut:
                         // Simulate exponential with Bezier curve, based on empiric testing
-                        ypos = keyframes.itemAt(i).tmpVal
-                        var prevX = keyframes.itemAt(i-1).tmpPos - offset
-                        var prevY = keyframes.itemAt(i-1).tmpVal
-                        paths.push(cubic.createObject(keyframecanvas, {"x": xpos, "y": ypos, "control1X": prevX, "control1Y": prevY + (ypos - prevY) *  1, "control2X": xpos - (xpos - prevX) *  0.5, "control2Y": ypos}))
+                        ypos = currentKeyframe.pixelValue
+                        prevX = previousKeyframe.pixelPos - offset
+                        prevY = previousKeyframe.pixelValue
+                        cubicTo(ctx, {"x": xpos, "y": ypos, "control1X": prevX, "control1Y": prevY + (ypos - prevY) *  1, "control2X": xpos - (xpos - prevX) *  0.5, "control2Y": ypos})
                         break;
                     case KeyframeType.CircularIn:
                         // Simulate circular with Bezier curve
-                        ypos = keyframes.itemAt(i).tmpVal
-                        var prevX = keyframes.itemAt(i-1).tmpPos - offset
-                        var prevY = keyframes.itemAt(i-1).tmpVal
-                        paths.push(cubic.createObject(keyframecanvas, {"x": xpos, "y": ypos, "control1X": prevX + (xpos - prevX) *  0.5522, "control1Y": prevY, "control2X": xpos, "control2Y": ypos - (ypos - prevY) *  0.5522} ))
+                        ypos = currentKeyframe.pixelValue
+                        prevX = previousKeyframe.pixelPos - offset
+                        prevY = previousKeyframe.pixelValue
+                        cubicTo(ctx, {"x": xpos, "y": ypos, "control1X": prevX + (xpos - prevX) *  0.5522, "control1Y": prevY, "control2X": xpos, "control2Y": ypos - (ypos - prevY) *  0.5522})
                         break;
                     case KeyframeType.CircularOut:
                         // Simulate circular with Bezier curve
-                        ypos = keyframes.itemAt(i).tmpVal
-                        var prevX = keyframes.itemAt(i-1).tmpPos - offset
-                        var prevY = keyframes.itemAt(i-1).tmpVal
-                        paths.push(cubic.createObject(keyframecanvas, {"x": xpos, "y": ypos, "control1X": prevX, "control1Y": prevY + (ypos - prevY) *  0.5522, "control2X": xpos - (xpos - prevX) *  0.5522, "control2Y": ypos} ))
+                        ypos = currentKeyframe.pixelValue
+                        prevX = previousKeyframe.pixelPos - offset
+                        prevY = previousKeyframe.pixelValue
+                        cubicTo(ctx, {"x": xpos, "y": ypos, "control1X": prevX, "control1Y": prevY + (ypos - prevY) *  0.5522, "control2X": xpos - (xpos - prevX) *  0.5522, "control2Y": ypos})
                         break;
                     case KeyframeType.BounceIn:
                         // Simulate bounce with Bezier curve, based on empiric testing
                         // Add 3 control points based on i-1
-                        ypos = keyframes.itemAt(i).tmpVal
-                        var prevX = keyframes.itemAt(i-1).tmpPos - offset
-                        var prevY = keyframes.itemAt(i-1).tmpVal
-                        var step = (xpos - prevX) / 11.
-                        var delta = keyframes.itemAt(i).tmpVal - prevY
+                        ypos = currentKeyframe.pixelValue
+                        prevX = previousKeyframe.pixelPos - offset
+                        prevY = previousKeyframe.pixelValue
+                        step = (xpos - prevX) / 11.
+                        delta = currentKeyframe.pixelValue - prevY
                         // Bounce intervals are in steps, a step is the width / 11
                         // 1st touch down at 1 * step
                         // 2nd touch down at 3 * step
                         // 3rd touch down at 7 * step
                         // last touch is the end keyframe
-                        var lastX = prevX + step / 4
-                        var newX = prevX + step
-                        var newY = prevY + delta / 27
-                        paths.push(cubic.createObject(keyframecanvas, {"x": newX, "y": prevY, "control1X": lastX, "control1Y": prevY, "control2X": newX, "control2Y": newY} ))
+                        lastX = prevX + step / 4
+                        newX = prevX + step
+                        newY = prevY + delta / 27
+                        cubicTo(ctx, {"x": newX, "y": prevY, "control1X": lastX, "control1Y": prevY, "control2X": newX, "control2Y": newY})
                         // Second kf
                         lastX = newX
                         newX = prevX + 3 * step
                         newY = prevY + delta / 9
-                        paths.push(cubic.createObject(keyframecanvas, {"x": newX, "y": prevY, "control1X": lastX, "control1Y": newY, "control2X": newX, "control2Y": newY} ))
+                        cubicTo(ctx, {"x": newX, "y": prevY, "control1X": lastX, "control1Y": newY, "control2X": newX, "control2Y": newY})
                         // Third kf
                         lastX = newX
                         newX = prevX + 7 * step
                         newY = prevY + delta / 3
-                        paths.push(cubic.createObject(keyframecanvas, {"x": newX, "y": prevY, "control1X": lastX, "control1Y": newY, "control2X": newX, "control2Y": newY} ))
+                        cubicTo(ctx, {"x": newX, "y": prevY, "control1X": lastX, "control1Y": newY, "control2X": newX, "control2Y": newY})
                         // Last kf
                         lastX = newX
                         newX = xpos - step
                         newY = prevY + delta / 2
-                        paths.push(cubic.createObject(keyframecanvas, {"x": xpos, "y": ypos, "control1X": lastX, "control1Y": newY, "control2X": newX, "control2Y": ypos} ))
+                        cubicTo(ctx, {"x": xpos, "y": ypos, "control1X": lastX, "control1Y": newY, "control2X": newX, "control2Y": ypos})
                         break;
                     case KeyframeType.BounceOut:
                         // Simulate bounce with Bezier curve, based on empiric testing
                         // Add 3 control points based on i-1
-                        ypos = keyframes.itemAt(i).tmpVal
-                        var prevX = keyframes.itemAt(i-1).tmpPos - offset
-                        var prevY = keyframes.itemAt(i-1).tmpVal
-                        var step = (xpos - prevX) / 11.
-                        var delta = prevY - keyframes.itemAt(i).tmpVal
+                        ypos = currentKeyframe.pixelValue
+                        prevX = previousKeyframe.pixelPos - offset
+                        prevY = previousKeyframe.pixelValue
+                        step = (xpos - prevX) / 11.
+                        delta = prevY - currentKeyframe.pixelValue
                         // Bounce intervals are in steps, a step is the width / 11
                         // 1st touch down at 4 * step
                         // 2nd touch down at 8 * step
                         // 3rd touch down at 10 * step
                         // last touch is the end keyframe
 
-                        var lastX = prevX + step
-                        var newX = prevX + 4 * step
-                        var newY = ypos + delta / 2
-                        paths.push(cubic.createObject(keyframecanvas, {"x": newX, "y": ypos, "control1X": lastX, "control1Y": prevY, "control2X": newX, "control2Y": newY} ))
+                        lastX = prevX + step
+                        newX = prevX + 4 * step
+                        newY = ypos + delta / 2
+                        cubicTo(ctx, {"x": newX, "y": ypos, "control1X": lastX, "control1Y": prevY, "control2X": newX, "control2Y": newY})
                         // Second kf
-                        var lastX = newX
+                        lastX = newX
                         newX = prevX + 8 * step
                         newY = ypos + delta / 3
-                        paths.push(cubic.createObject(keyframecanvas, {"x": newX, "y": ypos, "control1X": lastX, "control1Y": newY, "control2X": newX, "control2Y": newY} ))
+                        cubicTo(ctx, {"x": newX, "y": ypos, "control1X": lastX, "control1Y": newY, "control2X": newX, "control2Y": newY})
                         // Third kf
                         lastX = newX
                         newX = prevX + 10 * step
                         newY = ypos + delta / 9
-                        paths.push(cubic.createObject(keyframecanvas, {"x": newX, "y": ypos, "control1X": lastX, "control1Y": newY, "control2X": newX, "control2Y": newY} ))
+                        cubicTo(ctx, {"x": newX, "y": ypos, "control1X": lastX, "control1Y": newY, "control2X": newX, "control2Y": newY})
                         // Last kf
                         lastX = newX
                         newX = xpos
                         newY = ypos + delta / 27
-                        paths.push(cubic.createObject(keyframecanvas, {"x": xpos, "y": ypos, "control1X": lastX, "control1Y": newY, "control2X": xpos, "control2Y": newY} ))
+                        cubicTo(ctx, {"x": xpos, "y": ypos, "control1X": lastX, "control1Y": newY, "control2X": xpos, "control2Y": newY})
                         break;
                     case KeyframeType.ElasticIn:
                         // Simulate elastic with Bezier curve, based on empiric testing
                         // Add 3 control points based on i-1
-                        ypos = keyframes.itemAt(i).tmpVal
-                        var prevX = keyframes.itemAt(i-1).tmpPos - offset
-                        var prevY = keyframes.itemAt(i-1).tmpVal
-                        var step = xpos - prevX
-                        var delta = keyframes.itemAt(i).tmpVal - prevY
+                        ypos = currentKeyframe.pixelValue
+                        prevX = previousKeyframe.pixelPos - offset
+                        prevY = previousKeyframe.pixelValue
+                        step = xpos - prevX
+                        delta = currentKeyframe.pixelValue - prevY
                         // first half is almost flat
-                        var newX = prevX + step / 2.4
-                        paths.push(compline.createObject(keyframecanvas, {"x": newX, "y": prevY} ))
+                        newX = prevX + step / 2.4
+                        lineTo(ctx, {"x": newX, "y": prevY})
                         // Second kf
-                        var lastX = newX
-                        var newX = newX + step / 6
-                        paths.push(cubic.createObject(keyframecanvas, {"x": newX, "y": prevY, "control1X": lastX + step / 20, "control1Y": prevY - Math.cbrt(delta), "control2X": newX - step / 20, "control2Y": prevY - 2 * Math.cbrt(delta)} ))
+                        lastX = newX
+                        newX = newX + step / 6
+                        cubicTo(ctx, {"x": newX, "y": prevY, "control1X": lastX + step / 20, "control1Y": prevY - Math.cbrt(delta), "control2X": newX - step / 20, "control2Y": prevY - 2 * Math.cbrt(delta)})
                         // Third kf
                         lastX = newX
                         newX = newX + step / 6
-                        var factor = delta < 0 ? -1 : 1
+                        factor = delta < 0 ? -1 : 1
                         delta = Math.abs(delta)
-                        var maximum = factor * Math.sqrt(delta / 2)
-                        paths.push(cubic.createObject(keyframecanvas, {"x": newX, "y": prevY, "control1X": lastX + step / 18, "control1Y": prevY + maximum , "control2X": newX - step / 18, "control2Y": prevY + 3 * maximum} ))
+                        maximum = factor * Math.sqrt(delta / 2)
+                        cubicTo(ctx, {"x": newX, "y": prevY, "control1X": lastX + step / 18, "control1Y": prevY + maximum , "control2X": newX - step / 18, "control2Y": prevY + 3 * maximum})
                         // Last kf
                         lastX = newX
                         maximum = 6 * (ypos - prevY) * Math.pow(2, 10 * ((lastX - prevX) / step - 1))
-                        paths.push(cubic.createObject(keyframecanvas, {"x": xpos, "y": ypos, "control1X": lastX + (xpos - lastX) * 0.6, "control1Y": prevY - maximum, "control2X": xpos - (xpos - lastX) / 6, "control2Y": ypos - maximum} ))
+                        cubicTo(ctx, {"x": xpos, "y": ypos, "control1X": lastX + (xpos - lastX) * 0.6, "control1Y": prevY - maximum, "control2X": xpos - (xpos - lastX) / 6, "control2Y": ypos - maximum})
                         break;
                     case KeyframeType.ElasticOut:
                         // Simulate elastic with Bezier curve, based on empiric testing
                         // Add 3 control points based on i-1
-                        ypos = keyframes.itemAt(i).tmpVal
-                        var prevX = keyframes.itemAt(i-1).tmpPos - offset
-                        var prevY = keyframes.itemAt(i-1).tmpVal
-                        var step = xpos - prevX
-                        var delta = keyframes.itemAt(i).tmpVal - prevY
+                        ypos = previousKeyframe.pixelValue
+                        prevX = previousKeyframe.pixelPos - offset
+                        prevY = previousKeyframe.pixelValue
+                        step = xpos - prevX
+                        delta = previousKeyframe.pixelValue - prevY
 
                         // First kf
-                        var lastX = prevX
-                        var newX = prevX + step / 6
+                        lastX = prevX
+                        newX = prevX + step / 6
                         maximum = 6 * (prevY - ypos) * Math.pow(2, 10 * (.65 - 1))
-                        paths.push(cubic.createObject(keyframecanvas, {"x": newX, "y": ypos, "control1X": lastX + (step / 6) / 6, "control1Y": prevY - maximum, "control2X": newX - (step / 6) * 0.6, "control2Y": ypos - maximum} ))
+                        cubicTo(ctx, {"x": newX, "y": ypos, "control1X": lastX + (step / 6) / 6, "control1Y": prevY - maximum, "control2X": newX - (step / 6) * 0.6, "control2Y": ypos - maximum})
 
                         // Second kf
                         lastX = newX
                         newX = newX + step / 6
-                        var factor = delta < 0 ? -1 : 1
-                        var maximum = factor * Math.sqrt(Math.abs(delta) / 2)
-                        paths.push(cubic.createObject(keyframecanvas, {"x": newX, "y": ypos, "control1X": lastX + step / 18, "control1Y": ypos - 3 * maximum , "control2X": newX - step / 18, "control2Y": ypos - maximum} ))
+                        factor = delta < 0 ? -1 : 1
+                        maximum = factor * Math.sqrt(Math.abs(delta) / 2)
+                        cubicTo(ctx, {"x": newX, "y": ypos, "control1X": lastX + step / 18, "control1Y": ypos - 3 * maximum , "control2X": newX - step / 18, "control2Y": ypos - maximum})
 
                         // Third kf
-                        var lastX = newX
-                        var newX = newX + step / 6
-                        paths.push(cubic.createObject(keyframecanvas, {"x": newX, "y": ypos, "control1X": lastX + step / 20, "control1Y": ypos + 2 * Math.cbrt(delta), "control2X": newX - step / 20, "control2Y": ypos + Math.cbrt(delta)} ))
+                        lastX = newX
+                        newX = newX + step / 6
+                        cubicTo(ctx, {"x": newX, "y": ypos, "control1X": lastX + step / 20, "control1Y": ypos + 2 * Math.cbrt(delta), "control2X": newX - step / 20, "control2Y": ypos + Math.cbrt(delta)})
 
                         // Last half is almost flat
-                        paths.push(compline.createObject(keyframecanvas, {"x": xpos, "y": ypos} ))
+                        lineTo(ctx, {"x": xpos, "y": ypos})
                         break;
                     default:
                         // linear of others
-                        ypos = keyframes.itemAt(i).tmpVal
-                        paths.push(compline.createObject(keyframecanvas, {"x": xpos, "y": ypos} ))
+                        ypos = currentKeyframe.pixelValue
+                        lineTo(ctx, {"x": xpos, "y": ypos})
                         break;
                 }
-                if (xpos > scrollView.width) {
+                if (xpos > keyframeContainer.timelineScrollViewWidth) {
                     break;
                 }
             }
-            paths.push(compline.createObject(keyframecanvas, {"x": keyframecanvas.width, "y": ypos} ))
-            paths.push(compline.createObject(keyframecanvas, {"x": keyframecanvas.width, "y": keyframecanvas.height} ))
-            myPath.pathElements = paths
+            lineTo(ctx, {"x": keyframecanvas.width, "y": ypos})
+            lineTo(ctx, {"x": keyframecanvas.width, "y": keyframecanvas.height})
             ctx.clearRect(0,0, width, height);
-            ctx.path = myPath;
             ctx.closePath()
             ctx.fill()
 
@@ -610,11 +467,11 @@ Rectangle
             for(var i = 0; i < keyframes.count; i++)
             {
                 if (i + 1 < keyframes.count) {
-                    if (keyframes.itemAt(i + 1).tmpPos < offset) {
+                    if (keyframes.itemAt(i + 1).pixelPos < offset) {
                         continue;
                     }
                 }
-                xpos = keyframes.itemAt(i).tmpPos - offset
+                xpos = keyframes.itemAt(i).pixelPos - offset
                 var type = i > 0 ? keyframes.itemAt(i-1).frameType : keyframes.itemAt(i).frameType
                 switch (type) {
                     case KeyframeType.Discrete:
@@ -625,13 +482,13 @@ Rectangle
                     case KeyframeType.CurveSmooth:
                     {
                         // curve
-                        ypos = keyframes.itemAt(i).tmpVal
+                        ypos = keyframes.itemAt(i).pixelValue
                         paths.push(comp.createObject(keyframecanvas, {"x": xpos, "y": ypos} ))
                         break;
                     }
                     default:
                         // linear of others
-                        ypos = keyframes.itemAt(i).tmpVal
+                        ypos = keyframes.itemAt(i).pixelValue
                         paths.push(compline.createObject(keyframecanvas, {"x": xpos, "y": ypos} ))
                         break;
                 }
@@ -648,5 +505,8 @@ Rectangle
             */
 
         }
+    }
+    HoverHandler {
+        id: kfViewHoverHandler
     }
 }
