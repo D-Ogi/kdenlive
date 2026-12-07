@@ -8,14 +8,43 @@ int ScriptApi::scriptCopyClips()
 {
     auto timeline = m_win->getCurrentTimeline();
     if (!timeline || !timeline->controller()) return -1;
-    return timeline->controller()->copyItem();
+    // Own buffer: an agent must not overwrite what the user has on the system clipboard.
+    const auto data = timeline->controller()->getCopyItemData();
+    if (data.first < 0) return -1;
+    m_scriptClipboard = data.second;
+    return data.first;
+}
+
+int ScriptApi::scriptDuplicateClip(int clipId, int trackId, int position)
+{
+    auto timeline = m_win->getCurrentTimeline();
+    if (!timeline || !timeline->model() || !timeline->model()->isClip(clipId)) return -1;
+    if (!scriptIsTrackId(timeline->model(), trackId)) return -1;
+    auto model = timeline->model();
+    QSet<int> before;
+    for (const auto &it : model->m_allClips)
+        before.insert(it.first);
+    const QString copyString = TimelineFunctions::copyClips(model, {clipId}, clipId);
+    if (!TimelineFunctions::pasteClips(model, copyString, trackId, position, i18n("Duplicate clip"), false)) return -1;
+    for (const auto &it : model->m_allClips) {
+        if (!before.contains(it.first)) {
+            // The note lives on the playlist entry and is not part of the copy string
+            const QString note = scriptGetClipNote(clipId);
+            if (!note.isEmpty()) scriptSetClipNote(it.first, note);
+            return it.first;
+        }
+    }
+    return -1;
 }
 
 bool ScriptApi::scriptCutClips()
 {
     auto timeline = m_win->getCurrentTimeline();
     if (!timeline || !timeline->controller()) return false;
-    timeline->controller()->cutItem();
+    const auto data = timeline->controller()->getCopyItemData();
+    if (data.first < 0) return false;
+    m_scriptClipboard = data.second;
+    timeline->controller()->deleteSelectedClips();
     return true;
 }
 
@@ -23,7 +52,9 @@ bool ScriptApi::scriptPasteClips(int position, int trackId)
 {
     auto timeline = m_win->getCurrentTimeline();
     if (!timeline || !timeline->controller()) return false;
-    return timeline->controller()->pasteItem(position, trackId);
+    if (!scriptIsTrackId(timeline->model(), trackId)) return false;
+    if (m_scriptClipboard.isEmpty() || trackId < 0 || position < 0) return false;
+    return TimelineFunctions::pasteClips(timeline->model(), m_scriptClipboard, trackId, position);
 }
 
 QStringList ScriptApi::scriptGetAllClipIds()
@@ -138,9 +169,28 @@ bool ScriptApi::scriptRelinkBinClip(const QString &binId, const QString &newFile
         qWarning() << "scriptRelinkBinClip: clip not found:" << binId;
         return false;
     }
-    clip->setProducerProperty(QStringLiteral("resource"), newFilePath);
-    clip->setProducerProperty(QStringLiteral("kdenlive:originalurl"), newFilePath);
-    clip->reloadProducer(false, false, false);
+    // Same route as Bin::replaceSingleClip (one undoable EditClipCommand, full reload), without its modal dialogs:
+    // a shorter replacement of a clip used in the timeline is refused instead of asking.
+    if (clip->hasLimitedDuration() && clip->isIncludedInTimeline()) {
+        Mlt::Producer replacement(pCore->getProjectProfile(), newFilePath.toUtf8().constData());
+        if (!replacement.is_valid() || replacement.get_length() < int(clip->frameDuration())) {
+            qWarning() << "scriptRelinkBinClip: replacement is invalid or shorter than the clip used in the timeline";
+            return false;
+        }
+    }
+    QMap<QString, QString> oldProps;
+    QMap<QString, QString> newProps;
+    oldProps.insert(QStringLiteral("resource"), clip->url());
+    oldProps.insert(QStringLiteral("kdenlive:originalurl"), clip->url());
+    oldProps.insert(QStringLiteral("kdenlive:clipname"), clip->clipName());
+    oldProps.insert(QStringLiteral("kdenlive:proxy"), clip->getProducerProperty(QStringLiteral("kdenlive:proxy")));
+    oldProps.insert(QStringLiteral("_fullreload"), QStringLiteral("1"));
+    newProps.insert(QStringLiteral("resource"), newFilePath);
+    newProps.insert(QStringLiteral("kdenlive:originalurl"), newFilePath);
+    newProps.insert(QStringLiteral("kdenlive:clipname"), QFileInfo(newFilePath).fileName());
+    newProps.insert(QStringLiteral("kdenlive:proxy"), QStringLiteral("-"));
+    newProps.insert(QStringLiteral("_fullreload"), QStringLiteral("1"));
+    pCore->bin()->slotEditClipCommand(clip->clipId(), oldProps, newProps);
     return true;
 }
 
@@ -303,6 +353,7 @@ bool ScriptApi::scriptDeleteTrack(int trackId)
 {
     auto timeline = m_win->getCurrentTimeline();
     if (!timeline || !timeline->model()) return false;
+    if (!scriptIsTrackId(timeline->model(), trackId)) return false;
     return timeline->model()->requestTrackDeletion(trackId);
 }
 
@@ -310,6 +361,7 @@ bool ScriptApi::scriptInsertSpace(int trackId, int position, int duration, bool 
 {
     auto timeline = m_win->getCurrentTimeline();
     if (!timeline || !timeline->model()) return false;
+    if (!scriptIsTrackId(timeline->model(), trackId)) return false;
     if (duration <= 0) return false;
 
     int targetTrack = allTracks ? -1 : trackId;
@@ -324,6 +376,7 @@ bool ScriptApi::scriptRemoveSpace(int trackId, int position, bool allTracks)
 {
     auto timeline = m_win->getCurrentTimeline();
     if (!timeline || !timeline->model()) return false;
+    if (!scriptIsTrackId(timeline->model(), trackId)) return false;
     return TimelineFunctions::requestDeleteBlankAt(timeline->model(), trackId, position, allTracks);
 }
 
@@ -331,6 +384,7 @@ int ScriptApi::scriptInsertClip(const QString &binClipId, int trackId, int posit
 {
     auto timeline = m_win->getCurrentTimeline();
     if (!timeline || !timeline->model()) return -1;
+    if (!scriptIsTrackId(timeline->model(), trackId)) return -1;
 
     int newClipId = -1;
     bool success = timeline->model()->requestClipInsertion(binClipId, trackId, position, newClipId,
@@ -346,6 +400,7 @@ QVariantList ScriptApi::scriptInsertClipsSequentially(const QStringList &binClip
     QVariantList result;
     auto timeline = m_win->getCurrentTimeline();
     if (!timeline || !timeline->model()) return result;
+    if (!scriptIsTrackId(timeline->model(), trackId)) return result;
 
     int position = startPosition;
     for (const QString &binId : binClipIds) {
@@ -367,6 +422,8 @@ bool ScriptApi::scriptMoveClip(int clipId, int trackId, int position)
 {
     auto timeline = m_win->getCurrentTimeline();
     if (!timeline || !timeline->model()) return false;
+    if (!scriptIsClipId(timeline->model(), clipId)) return false;
+    if (!scriptIsTrackId(timeline->model(), trackId)) return false;
 
     return timeline->model()->requestClipMove(clipId, trackId, position,
                                               true,  // moveMirrorTracks
@@ -378,6 +435,7 @@ int ScriptApi::scriptResizeClip(int clipId, int newDuration, bool fromRight)
 {
     auto timeline = m_win->getCurrentTimeline();
     if (!timeline || !timeline->model()) return -1;
+    if (!scriptIsClipId(timeline->model(), clipId)) return -1;
 
     return timeline->model()->requestItemResize(clipId, newDuration, fromRight, true);
 }
@@ -386,6 +444,7 @@ bool ScriptApi::scriptDeleteTimelineClip(int clipId)
 {
     auto timeline = m_win->getCurrentTimeline();
     if (!timeline || !timeline->model()) return false;
+    if (!scriptIsClipId(timeline->model(), clipId)) return false;
 
     return timeline->model()->requestItemDeletion(clipId, true);
 }
@@ -395,6 +454,7 @@ QVariantList ScriptApi::scriptGetClipsOnTrack(int trackId)
     QVariantList result;
     auto timeline = m_win->getCurrentTimeline();
     if (!timeline || !timeline->model()) return result;
+    if (!scriptIsTrackId(timeline->model(), trackId)) return result;
 
     auto model = timeline->model();
     // Get all clips in range [0, max) on m_win track
@@ -481,6 +541,7 @@ bool ScriptApi::scriptCutClip(int clipId, int position)
 {
     auto timeline = m_win->getCurrentTimeline();
     if (!timeline || !timeline->model()) return false;
+    if (!scriptIsClipId(timeline->model(), clipId)) return false;
 
     return TimelineFunctions::requestClipCut(timeline->model(), clipId, position);
 }
@@ -655,6 +716,7 @@ bool ScriptApi::scriptSetTrackMute(int trackId, bool mute)
 {
     auto timeline = m_win->getCurrentTimeline();
     if (!timeline || !timeline->model()) return false;
+    if (!scriptIsTrackId(timeline->model(), trackId)) return false;
 
     auto model = timeline->model();
     int currentHide = model->getTrackProperty(trackId, QStringLiteral("hide")).toInt();
@@ -672,6 +734,7 @@ bool ScriptApi::scriptGetTrackMute(int trackId)
 {
     auto timeline = m_win->getCurrentTimeline();
     if (!timeline || !timeline->model()) return false;
+    if (!scriptIsTrackId(timeline->model(), trackId)) return false;
     return timeline->model()->getTrackProperty(trackId, QStringLiteral("hide")).toInt() & 2;
 }
 
@@ -679,6 +742,7 @@ bool ScriptApi::scriptSetTrackLocked(int trackId, bool locked)
 {
     auto timeline = m_win->getCurrentTimeline();
     if (!timeline || !timeline->model()) return false;
+    if (!scriptIsTrackId(timeline->model(), trackId)) return false;
     timeline->model()->setTrackLockedState(trackId, locked);
     return true;
 }
@@ -687,6 +751,7 @@ bool ScriptApi::scriptGetTrackLocked(int trackId)
 {
     auto timeline = m_win->getCurrentTimeline();
     if (!timeline || !timeline->model()) return false;
+    if (!scriptIsTrackId(timeline->model(), trackId)) return false;
     return timeline->model()->trackIsLocked(trackId);
 }
 
@@ -694,6 +759,7 @@ bool ScriptApi::scriptSetTrackHidden(int trackId, bool hidden)
 {
     auto timeline = m_win->getCurrentTimeline();
     if (!timeline || !timeline->model()) return false;
+    if (!scriptIsTrackId(timeline->model(), trackId)) return false;
 
     auto model = timeline->model();
     int currentHide = model->getTrackProperty(trackId, QStringLiteral("hide")).toInt();
@@ -711,6 +777,7 @@ bool ScriptApi::scriptGetTrackHidden(int trackId)
 {
     auto timeline = m_win->getCurrentTimeline();
     if (!timeline || !timeline->model()) return false;
+    if (!scriptIsTrackId(timeline->model(), trackId)) return false;
     return timeline->model()->getTrackProperty(trackId, QStringLiteral("hide")).toInt() & 1;
 }
 
@@ -718,6 +785,7 @@ QString ScriptApi::scriptGetTrackName(int trackId)
 {
     auto timeline = m_win->getCurrentTimeline();
     if (!timeline || !timeline->model()) return QString();
+    if (!scriptIsTrackId(timeline->model(), trackId)) return QString();
     return timeline->model()->getTrackProperty(trackId, QStringLiteral("kdenlive:track_name")).toString();
 }
 
@@ -725,6 +793,7 @@ bool ScriptApi::scriptSetTrackName(int trackId, const QString &name)
 {
     auto timeline = m_win->getCurrentTimeline();
     if (!timeline || !timeline->model()) return false;
+    if (!scriptIsTrackId(timeline->model(), trackId)) return false;
     timeline->model()->setTrackProperty(trackId, QStringLiteral("kdenlive:track_name"), name);
     return true;
 }
@@ -751,6 +820,7 @@ bool ScriptApi::scriptGetTrackSolo(int trackId)
 {
     auto timeline = m_win->getCurrentTimeline();
     if (!timeline || !timeline->model()) return false;
+    if (!scriptIsTrackId(timeline->model(), trackId)) return false;
     // Solo = all other audio tracks muted, m_win one not
     // Check via track property
     return timeline->model()->getTrackProperty(trackId, QStringLiteral("kdenlive:solo")).toInt() != 0;
@@ -760,6 +830,7 @@ bool ScriptApi::scriptSetTrackSolo(int trackId, bool solo)
 {
     auto timeline = m_win->getCurrentTimeline();
     if (!timeline || !timeline->model()) return false;
+    if (!scriptIsTrackId(timeline->model(), trackId)) return false;
     // TODO: Verify kdenlive:solo property exists in TimelineModel
     timeline->model()->setTrackProperty(trackId, QStringLiteral("kdenlive:solo"), solo ? QStringLiteral("1") : QStringLiteral("0"));
     return true;
@@ -994,6 +1065,7 @@ bool ScriptApi::scriptUngroupClips(int itemId)
 {
     auto timeline = m_win->getCurrentTimeline();
     if (!timeline || !timeline->model()) return false;
+    if (!scriptIsItemId(timeline->model(), itemId)) return false;
     if (!timeline->model()->isInGroup(itemId)) return false;
 
     return timeline->model()->requestClipUngroup(itemId, true);
@@ -1004,6 +1076,7 @@ QVariantMap ScriptApi::scriptGetGroupInfo(int itemId)
     QVariantMap result;
     auto timeline = m_win->getCurrentTimeline();
     if (!timeline || !timeline->model()) return result;
+    if (!scriptIsItemId(timeline->model(), itemId)) return result;
 
     auto model = timeline->model();
 
@@ -1050,6 +1123,7 @@ bool ScriptApi::scriptRemoveFromGroup(int itemId)
 {
     auto timeline = m_win->getCurrentTimeline();
     if (!timeline || !timeline->model()) return false;
+    if (!scriptIsItemId(timeline->model(), itemId)) return false;
     if (!timeline->model()->isInGroup(itemId)) return false;
 
     return timeline->model()->requestRemoveFromGroup(itemId, true);

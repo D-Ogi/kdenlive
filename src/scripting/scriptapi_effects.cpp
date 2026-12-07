@@ -28,6 +28,8 @@ bool ScriptApi::scriptAddMixOfType(int clipIdA, int clipIdB, int durationFrames,
     if (!TransitionsRepository::get()->exists(transitionId)) return false;
     auto timeline = m_win->getCurrentTimeline();
     if (!timeline || !timeline->model()) return false;
+    if (!scriptIsClipId(timeline->model(), clipIdA)) return false;
+    if (!scriptIsClipId(timeline->model(), clipIdB)) return false;
 
     // Use the mix request — Kdenlive creates same-track mixes via the second clip
     int trackId = timeline->model()->getClipTrackId(clipIdB);
@@ -48,6 +50,7 @@ int ScriptApi::scriptAddComposition(const QString &transitionId, int trackId, in
 {
     auto timeline = m_win->getCurrentTimeline();
     if (!timeline || !timeline->model()) return -1;
+    if (!scriptIsTrackId(timeline->model(), trackId)) return -1;
 
     int newId = -1;
     bool success = timeline->model()->requestCompositionInsertion(transitionId, trackId, position, duration, nullptr, newId, true);
@@ -100,6 +103,19 @@ QVariantMap ScriptApi::scriptGetMixParams(int clipId)
         result[QStringLiteral("mixIn")] = mixInOut.first;
         result[QStringLiteral("mixOut")] = mixInOut.second;
         result[QStringLiteral("mixCut")] = mixCut;
+        auto track = model->getTrackById(trackId);
+        if (track) {
+            auto mix = track->mixModel(clipId);
+            if (mix) {
+                result[QStringLiteral("type")] = mix->getAssetId();
+                QVariantMap params;
+                const auto all = mix->getAllParameters();
+                for (const auto &pr : all) {
+                    params[pr.first] = pr.second.toString();
+                }
+                result[QStringLiteral("params")] = params;
+            }
+        }
     }
 
     return result;
@@ -169,6 +185,7 @@ bool ScriptApi::scriptMoveComposition(int compoId, int trackId, int position)
 {
     auto timeline = m_win->getCurrentTimeline();
     if (!timeline || !timeline->model()) return false;
+    if (!scriptIsTrackId(timeline->model(), trackId)) return false;
     if (!timeline->model()->isComposition(compoId)) return false;
     return timeline->model()->requestCompositionMove(compoId, trackId, position, true, true);
 }

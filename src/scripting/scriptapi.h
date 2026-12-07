@@ -172,6 +172,8 @@ public Q_SLOTS:
     Q_SCRIPTABLE int scriptCopyClips();
     Q_SCRIPTABLE bool scriptCutClips();
     Q_SCRIPTABLE bool scriptPasteClips(int position, int trackId);
+    /** Copy of a clip (same producer, effects, note) at a position on a track, without selection or clipboard. Returns the new clip id or -1. */
+    Q_SCRIPTABLE int scriptDuplicateClip(int clipId, int trackId, int position);
     Q_SCRIPTABLE void scriptSeek(int frame);
     Q_SCRIPTABLE int scriptGetPosition();
     Q_SCRIPTABLE void scriptPlay();
@@ -235,4 +237,6 @@ public Q_SLOTS:
 private:
     MainWindow *m_win;
     int m_undoGroupDepth{0};
+    /// Clip buffer of scriptCopyClips/scriptCutClips: the system clipboard is never touched.
+    QString m_scriptClipboard;
 };

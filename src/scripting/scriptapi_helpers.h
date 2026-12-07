@@ -7,6 +7,7 @@
 #include "assets/keyframes/model/keyframemodellist.hpp"
 #include "assets/model/assetparametermodel.hpp"
 #include "audiomixer/mixermanager.hpp"
+#include "bin/bin.h"
 #include "bin/bincommands.h"
 #include "bin/clipcreator.hpp"
 #include "bin/generators/generators.h"
@@ -60,6 +61,20 @@
 #include "dialogs/timeremap.h"
 #include "effects/effectsrepository.hpp"
 #include "filefilter.h"
+
+/** @brief Id checks for slots: an invalid id makes the timeline model throw (std::out_of_range) and kills the program. */
+inline bool scriptIsClipId(const std::shared_ptr<TimelineItemModel> &m, int id)
+{
+    return m && id >= 0 && m->isClip(id);
+}
+inline bool scriptIsTrackId(const std::shared_ptr<TimelineItemModel> &m, int id)
+{
+    return m && id >= 0 && m->isTrack(id);
+}
+inline bool scriptIsItemId(const std::shared_ptr<TimelineItemModel> &m, int id)
+{
+    return m && id >= 0 && (m->isClip(id) || m->isComposition(id));
+}
 
 /**
  * @brief Change a parameter the way the UI does: one entry on the undo stack, model and panel notified.
@@ -308,6 +323,28 @@ static inline void applyStyleOverrides(SubtitleStyle &style, const QStringList &
         else if (k == QLatin1String("marginV"))
             style.setMarginV(v.toInt());
     }
+}
+
+/** @brief Change bin clip producer properties and reload it, undoable (old values are restored by undo). */
+inline void scriptSetBinPropsUndoable(const QString &binId, const QStringList &names, const QStringList &values, const QString &label)
+{
+    auto clip = pCore->projectItemModel()->getClipByBinID(binId);
+    if (!clip) return;
+    QStringList old;
+    for (const QString &n : names)
+        old << clip->getProducerProperty(n);
+    auto apply = [binId, names](const QStringList &vals) {
+        auto c = pCore->projectItemModel()->getClipByBinID(binId);
+        if (!c) return false;
+        for (int i = 0; i < names.size(); ++i)
+            c->setProducerProperty(names.at(i), vals.at(i));
+        c->reloadProducer(false, false, false);
+        return true;
+    };
+    Fun undo = [apply, old]() { return apply(old); };
+    Fun redo = [apply, values]() { return apply(values); };
+    redo();
+    pCore->pushUndo(undo, redo, label);
 }
 
 /** @brief Several undo entries made by one script call become one step (RAII). */

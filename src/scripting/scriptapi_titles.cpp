@@ -45,7 +45,6 @@ bool ScriptApi::scriptSetTitleXml(const QString &binId, const QString &newXml)
         xml = QString::fromUtf8(decoded);
     }
 
-    clip->setProducerProperty(QStringLiteral("xmldata"), xml);
-    clip->reloadProducer(false, false, false);
+    scriptSetBinPropsUndoable(binId, {QStringLiteral("xmldata")}, {xml}, i18n("Edit title"));
     return true;
 }

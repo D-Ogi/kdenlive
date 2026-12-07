@@ -199,13 +199,26 @@ bool ScriptApi::scriptSetTimeRemap(int clipId, const QString &timeMap, int pitch
     auto clip = timeline->model()->getClipPtr(clipId);
     if (!clip || !clip->hasTimeRemap()) return false;
 
-    if (!timeMap.isEmpty()) {
-        clip->setRemapValue(QStringLiteral("time_map"), timeMap);
-    }
-    clip->setRemapValue(QStringLiteral("pitch"), QString::number(pitch));
-    if (!imageMode.isEmpty()) {
-        clip->setRemapValue(QStringLiteral("image_mode"), imageMode);
-    }
+    const QMap<QString, QString> oldVals = clip->getRemapValues();
+    QMap<QString, QString> newVals = oldVals;
+    if (!timeMap.isEmpty()) newVals[QStringLiteral("time_map")] = timeMap;
+    newVals[QStringLiteral("pitch")] = QString::number(pitch);
+    if (!imageMode.isEmpty()) newVals[QStringLiteral("image_mode")] = imageMode;
+    auto model = timeline->model();
+    auto apply = [model, clipId](const QMap<QString, QString> &vals) {
+        if (!model->isClip(clipId)) return false;
+        auto c = model->getClipPtr(clipId);
+        for (auto it = vals.constBegin(); it != vals.constEnd(); ++it) {
+            if (it.key() == QLatin1String("time_map") || it.key() == QLatin1String("pitch") || it.key() == QLatin1String("image_mode")) {
+                c->setRemapValue(it.key(), it.value());
+            }
+        }
+        return true;
+    };
+    Fun undo = [apply, oldVals]() { return apply(oldVals); };
+    Fun redo = [apply, newVals]() { return apply(newVals); };
+    redo();
+    pCore->pushUndo(undo, redo, i18n("Edit time remap"));
     return true;
 }
 
