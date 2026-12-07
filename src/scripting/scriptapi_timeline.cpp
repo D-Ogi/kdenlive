@@ -5,6 +5,18 @@
 #include "scriptapi_helpers.h"
 #include "timeline2/model/groupsmodel.hpp"
 
+namespace {
+// A colour clip's path is its MLT resource made absolute against the project folder ("<folder>/0x112233ff"):
+// give the resource itself, which is the colour.
+QString scriptClipUrl(const std::shared_ptr<ProjectClip> &clip)
+{
+    if (clip->clipType() == ClipType::Color) {
+        return clip->getProducerProperty(QStringLiteral("resource"));
+    }
+    return clip->clipUrl();
+}
+} // namespace
+
 int ScriptApi::scriptCopyClips()
 {
     auto timeline = m_win->getCurrentTimeline();
@@ -119,7 +131,7 @@ QVariantMap ScriptApi::scriptGetClipProperties(const QString &binId)
     // write lock and waits for the main event loop.
     props[QStringLiteral("name")] = clip->getData(AbstractProjectItem::DataName);
     props[QStringLiteral("type")] = clip->getData(AbstractProjectItem::ClipType);
-    props[QStringLiteral("url")] = clip->clipUrl();
+    props[QStringLiteral("url")] = scriptClipUrl(clip);
     props[QStringLiteral("id")] = binId;
 
     // Duration: convert cached timecode string to frames.
@@ -235,7 +247,7 @@ QVariantMap ScriptApi::scriptGetClipMetadata(const QString &binId)
     meta[QStringLiteral("id")] = binId;
     meta[QStringLiteral("name")] = clip->getData(AbstractProjectItem::DataName);
     meta[QStringLiteral("type")] = clip->getData(AbstractProjectItem::ClipType);
-    meta[QStringLiteral("url")] = clip->clipUrl();
+    meta[QStringLiteral("url")] = scriptClipUrl(clip);
 
     // File info
     QFileInfo fileInfo(clip->clipUrl());
@@ -497,7 +509,7 @@ QVariantList ScriptApi::scriptGetClipsOnTrack(int trackId)
         }
         auto clip = pCore->projectItemModel()->getClipByBinID(binId);
         if (clip) {
-            info[QStringLiteral("url")] = clip->clipUrl();
+            info[QStringLiteral("url")] = scriptClipUrl(clip);
         }
         result.append(info);
     }
@@ -529,7 +541,7 @@ QVariantMap ScriptApi::scriptGetTimelineClipInfo(int clipId)
     }
     auto clip = pCore->projectItemModel()->getClipByBinID(binId);
     if (clip) {
-        info[QStringLiteral("url")] = clip->clipUrl();
+        info[QStringLiteral("url")] = scriptClipUrl(clip);
         info[QStringLiteral("maxDuration")] = (int)clip->frameDuration();
     }
     return info;
