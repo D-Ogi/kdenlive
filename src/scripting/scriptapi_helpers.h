@@ -228,38 +228,20 @@ static inline std::shared_ptr<KeyframeModelList> getEffectKeyframeModelAt(const 
     return effect->getKeyframeModel();
 }
 
+// The scripting name of an MLT keyframe type: the MLT name without "mlt_keyframe_", except smooth_natural, which
+// is "smooth" (Kdenlive's "Smooth"); mlt_keyframe_smooth is "smooth_loose" (Kdenlive's "Smooth (deprecated)").
 static inline QString keyframeTypeName(int type)
 {
-    switch (type) {
-    case mlt_keyframe_linear:
-        return QStringLiteral("linear");
-    case mlt_keyframe_discrete:
-        return QStringLiteral("discrete");
-    case mlt_keyframe_smooth_natural:
-        return QStringLiteral("smooth");
-    case mlt_keyframe_bounce_in:
-        return QStringLiteral("bounce_in");
-    case mlt_keyframe_bounce_out:
-        return QStringLiteral("bounce_out");
-    case mlt_keyframe_cubic_in:
-        return QStringLiteral("cubic_in");
-    case mlt_keyframe_cubic_out:
-        return QStringLiteral("cubic_out");
-    case mlt_keyframe_exponential_in:
-        return QStringLiteral("exponential_in");
-    case mlt_keyframe_exponential_out:
-        return QStringLiteral("exponential_out");
-    case mlt_keyframe_circular_in:
-        return QStringLiteral("circular_in");
-    case mlt_keyframe_circular_out:
-        return QStringLiteral("circular_out");
-    case mlt_keyframe_elastic_in:
-        return QStringLiteral("elastic_in");
-    case mlt_keyframe_elastic_out:
-        return QStringLiteral("elastic_out");
-    default:
-        return QStringLiteral("linear");
-    }
+    static const char *const names[] = {"discrete",         "linear",          "smooth_loose",       "smooth",       "smooth_tight",
+                                        "sinusoidal_in",    "sinusoidal_out",  "sinusoidal_in_out",  "quadratic_in", "quadratic_out",
+                                        "quadratic_in_out", "cubic_in",        "cubic_out",          "cubic_in_out", "quartic_in",
+                                        "quartic_out",      "quartic_in_out",  "quintic_in",         "quintic_out",  "quintic_in_out",
+                                        "exponential_in",   "exponential_out", "exponential_in_out", "circular_in",  "circular_out",
+                                        "circular_in_out",  "back_in",         "back_out",           "back_in_out",  "elastic_in",
+                                        "elastic_out",      "elastic_in_out",  "bounce_in",          "bounce_out",   "bounce_in_out"};
+    static_assert(sizeof(names) / sizeof(names[0]) == mlt_keyframe_bounce_in_out + 1, "one name per MLT keyframe type");
+    if (type < 0 || type > mlt_keyframe_bounce_in_out) return QStringLiteral("linear");
+    return QString::fromLatin1(names[type]);
 }
 
 static inline std::pair<std::shared_ptr<KeyframeModelList>, KeyframeModel *> getEffectKeyframeByParam(const std::shared_ptr<EffectStackModel> &stack,

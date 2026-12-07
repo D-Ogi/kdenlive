@@ -226,7 +226,29 @@ enum KeyframeEnum {
     CircularIn = mlt_keyframe_circular_in,
     CircularOut = mlt_keyframe_circular_out,
     ElasticIn = mlt_keyframe_elastic_in,
-    ElasticOut = mlt_keyframe_elastic_out
+    ElasticOut = mlt_keyframe_elastic_out,
+    // the other MLT interpolations, so that a value written by a script or another tool keeps its type
+    CurveTight = mlt_keyframe_smooth_tight,
+    SineIn = mlt_keyframe_sinusoidal_in,
+    SineOut = mlt_keyframe_sinusoidal_out,
+    SineInOut = mlt_keyframe_sinusoidal_in_out,
+    QuadraticIn = mlt_keyframe_quadratic_in,
+    QuadraticOut = mlt_keyframe_quadratic_out,
+    QuadraticInOut = mlt_keyframe_quadratic_in_out,
+    CubicInOut = mlt_keyframe_cubic_in_out,
+    QuarticIn = mlt_keyframe_quartic_in,
+    QuarticOut = mlt_keyframe_quartic_out,
+    QuarticInOut = mlt_keyframe_quartic_in_out,
+    QuinticIn = mlt_keyframe_quintic_in,
+    QuinticOut = mlt_keyframe_quintic_out,
+    QuinticInOut = mlt_keyframe_quintic_in_out,
+    ExponentialInOut = mlt_keyframe_exponential_in_out,
+    CircularInOut = mlt_keyframe_circular_in_out,
+    BackIn = mlt_keyframe_back_in,
+    BackOut = mlt_keyframe_back_out,
+    BackInOut = mlt_keyframe_back_in_out,
+    ElasticInOut = mlt_keyframe_elastic_in_out,
+    BounceInOut = mlt_keyframe_bounce_in_out
 };
 Q_ENUM_NS(KeyframeEnum)
 } // namespace KeyframeType

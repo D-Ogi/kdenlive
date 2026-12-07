@@ -115,6 +115,27 @@ void KeyframeModel::initKeyframeTypes()
         {KeyframeType::ElasticIn, i18n("Elastic In")},
         {KeyframeType::ElasticOut, i18n("Elastic Out")},
         {KeyframeType::Curve, i18n("Smooth (deprecated)")},
+        {KeyframeType::CurveTight, i18n("Smooth (tight)")},
+        {KeyframeType::SineIn, i18n("Sine In")},
+        {KeyframeType::SineOut, i18n("Sine Out")},
+        {KeyframeType::SineInOut, i18n("Sine In-Out")},
+        {KeyframeType::QuadraticIn, i18n("Quadratic In")},
+        {KeyframeType::QuadraticOut, i18n("Quadratic Out")},
+        {KeyframeType::QuadraticInOut, i18n("Quadratic In-Out")},
+        {KeyframeType::CubicInOut, i18n("Cubic In-Out")},
+        {KeyframeType::QuarticIn, i18n("Quartic In")},
+        {KeyframeType::QuarticOut, i18n("Quartic Out")},
+        {KeyframeType::QuarticInOut, i18n("Quartic In-Out")},
+        {KeyframeType::QuinticIn, i18n("Quintic In")},
+        {KeyframeType::QuinticOut, i18n("Quintic Out")},
+        {KeyframeType::QuinticInOut, i18n("Quintic In-Out")},
+        {KeyframeType::ExponentialInOut, i18n("Exponential In-Out")},
+        {KeyframeType::CircularInOut, i18n("Circular In-Out")},
+        {KeyframeType::BackIn, i18n("Back In")},
+        {KeyframeType::BackOut, i18n("Back Out")},
+        {KeyframeType::BackInOut, i18n("Back In-Out")},
+        {KeyframeType::ElasticInOut, i18n("Elastic In-Out")},
+        {KeyframeType::BounceInOut, i18n("Bounce In-Out")},
     };
 }
 
@@ -708,38 +729,11 @@ bool KeyframeModel::updateKeyframe(GenTime pos, QVariant value, bool logUndo)
 // static
 KeyframeType::KeyframeEnum KeyframeModel::convertFromMltType(mlt_keyframe_type type)
 {
-    switch (type) {
-    case mlt_keyframe_linear:
-        return KeyframeType::Linear;
-    case mlt_keyframe_discrete:
-        return KeyframeType::Discrete;
-    case mlt_keyframe_smooth_natural:
-        return KeyframeType::CurveSmooth;
-    case mlt_keyframe_bounce_in:
-        return KeyframeType::BounceIn;
-    case mlt_keyframe_bounce_out:
-        return KeyframeType::BounceOut;
-    case mlt_keyframe_cubic_in:
-        return KeyframeType::CubicIn;
-    case mlt_keyframe_cubic_out:
-        return KeyframeType::CubicOut;
-    case mlt_keyframe_exponential_in:
-        return KeyframeType::ExponentialIn;
-    case mlt_keyframe_exponential_out:
-        return KeyframeType::ExponentialOut;
-    case mlt_keyframe_circular_in:
-        return KeyframeType::CircularIn;
-    case mlt_keyframe_circular_out:
-        return KeyframeType::CircularOut;
-    case mlt_keyframe_elastic_in:
-        return KeyframeType::ElasticIn;
-    case mlt_keyframe_elastic_out:
-        return KeyframeType::ElasticOut;
-    case mlt_keyframe_smooth:
-        return KeyframeType::Curve;
-    default:
-        return KeyframeType::Linear;
+    // KeyframeEnum has one value per MLT interpolation, with the same number
+    if (type >= mlt_keyframe_discrete && type <= mlt_keyframe_bounce_in_out) {
+        return static_cast<KeyframeType::KeyframeEnum>(type);
     }
+    return KeyframeType::Linear;
 }
 
 bool KeyframeModel::updateKeyframeType(GenTime pos, int type, Fun &undo, Fun &redo)
