@@ -40,8 +40,21 @@ bool ScriptApi::scriptAddMixOfType(int clipIdA, int clipIdB, int durationFrames,
 
     Fun undo = []() { return true; };
     Fun redo = []() { return true; };
-    bool success = timeline->model()->requestClipMix(transitionId, clipIds, mixDurations, trackId, posB, true, true, true, undo, redo, false);
+    auto model = timeline->model();
+    // The grouped parts (the sound of a video clip, or the picture of its sound), read before the mix
+    const int partnerA = model->getClipSplitPartner(clipIdA);
+    const int partnerB = model->getClipSplitPartner(clipIdB);
+    bool success = model->requestClipMix(transitionId, clipIds, mixDurations, trackId, posB, true, true, true, undo, redo, false);
     if (success) {
+        // As Kdenlive's own mix action (TimelineModel::mixClip): the grouped parts of the two clips are mixed too
+        // (on a sound track the mix is the audio "mix"), in the same undo step. Without this, two clips with
+        // sound got a picture mix while their sound parts stayed cut. A part that cannot be mixed (not next
+        // to each other on one track, not enough frames) leaves the picture mix as it is, as the action does.
+        if (partnerA > -1 && partnerB > -1 && model->getClipTrackId(partnerA) == model->getClipTrackId(partnerB) &&
+            model->getClipPosition(partnerA) + model->getClipPlaytime(partnerA) == model->getClipPosition(partnerB)) {
+            model->requestClipMix(transitionId, {partnerA, partnerB}, mixDurations, model->getClipTrackId(partnerB), model->getClipPosition(partnerB), true,
+                                  true, true, undo, redo, false);
+        }
         pCore->pushUndo(undo, redo, i18n("Add mix"));
     }
     return success;
