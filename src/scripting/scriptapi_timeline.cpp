@@ -3,6 +3,7 @@
 
 #include "scriptapi.h"
 #include "scriptapi_helpers.h"
+#include "timeline2/model/groupsmodel.hpp"
 
 int ScriptApi::scriptCopyClips()
 {
@@ -425,10 +426,31 @@ bool ScriptApi::scriptMoveClip(int clipId, int trackId, int position)
     if (!scriptIsClipId(timeline->model(), clipId)) return false;
     if (!scriptIsTrackId(timeline->model(), trackId)) return false;
 
-    return timeline->model()->requestClipMove(clipId, trackId, position,
+    auto model = timeline->model();
+    // Live finding (26.12 fork): a move on V1 resets the source in point of a slipped clip to 0 (on V2 it is kept).
+    // Remember the in points of the clip and of its group and restore them inside the same undo step.
+    std::unordered_set<int> affected{clipId};
+    if (model->m_groups->isInGroup(clipId)) {
+        affected = model->m_groups->getLeaves(model->m_groups->getRootId(clipId));
+    }
+    QMap<int, int> inBefore;
+    for (int id : affected) {
+        if (model->isClip(id)) inBefore.insert(id, model->getClipIn(id));
+    }
+    ScriptMacro macro(m_win, i18n("Move clip"));
+    const bool moved = model->requestClipMove(clipId, trackId, position,
                                               true,  // moveMirrorTracks
                                               true,  // updateView
                                               true); // logUndo
+    if (moved) {
+        for (auto it = inBefore.constBegin(); it != inBefore.constEnd(); ++it) {
+            const int now = model->getClipIn(it.key());
+            if (now != it.value()) {
+                model->requestClipSlip(it.key(), now - it.value(), true, true);
+            }
+        }
+    }
+    return moved;
 }
 
 int ScriptApi::scriptResizeClip(int clipId, int newDuration, bool fromRight)
@@ -516,25 +538,15 @@ QVariantMap ScriptApi::scriptGetTimelineClipInfo(int clipId)
 bool ScriptApi::scriptSlipClip(int clipId, int offset)
 {
     auto timeline = m_win->getCurrentTimeline();
-    if (!timeline || !timeline->controller()) return false;
+    if (!timeline || !timeline->model()) return false;
     auto model = timeline->model();
-    if (!model || !model->isClip(clipId)) return false;
-
-    // Save and replace selection
-    QList<int> prevSel = timeline->controller()->selection();
-    timeline->controller()->selectItems({clipId});
-
-    // Perform slip
-    model->requestSlipSelection(offset, true);
-
-    // Restore selection
-    if (prevSel.isEmpty()) {
-        timeline->controller()->selectItems(QList<int>());
-    } else {
-        timeline->controller()->selectItems(prevSel);
-    }
-
-    return true;
+    if (!scriptIsClipId(model, clipId)) return false;
+    if (offset == 0) return true;
+    // Direct model call (one undo step, a clip in a group slips with its group, like the slip tool). The old way
+    // selected the clip through the controller and slipped the selection; the selection is not updated synchronously.
+    // The model moves the in point BACKWARD for a positive offset (slip tool dragged to the right); the API promises
+    // "positive = source window moves forward (later in the source)", so the sign is inverted here.
+    return model->requestClipSlip(clipId, -offset, true, false) == -offset;
 }
 
 bool ScriptApi::scriptCutClip(int clipId, int position)

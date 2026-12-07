@@ -4,6 +4,7 @@
 #include "effects/effectsrepository.hpp"
 #include "scriptapi.h"
 #include "scriptapi_helpers.h"
+#include "timeline2/model/groupsmodel.hpp"
 
 bool ScriptApi::scriptAddMix(int clipIdA, int clipIdB, int durationFrames)
 {
@@ -407,7 +408,31 @@ bool ScriptApi::scriptSetClipSpeed(int clipId, double speed, bool pitchCompensat
     if (!timeline || !timeline->model()) return false;
     if (!timeline->model()->isClip(clipId)) return false;
     // speed is percentage: 100=normal, 50=half, 200=double
-    return timeline->model()->requestClipTimeWarp(clipId, speed, pitchCompensate, true);
+    auto model = timeline->model();
+    // Live finding (26.12 fork): after a speed change the in point of a slipped clip reads 0 instead of
+    // in * oldSpeed / newSpeed (the source window is lost). Restore it in the same undo step, for the clip and its group.
+    const double oldSpeed = model->getClipSpeed(clipId);
+    std::unordered_set<int> affected{clipId};
+    if (model->m_groups->isInGroup(clipId)) {
+        affected = model->m_groups->getLeaves(model->m_groups->getRootId(clipId));
+    }
+    QMap<int, int> wantIn;
+    for (int id : affected) {
+        if (model->isClip(id)) {
+            const double from = qFuzzyIsNull(oldSpeed) ? 1. : std::abs(oldSpeed);
+            wantIn.insert(id, int(qRound64(double(model->getClipIn(id)) * from / std::abs(speed / 100.))));
+        }
+    }
+    ScriptMacro macro(m_win, i18n("Change clip speed"));
+    if (!model->requestClipTimeWarp(clipId, speed, pitchCompensate, true)) return false;
+    for (auto it = wantIn.constBegin(); it != wantIn.constEnd(); ++it) {
+        if (!model->isClip(it.key())) continue;
+        const int now = model->getClipIn(it.key());
+        if (now != it.value()) {
+            model->requestClipSlip(it.key(), now - it.value(), true, true);
+        }
+    }
+    return true;
 }
 
 // TODO: Verify that getClipEffectStackModel + qtblend approach matches
