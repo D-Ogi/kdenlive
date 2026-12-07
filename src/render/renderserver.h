@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <QDateTime>
 #include <QJsonObject>
 #include <QLocalServer>
 #include <QLocalSocket>
@@ -40,4 +41,7 @@ private:
     QHash<QString, QLocalSocket*> m_jobSocket;
     /** @brief Data received from each job that is not a complete message yet */
     QHash<QLocalSocket *, QByteArray> m_buffers;
+    /** @brief Aborts asked before the job connected (the job is shown as started as soon as its process is
+     *  launched): sent when the job says its url, if that comes within a minute. */
+    QHash<QString, QDateTime> m_pendingAborts;
 };
