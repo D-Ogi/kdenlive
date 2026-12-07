@@ -87,7 +87,7 @@ QVariantList ScriptApi::scriptGetRenderPresets()
                             {QStringLiteral("group"), preset->groupId()},
                             {QStringLiteral("extension"), preset->extension()},
                             {QStringLiteral("editable"), preset->editable()},
-                            {QStringLiteral("error"), preset->error()}};
+                            {QStringLiteral("error"), preset->error().isEmpty() ? preset->hardwareError() : preset->error()}};
     }
     return list;
 }

@@ -1948,6 +1948,9 @@ QVariantMap RenderWidget::scriptStartRender(const QString &presetName, const QSt
     if (!RenderPresetRepository::get()->getPreset(presetName)->error().isEmpty()) {
         return fail(QStringLiteral("render preset %1 cannot be used: %2").arg(presetName, RenderPresetRepository::get()->getPreset(presetName)->error()));
     }
+    if (const QString hwError = RenderPresetRepository::get()->getPreset(presetName)->hardwareError(); !hwError.isEmpty()) {
+        return fail(QStringLiteral("render preset %1 cannot be used: %2").arg(presetName, hwError));
+    }
     if (keys.size() != values.size()) {
         return fail(QStringLiteral("%1 parameter names but %2 values").arg(keys.size()).arg(values.size()));
     }

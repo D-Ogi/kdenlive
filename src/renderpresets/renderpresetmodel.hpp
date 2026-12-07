@@ -78,6 +78,9 @@ public:
     InstallType installType() const;
     bool hasFixedSize() const;
     QString error() const;
+    /** @brief For scripts: why a hardware encoder preset cannot run here, from the encoders the start wizard
+     * found working (SupportedHWCodecs); empty when the preset is not a hardware one or the list was never filled. */
+    QString hardwareError() const;
     QString warning() const;
     int estimateFileSize(int length);
 

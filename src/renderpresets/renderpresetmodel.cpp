@@ -7,6 +7,7 @@
 
 #include "renderpresetmodel.hpp"
 #include "core.h"
+#include "kdenlivesettings.h"
 #include "profiles/profilemodel.hpp"
 #include "profiles/profilerepository.hpp"
 #include "renderpresetrepository.hpp"
@@ -623,6 +624,25 @@ bool RenderPresetModel::hasFixedSize() const
 {
     // TODO
     return hasParam(QStringLiteral("s")) || m_params.contains(QLatin1String("%dv_standard"));
+}
+
+QString RenderPresetModel::hardwareError() const
+{
+    const QString vcodec = getParam(QStringLiteral("vcodec")).toLower();
+    static const QStringList hwSuffixes{QStringLiteral("_nvenc"), QStringLiteral("_amf"),          QStringLiteral("_qsv"),
+                                        QStringLiteral("_vaapi"), QStringLiteral("_videotoolbox"), QStringLiteral("_mf")};
+    const QStringList working = KdenliveSettings::supportedHWCodecs();
+    if (vcodec.isEmpty() || working.isEmpty()) {
+        return {};
+    }
+    for (const QString &suffix : hwSuffixes) {
+        if (vcodec.endsWith(suffix)) {
+            return working.contains(vcodec)
+                       ? QString()
+                       : QStringLiteral("hardware encoder %1 does not work on this computer (working: %2)").arg(vcodec, working.join(QStringLiteral(", ")));
+        }
+    }
+    return {};
 }
 
 QString RenderPresetModel::error() const
