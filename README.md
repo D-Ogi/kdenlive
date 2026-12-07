@@ -20,7 +20,7 @@ The tests of the scripting API are in `mcp-kdenlive` (see Companion repositories
 
 The fork was first made on an earlier Kdenlive. That line is on `master`, at commit `e068987` below the merge of this branch. These parts of it are not on 26.12:
 
-- the expression engine (QuickJS): expressions on effect parameters, the expression editor and its templates (`src/expressions/`);
+- expressions on effect parameters, the expression editor and its templates. The expression engine itself is in `src/expressions/`, on quickjs-ng (a copy in `src/expressions/quickjs/`), and has its own test (`tests/expressiontest.cpp`); nothing in Kdenlive uses it yet;
 - the shader editor in the effect panel, and the parameters it reads from the shader source (`shadereditorwidget`, `shaderparamparser`);
 - the roto brush: brush strokes, live preview and overlay modes for the object mask (automask);
 - the map widget in the effect panel of the map clip, to drag and zoom the map (the map clip's parameters are set as numbers);
