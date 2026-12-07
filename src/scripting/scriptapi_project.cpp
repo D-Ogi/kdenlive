@@ -172,6 +172,17 @@ QString ScriptApi::scriptUndoStatus()
              stack->undoText(), stack->redoText(), QString::number(stack->index()), QString::number(stack->count()));
 }
 
+QVariantMap ScriptApi::scriptGetUndoIndex()
+{
+    QVariantMap v;
+    auto *stack = m_win->m_commandStack ? m_win->m_commandStack->activeStack() : nullptr;
+    v[QStringLiteral("index")] = stack ? stack->index() : 0;
+    v[QStringLiteral("count")] = stack ? stack->count() : 0;
+    v[QStringLiteral("clean")] = stack ? stack->isClean() : true;
+    v[QStringLiteral("group_open")] = m_undoGroupDepth > 0;
+    return v;
+}
+
 QString ScriptApi::scriptGetProjectName()
 {
     if (!pCore->currentDoc()) return QString();
@@ -778,6 +789,6 @@ QVariantMap ScriptApi::scriptGetVersion()
     v[QStringLiteral("kdenlive")] = QStringLiteral(KDENLIVE_VERSION);
     v[QStringLiteral("mlt")] = QString::fromLatin1(mlt_version_get_string());
     v[QStringLiteral("qt")] = QString::fromLatin1(qVersion());
-    v[QStringLiteral("scripting")] = 3; // 2: scriptBatch, scriptCreateColorClip, scriptGetVersion; 3: $ref and expect in scriptBatch
+    v[QStringLiteral("scripting")] = 4; // 2: scriptBatch, scriptCreateColorClip, scriptGetVersion; 3: $ref and expect in scriptBatch; 4: scriptGetUndoIndex
     return v;
 }

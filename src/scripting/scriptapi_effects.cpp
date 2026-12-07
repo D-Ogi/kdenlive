@@ -549,6 +549,23 @@ bool ScriptApi::scriptSetClipColor(int clipId, const QString &colorTag)
     return true;
 }
 
+namespace {
+// The volume effect set_clip_volume works on: the built-in one if the clip has it, else the first
+// volume effect of the stack. Getter and setter both use it, so a second set changes that effect
+// instead of stacking another one (two effects at -6 and -12 played at -18 dB, the getter said -6).
+std::pair<std::shared_ptr<EffectItemModel>, int> scriptVolumeEffect(const std::shared_ptr<EffectStackModel> &stack)
+{
+    std::pair<std::shared_ptr<EffectItemModel>, int> first{nullptr, -1};
+    for (int i = 0; i < stack->rowCount(); ++i) {
+        auto effect = std::static_pointer_cast<EffectItemModel>(stack->getEffectStackRow(i));
+        if (!effect || effect->getAssetId() != QLatin1String("volume")) continue;
+        if (effect->isBuiltIn()) return {effect, i};
+        if (!first.first) first = {effect, i};
+    }
+    return first;
+}
+} // namespace
+
 bool ScriptApi::scriptSetClipVolume(int clipId, double dB)
 {
     auto timeline = m_win->getCurrentTimeline();
@@ -558,18 +575,16 @@ bool ScriptApi::scriptSetClipVolume(int clipId, double dB)
     auto stack = timeline->model()->getClipEffectStackModel(clipId);
     if (!stack) return false;
 
-    // Find built-in volume effect (added by appendAudioBuildInEffects)
-    for (int i = 0; i < stack->rowCount(); ++i) {
-        auto effect = std::static_pointer_cast<EffectItemModel>(stack->getEffectStackRow(i));
-        if (effect && effect->getAssetId() == QLatin1String("volume") && effect->isBuiltIn()) {
-            const QString oldDisable = QString::number(effect->filter().get_int("disable"));
-            return scriptSetParamUndoable(effect, QStringLiteral("level"), QString::number(dB), i18n("Set clip volume"), {QStringLiteral("disable")},
-                                          {oldDisable}, {QStringLiteral("0")});
-        }
+    auto found = scriptVolumeEffect(stack);
+    if (found.first) {
+        auto effect = found.first;
+        const QString oldDisable = QString::number(effect->filter().get_int("disable"));
+        return scriptSetParamUndoable(effect, QStringLiteral("level"), QString::number(dB, 'g', 10), i18n("Set clip volume"), {QStringLiteral("disable")},
+                                      {oldDisable}, {QStringLiteral("0")});
     }
-    // No built-in volume found — add a regular volume effect
+    // No volume effect yet: add one (one undo step)
     QMap<QString, QString> params;
-    params[QStringLiteral("level")] = QString::number(dB);
+    params[QStringLiteral("level")] = QString::number(dB, 'g', 10);
     return stack->appendEffect(QStringLiteral("volume"), false, params);
 }
 
@@ -582,14 +597,9 @@ double ScriptApi::scriptGetClipVolume(int clipId)
     auto stack = timeline->model()->getClipEffectStackModel(clipId);
     if (!stack) return 0.0;
 
-    for (int i = 0; i < stack->rowCount(); ++i) {
-        auto effect = std::static_pointer_cast<EffectItemModel>(stack->getEffectStackRow(i));
-        if (effect && effect->getAssetId() == QLatin1String("volume")) {
-            if (effect->filter().get_int("disable") == 1) return 0.0; // disabled = unity
-            return effect->filter().get_double("level");
-        }
-    }
-    return 0.0; // no volume effect = unity gain
+    auto effect = scriptVolumeEffect(stack).first;
+    if (!effect || effect->filter().get_int("disable") == 1) return 0.0; // none or disabled = unity gain
+    return effect->filter().get_double("level");
 }
 
 bool ScriptApi::scriptSetAudioFade(int clipId, int fadeInFrames, int fadeOutFrames)
@@ -601,13 +611,21 @@ bool ScriptApi::scriptSetAudioFade(int clipId, int fadeInFrames, int fadeOutFram
     auto stack = timeline->model()->getClipEffectStackModel(clipId);
     if (!stack) return false;
 
-    bool ok = true;
-    if (fadeInFrames >= 0) {
-        ok = stack->adjustFadeLength(fadeInFrames, true, true, false, true) && ok;
-    }
-    if (fadeOutFrames >= 0) {
-        ok = stack->adjustFadeLength(fadeOutFrames, false, true, false, true) && ok;
-    }
+    // As the fade handles in the timeline (TimelineController::adjustFade): a new fade adds the effect,
+    // a changed one goes through adjustEffectLength ("Adjust Fade"), 0 removes it. adjustFadeLength
+    // alone records nothing, so a second call could not be undone. All in one undo step.
+    auto model = timeline->model();
+    auto clip = model->getClipPtr(clipId);
+    ScriptMacro macro(m_win, i18n("Set audio fade"));
+    auto apply = [&](int frames, bool fadeIn) {
+        if (frames < 0) return true;
+        const int old = fadeIn ? clip->fadeIn() : clip->fadeOut();
+        if (frames == old) return true;
+        if (frames == 0) return model->removeFade(clipId, fadeIn);
+        return model->adjustEffectLength(clipId, fadeIn ? QStringLiteral("fadein") : QStringLiteral("fadeout"), frames, qMax(old, 0));
+    };
+    bool ok = apply(fadeInFrames, true);
+    ok = apply(fadeOutFrames, false) && ok;
     return ok;
 }
 
@@ -630,7 +648,7 @@ bool ScriptApi::scriptSetClipPan(int clipId, double pan)
 
     // Pan value: 0.0 = full left, 0.5 = center, 1.0 = full right
     double normalized = qBound(0.0, (pan + 100.0) / 200.0, 1.0);
-    return scriptSetParamUndoable(asset, QStringLiteral("start"), QString::number(normalized, 'f', 3), i18n("Set clip pan"));
+    return scriptSetParamUndoable(asset, QStringLiteral("start"), QString::number(normalized, 'g', 10), i18n("Set clip pan"));
 }
 
 double ScriptApi::scriptGetClipPan(int clipId)

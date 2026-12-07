@@ -232,6 +232,9 @@ public Q_SLOTS:
     Q_SCRIPTABLE bool scriptUndo(int steps = 1);
     Q_SCRIPTABLE bool scriptRedo(int steps = 1);
     Q_SCRIPTABLE QString scriptUndoStatus();
+    /** @brief Undo stack state: {"index", "count", "clean", "group_open"}. Cheap; allowed inside a labelled batch
+     *  (there an open group is not counted yet: index is the value before the group). */
+    Q_SCRIPTABLE QVariantMap scriptGetUndoIndex();
     Q_SCRIPTABLE QVariantList scriptGetSelection();
     Q_SCRIPTABLE bool scriptSetSelection(const QList<int> &ids);
     Q_SCRIPTABLE bool scriptAddToSelection(int itemId, bool clear);
