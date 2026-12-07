@@ -234,10 +234,13 @@ QVariantList ScriptApi::scriptGetClipTransformKeyframes(int clipId)
     auto asset = stack->getAssetModelById(QStringLiteral("qtblend"));
     if (!asset) return result;
 
-    // Get the KeyframeModelList, then the first KeyframeModel (rect param)
+    // The rect param by name: getKeyModel() without an index takes the first animated param of an unordered map,
+    // which with qtblend v3 is sometimes rotate_anchor ("0.5 0.5")
     auto kfModelList = asset->getKeyframeModel();
     if (!kfModelList) return result;
-    auto *kfModel = kfModelList->getKeyModel();
+    const QModelIndex rectIndex = asset->getParamIndexFromName(QStringLiteral("rect"));
+    if (!rectIndex.isValid()) return result;
+    auto *kfModel = kfModelList->getKeyModel(QPersistentModelIndex(rectIndex));
     if (!kfModel) return result;
 
     for (int i = 0; i < kfModel->rowCount(); ++i) {
