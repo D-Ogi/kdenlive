@@ -18,6 +18,7 @@
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDoubleSpinBox>
+#include <QFocusEvent>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -188,7 +189,28 @@ QVariantMap ScriptApi::scriptUiType(const QString &panel, const QString &path, c
         const int key = ch.unicode() < 0x80 ? ch.toUpper().unicode() : 0;
         sendKey(target, key, QString(ch));
     }
-    if (enter) sendKey(target, Qt::Key_Return);
+    if (enter) {
+        // Some fields commit on Return themselves (QAbstractSpinBox), others only clear their focus and commit on
+        // the focus-out that follows (TimecodeDisplay). With Kdenlive's window inactive (the person works in
+        // another program) setFocus gives no real focus, so that focus-out never comes: send it when Return
+        // committed nothing. Activating the window instead would take the focus away from the person.
+        bool finished = false;
+        QList<QMetaObject::Connection> watch;
+        auto mark = [&finished]() { finished = true; };
+        if (auto *spin = qobject_cast<QAbstractSpinBox *>(target)) watch << QObject::connect(spin, &QAbstractSpinBox::editingFinished, mark);
+        if (auto *edit = qobject_cast<QLineEdit *>(target)) watch << QObject::connect(edit, &QLineEdit::editingFinished, mark);
+        for (auto *edit : target->findChildren<QLineEdit *>()) {
+            watch << QObject::connect(edit, &QLineEdit::editingFinished, mark);
+        }
+        sendKey(target, Qt::Key_Return);
+        if (!finished && !target->hasFocus()) {
+            QFocusEvent out(QEvent::FocusOut, Qt::OtherFocusReason);
+            QCoreApplication::sendEvent(target, &out);
+        }
+        for (const auto &c : std::as_const(watch)) {
+            QObject::disconnect(c);
+        }
+    }
     QCoreApplication::processEvents();
     return {{QStringLiteral("ok"), true},
             {QStringLiteral("text"), widgetText(target)},
