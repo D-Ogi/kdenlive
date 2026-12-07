@@ -1,0 +1,1 @@
+quickjs-ng 0.18.0 (https://github.com/quickjs-ng/quickjs, tag v0.18.0, 2026-11-01): the sources and headers of its library (CMake qjs_sources, without quickjs-libc), unchanged; MIT, see LICENSE.

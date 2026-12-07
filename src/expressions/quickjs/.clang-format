@@ -1,0 +1,3 @@
+# Vendored upstream code (see PROVENANCE): keep it byte for byte as released
+DisableFormat: true
+SortIncludes: Never
